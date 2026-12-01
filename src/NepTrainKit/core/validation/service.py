@@ -17,7 +17,7 @@ from pathlib import Path
 
 from sqlalchemy import delete, select, func
 
-from .protocols import protocol_for_set
+from .protocols import headline_metrics_for_set, protocol_for_set
 
 from NepTrainKit.core.dataset.models import (
     BenchmarkRun,
@@ -39,6 +39,20 @@ INBOX_PROJECT = "Inbox"
 SOURCE_KINDS = ("DFT", "Other", "Demo")
 DEFAULT_MAX_SET_BYTES = 50 * 1024 * 1024
 DEFAULT_TOLERANCE = 0.05
+
+
+class ModelRemovedDuringValidation(ValueError):
+    """The queued version no longer owns this model ID."""
+
+    def __init__(self):
+        super().__init__("The model was deleted or replaced before the result could be saved.")
+
+
+def _run_model(session, model_id, expected_hash=None):
+    owner = session.get(ModelVersion, model_id)
+    if owner is None or expected_hash is not None and owner.content_hash != expected_hash:
+        raise ModelRemovedDuringValidation()
+    return owner
 
 
 class SetTooLargeError(ValueError):
@@ -150,7 +164,8 @@ def compare(
 
 
 def _finite_metrics(metrics: dict) -> bool:
-    return all(value is None or math.isfinite(value) for value in metrics.values())
+    values = [value for value in metrics.values() if value is not None]
+    return bool(values) and all(math.isfinite(value) for value in values)
 
 
 @dataclass(frozen=True)
@@ -297,8 +312,7 @@ class ValidationService:
             raise ValueError("Imported output statistics do not match the saved model snapshot.")
         metrics = summary.get("metrics", {})
         status = summary.get("status")
-        if (status not in {"verified", "unverified"}
-                or not any(value is not None for value in metrics.values()) or not _finite_metrics(metrics)):
+        if status not in {"verified", "unverified"} or not _finite_metrics(metrics):
             raise ValueError("No usable existing-output statistics are available for this model.")
         event = Event(entity_type="model_version", entity_id=row.id, action="import_accuracy", payload_json=summary)
         session.add(event)
@@ -329,10 +343,11 @@ class ValidationService:
         with self.db.session() as session:
             return [_record(row) for row in session.scalars(select(Project).order_by(Project.name))]
 
-    def find_model_by_hash(self, digest: str) -> dict | None:
+    def find_model_by_hash(self, digest: str, *, preferred_id: int | None = None) -> dict | None:
         with self.db.session() as session:
             row = session.scalars(select(ModelVersion).where(ModelVersion.content_hash == digest)
-                                  .order_by(ModelVersion.project_id.is_(None), ModelVersion.id)).first()
+                                  .order_by((ModelVersion.id == preferred_id).desc(),
+                                            ModelVersion.project_id.is_(None), ModelVersion.id)).first()
             return _record(row) if row is not None else None
 
     def find_model_by_file(self, path: str | Path) -> dict | None:
@@ -392,17 +407,16 @@ class ValidationService:
             session.commit()
         return unavailable
 
-    def star_model(self, model_id: int, starred: bool = True) -> None:
-        with self.db.session() as session:
+    def star_model(self, model_id: int, starred: bool = True, *, expected_hash: str | None = None) -> None:
+        with self.db.write_session() as session:
             row = session.get(ModelVersion, model_id)
-            if row is None:
+            if row is None or (expected_hash is not None and row.content_hash != expected_hash):
                 raise ValueError(f"Unknown model version: {model_id}")
             if row.project_id is None:
                 raise ValueError("Save this temporary model to a project first.")
             row.starred = starred
             if starred:
                 row.auto_captured = False
-            session.commit()
 
     def model_file(self, model_id: int) -> Path:
         model = self.get_model(model_id)
@@ -533,8 +547,8 @@ class ValidationService:
             records.append(row)
         return records
 
-    def import_reference_batch(self, entries):
-        """Validate every reviewed file before registering the batch atomically."""
+    def import_reference_batch(self, entries, *, suite_name=None, group_by_directory=False):
+        """Seal each source and attach all its items to the requested suite in one transaction."""
         packages = [self._import_sets(entry['path'], name=entry['name'], provenance=entry.get('provenance', {}),
                     protocol=entry['protocol'], analysis=entry.get('analysis'), expected_hash=entry['expected_hash'],
                     group_field=entry.get('group_field'), group_names=entry.get('group_names'),
@@ -543,8 +557,31 @@ class ValidationService:
         if not packages:
             raise ValueError("Select at least one reference dataset.")
         with self.db.write_session() as session:
-            rows = [row for package in packages for row in self._seal_references(session, package)]
-            session.commit()
+            suite = None
+            if suite_name is not None:
+                name = suite_name.strip()
+                if not name:
+                    raise ValueError("Choose or name a validation plan.")
+                suite = session.scalar(select(BenchmarkSuite).where(BenchmarkSuite.name == name))
+                if suite is None:
+                    suite = BenchmarkSuite(name=name)
+                    session.add(suite)
+                    session.flush()
+            rows, folder_members = [], {}
+            for package in packages:
+                members = self._seal_references(session, package)
+                rows.extend(members)
+                if group_by_directory and suite is not None:
+                    folder = Path(package["source_ref"]["path"]).parent
+                    folder_members.setdefault(folder.name or folder.anchor, []).extend(row.id for row in members)
+            if suite is not None:
+                self._add_to_suite(session, suite.id, [row.id for row in rows])
+                for row in rows:
+                    row.archived = False
+                for name, ids in folder_members.items():
+                    group = self._get_or_create_group(session, suite.id, name)
+                    for link in self._suite_links(session, suite.id, ids):
+                        link.group_id = group.id
             return [_record(row) for row in rows]
 
     def get_set(self, set_id: str) -> dict:
@@ -627,9 +664,10 @@ class ValidationService:
         with self.db.write_session() as session:
             if session.scalars(select(BenchmarkSuite).where(BenchmarkSuite.name == name.strip())).first():
                 raise ValueError("已有同名方案，请使用新名称。")
-            baseline_id = self._temporary_suites[suite_id]["baseline_model_id"]
+            temporary = self._temporary_suite(session, suite_id)
+            baseline_id = temporary["baseline_model_id"]
             suite = BenchmarkSuite(name=name.strip(), notes="无参考诊断", baseline_model_id=baseline_id,
-                                   baseline_note=self._temporary_suites[suite_id]["baseline_note"])
+                                   baseline_note=temporary["baseline_note"])
             if baseline_id is not None:
                 session.get(ModelVersion, baseline_id).auto_captured = False
             session.add(suite)
@@ -646,6 +684,9 @@ class ValidationService:
                 # Keep already computed results when an explicitly saved experiment has the same bytes.
                 for (model_id, set_id), run in self._temporary_runs.items():
                     if set_id != item["id"]:
+                        continue
+                    owner = session.get(ModelVersion, model_id)
+                    if owner is None or owner.content_hash != run["environment"]["model_sha256"]:
                         continue
                     run_id = uuid.uuid4().hex
                     result_path = self.library.write_result(run_id, self.run_details(run)) if run["status"] == "succeeded" else ""
@@ -683,10 +724,19 @@ class ValidationService:
             session.add(BenchmarkSuiteSet(suite_id=suite_id, set_id=set_id, position=position))
             position += 1
 
+    def _temporary_suite(self, session, suite_id):
+        suite = dict(self._temporary_suites[suite_id])
+        digest = suite.pop("baseline_hash", None)
+        if suite["baseline_model_id"] is not None:
+            model = session.get(ModelVersion, suite["baseline_model_id"])
+            if model is None or model.content_hash != digest:
+                suite.update(baseline_model_id=None, baseline_note="")
+        return suite
+
     def get_suite(self, suite_id: int) -> dict:
-        if suite_id in self._temporary_suites:
-            return dict(self._temporary_suites[suite_id])
         with self.db.session() as session:
+            if suite_id in self._temporary_suites:
+                return self._temporary_suite(session, suite_id)
             suite = session.get(BenchmarkSuite, suite_id)
             if suite is None:
                 raise ValueError(f"Unknown benchmark suite: {suite_id}")
@@ -694,7 +744,8 @@ class ValidationService:
 
     def suites(self) -> list[dict]:
         with self.db.session() as session:
-            return [*map(dict, self._temporary_suites.values()), *[_record(row) for row in session.scalars(select(BenchmarkSuite).order_by(BenchmarkSuite.name))]]
+            temporary = [self._temporary_suite(session, key) for key in self._temporary_suites]
+            return temporary + [_record(row) for row in session.scalars(select(BenchmarkSuite).order_by(BenchmarkSuite.name))]
 
     def suite_sets(self, suite_id: int) -> list[dict]:
         if suite_id in self._temporary_suites:
@@ -716,17 +767,24 @@ class ValidationService:
                 BenchmarkSuiteGroup.suite_id == suite_id).order_by(BenchmarkSuiteGroup.position, BenchmarkSuiteGroup.id))]
 
     def create_group(self, suite_id, name):
-        name = name.strip()
-        if not name or len(name) > 200:
-            raise ValueError("A topic needs a name of at most 200 characters.")
         with self.db.write_session() as session:
             if session.get(BenchmarkSuite, suite_id) is None:
                 raise ValueError("Save this validation suite before managing its topics.")
-            row = session.scalar(select(BenchmarkSuiteGroup).where(BenchmarkSuiteGroup.suite_id == suite_id, BenchmarkSuiteGroup.name == name))
-            if row is None:
-                row = BenchmarkSuiteGroup(suite_id=suite_id, name=name, position=len(self.suite_groups(suite_id)))
-                session.add(row); session.flush()
-            return _record(row)
+            return _record(self._get_or_create_group(session, suite_id, name))
+
+    @staticmethod
+    def _get_or_create_group(session, suite_id, name):
+        name = name.strip()
+        if not name or len(name) > 200:
+            raise ValueError("A topic needs a name of at most 200 characters.")
+        groups = select(BenchmarkSuiteGroup).where(BenchmarkSuiteGroup.suite_id == suite_id)
+        row = session.scalar(groups.where(BenchmarkSuiteGroup.name == name))
+        if row is None:
+            last = session.scalar(select(func.max(BenchmarkSuiteGroup.position)).where(BenchmarkSuiteGroup.suite_id == suite_id))
+            row = BenchmarkSuiteGroup(suite_id=suite_id, name=name, position=0 if last is None else last + 1)
+            session.add(row)
+            session.flush()
+        return row
 
     def suite_items(self, suite_id):
         records = self.suite_sets(suite_id)
@@ -842,13 +900,21 @@ class ValidationService:
         with self.db.session() as session:
             saved = [_record(row) for row in session.scalars(select(BenchmarkRun).where(
                 BenchmarkRun.set_id.in_(set_ids)).order_by(BenchmarkRun.created_at.desc(), BenchmarkRun.id.desc()))]
-        return [dict(run) for (_, key), run in self._temporary_runs.items() if key in set_ids] + saved
+            temporary = []
+            for (model_id, key), run in self._temporary_runs.items():
+                if key in set_ids:
+                    owner = session.get(ModelVersion, model_id)
+                    if owner and owner.content_hash == run["environment"]["model_sha256"]:
+                        temporary.append(dict(run))
+            return temporary + saved
 
     def set_baseline(self, suite_id: int, model_id: int | None, note: str = "") -> None:
         if suite_id in self._temporary_suites:
-            if model_id is not None and self.get_model(model_id)["project_id"] is None:
+            model = self.get_model(model_id) if model_id is not None else None
+            if model and model["project_id"] is None:
                 raise ValueError("Save this temporary model to a project first.")
-            self._temporary_suites[suite_id].update(baseline_model_id=model_id, baseline_note=note.strip())
+            self._temporary_suites[suite_id].update(baseline_model_id=model_id, baseline_note=note.strip(),
+                                                    baseline_hash=model["content_hash"] if model else None)
             return
         with self.db.session() as session:
             suite = session.get(BenchmarkSuite, suite_id)
@@ -866,13 +932,14 @@ class ValidationService:
 
     # -- evaluation -----------------------------------------------------------
     def latest_run(self, model_id: int, set_id: str, *, protocol_version: int | None = None) -> dict | None:
-        if set_id in self._temporary_sets:
-            run = self._temporary_runs.get((model_id, set_id))
-            if run and (protocol_version is None or run["protocol_version"] == protocol_version):
-                return dict(run)
-            return None
         with self.db.session() as session:
             model = session.get(ModelVersion, model_id)
+            if set_id in self._temporary_sets:
+                run = self._temporary_runs.get((model_id, set_id))
+                if (model and run and run["environment"]["model_sha256"] == model.content_hash
+                        and (protocol_version is None or run["protocol_version"] == protocol_version)):
+                    return dict(run)
+                return None
             query = select(BenchmarkRun).join(ModelVersion, BenchmarkRun.model_id == ModelVersion.id).where(
                 BenchmarkRun.set_id == set_id,
                 ModelVersion.content_hash == model.content_hash if model and model.content_hash else BenchmarkRun.model_id == model_id,
@@ -883,9 +950,10 @@ class ValidationService:
             return _record(row) if row is not None else None
 
     def evaluate(self, model_id: int, set_id: str, *, force: bool = False,
-                 cache_directory: str | Path | None = None) -> dict:
+                 cache_directory: str | Path | None = None, expected_model_hash: str | None = None) -> dict:
         """Evaluate immutable inputs, optionally importing fully verified official outputs."""
-        model = self.get_model(model_id)
+        with self.db.session() as session:
+            model = _record(_run_model(session, model_id, expected_model_hash))
         benchmark = self.get_set(set_id)
         protocol = protocol_for_set(benchmark)
         if cache_directory is not None and protocol.kind != "efv":
@@ -913,7 +981,9 @@ class ValidationService:
             predictor = None
             cache_warning = None
             try:
-                model_path = self.model_file(model_id)
+                if not model["content_hash"]:
+                    raise ValueError("This model version has no snapshot; capture its nep.txt first.")
+                model_path = self.library.open_object(model["content_hash"])
                 # A cache hit must not conceal a damaged or missing sealed dataset.
                 if set_id not in self._temporary_data:
                     self.library.open_object(benchmark["object_hash"])
@@ -948,7 +1018,9 @@ class ValidationService:
                             getattr(predictor, "model_info", None), "capability_names", ()))
                     if (cache_directory is None and cached and cached["status"] == "succeeded"
                             and _finite_metrics(cached["metrics"]) and cached["environment"] == environment):
-                        return cached
+                        with self.db.session() as session:
+                            _run_model(session, model_id, model["content_hash"])
+                            return cached
                     if frames is None:
                         frames = self.set_frames(set_id)
                     if protocol.kind == "diagnostic":
@@ -979,9 +1051,9 @@ class ValidationService:
                 if cache_warning:
                     warnings.append("Cache not used; predictions recalculated: " + cache_warning)
                 result = {"details": evaluation.details, "warnings": warnings}
-                if set_id in self._temporary_sets:
-                    self._temporary_results[run_id] = result
                 status = "succeeded"
+            except ModelRemovedDuringValidation:
+                raise
             except Exception as exc:
                 from .protocols.diagnostic import UnsupportedDiagnostic
                 if isinstance(exc, UnsupportedDiagnostic):
@@ -994,13 +1066,16 @@ class ValidationService:
                 close = getattr(predictor, "close", None)
                 if callable(close):
                     close()
-        if set_id in self._temporary_sets:
-            run = dict(id=run_id, model_id=model_id, set_id=set_id, protocol_version=protocol.version,
-                       status=status, metrics=metrics, result_path="", error=error, environment=environment,
-                       elapsed_seconds=time.monotonic() - start)
-            self._temporary_runs[(model_id, set_id)] = run
-            return dict(run)
         with self.db.write_session() as session:
+            _run_model(session, model_id, model["content_hash"])
+            if set_id in self._temporary_sets:
+                if status == "succeeded":
+                    self._temporary_results[run_id] = result
+                run = dict(id=run_id, model_id=model_id, set_id=set_id, protocol_version=protocol.version,
+                           status=status, metrics=metrics, result_path="", error=error, environment=environment,
+                           elapsed_seconds=time.monotonic() - start)
+                self._temporary_runs[(model_id, set_id)] = run
+                return dict(run)
             if status == "succeeded":
                 if protocol.kind == "efv":
                     reference = session.get(BenchmarkSet, set_id)
@@ -1013,6 +1088,8 @@ class ValidationService:
                         has_virials=bool(label_counts["virial"]["components"]), warnings=[],
                     )
                     reference.protocol_version = protocol.version
+                elif protocol.kind == "response" and protocol.spec.mode == "slices":
+                    session.get(BenchmarkSet, set_id).protocol_version = protocol.version
                 try:
                     result_path = self.library.write_result(run_id, result)
                 except Exception as exc:
@@ -1026,13 +1103,16 @@ class ValidationService:
             session.commit()
             return _record(row)
 
-    def run_suite(self, model_id: int, suite_id: int, *, force: bool = False, progress=None) -> list[dict]:
+    def run_suite(self, model_id: int, suite_id: int, *, force: bool = False, progress=None,
+                  expected_model_hash: str | None = None) -> list[dict]:
+        with self.db.session() as session:
+            model_hash = _run_model(session, model_id, expected_model_hash).content_hash
         sets = self.suite_sets(suite_id)
         runs = []
         for index, benchmark in enumerate(sets):
             if progress is not None:
                 progress(index, len(sets), benchmark)
-            runs.append(self.evaluate(model_id, benchmark["id"], force=force))
+            runs.append(self.evaluate(model_id, benchmark["id"], force=force, expected_model_hash=model_hash))
         return runs
 
     def _prediction_cache(self, environment, predictor=None, *, refresh=False):
@@ -1120,10 +1200,11 @@ class ValidationService:
     # -- scorecard ------------------------------------------------------------
     def scorecard(
         self, suite_id: int | None, model_ids: Iterable[int] | None = None, *, tolerance: float = DEFAULT_TOLERANCE,
-        draft: ModelDraft | None = None,
+        draft: ModelDraft | None = None, include_model: int | str | None = None,
     ) -> dict:
         """Headline metrics of each model on each set, compared with the suite baseline.
 
+        Include a requested ID or snapshot hash even when the suite has no matching elements.
         Only cached runs are read; call :meth:`run_suite` first to fill gaps.
         """
         suite = self.get_suite(suite_id) if suite_id is not None else None
@@ -1131,11 +1212,7 @@ class ValidationService:
         columns = []
         for benchmark in sets:
             protocol = protocol_for_set(benchmark)
-            for metric in protocol.headline_metrics():
-                if metric.key == "mforce_rmse" and not benchmark.get("summary", {}).get(
-                    "label_counts", {}
-                ).get("mforce", {}).get("components", 0):
-                    continue
+            for metric in headline_metrics_for_set(benchmark, protocol):
                 columns.append(
                     {
                         "set_id": benchmark["id"],
@@ -1188,7 +1265,8 @@ class ValidationService:
             model_ids.extend(
                 model["id"] for model in models.values()
                 if model["content_hash"] and (
-                    not sets or any(set(benchmark["elements"]) <= set(model["elements"] or ()) for benchmark in sets)
+                    include_model in (model["id"], model["content_hash"]) or not sets
+                    or any(set(benchmark["elements"]) <= set(model["elements"] or ()) for benchmark in sets)
                 )
             )
         model_ids = list(dict.fromkeys([*(model_ids or [])] + ([baseline_id] if baseline_id else [])))
@@ -1206,7 +1284,8 @@ class ValidationService:
                     version = column["protocol_version"]
                     if key in self._temporary_sets:
                         run = self._temporary_runs.get((model_id, key))
-                        runs[key] = run if run and run["protocol_version"] == version else None
+                        runs[key] = run if (run and run["protocol_version"] == version
+                                            and run["environment"]["model_sha256"] == identity) else None
                     else:
                         model = models[model_id]
                         runs[key] = latest.get((model["content_hash"] or model_id, key, version))
@@ -1230,6 +1309,7 @@ class ValidationService:
             return cells
 
         baseline_cells = cells_for(baseline_id) if baseline_id else None
+        ranked_columns = [index for index, column in enumerate(columns) if column["better"] != "none"]
         project_names = {project["id"]: project["name"] for project in self.projects()}
         rows = []
         for model_id in model_ids:
@@ -1243,13 +1323,12 @@ class ValidationService:
                 )
                 cells[index] = cell
             set_statuses = {column["set_id"]: cell["status"] for column, cell in zip(columns, cells)}
-            complete = bool(sets) and all(status == "succeeded" for status in set_statuses.values())
-            comparable = complete and baseline_cells is not None and all(
-                base["status"] == "succeeded" and (
-                    model_id == baseline_id or cell["verdict"] is not None or
-                    cell["value"] is None and base["value"] is None
-                )
-                for cell, base in zip(cells, baseline_cells or [])
+            complete = bool(sets) and len(set_statuses) == len(sets) and all(
+                status == "succeeded" for status in set_statuses.values()
+            )
+            comparable = complete and baseline_cells is not None and bool(ranked_columns) and all(
+                cells[index]["value"] is not None and baseline_cells[index]["value"] is not None
+                for index in ranked_columns
             )
             rows.append(
                 {

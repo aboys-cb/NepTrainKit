@@ -1106,6 +1106,14 @@
 <context>
     <name>BenchmarkImportDialog</name>
     <message>
+        <source>Compare labelled E/F/V/MF errors</source>
+        <translation>比较 E/F/V/MF 标签误差</translation>
+    </message>
+    <message>
+        <source>Compare each available reference label with the model prediction. Group fields are optional.</source>
+        <translation>按现有参考标签比较模型预测误差。需要分组统计时，填写分组字段。</translation>
+    </message>
+    <message>
         <source>Automatic · geometry and magnetic order</source>
         <translation>自动识别 · 结构与磁序</translation>
     </message>
@@ -9194,6 +9202,12 @@ Fixed periodic reference structures; keep input magnetic order and moment magnit
 <context>
     <name>DataManagerWidget</name>
     <message>
+        <source>Cannot open the model library. Check the library location in Settings.
+{error}</source>
+        <translation>无法打开模型库。请在设置中检查模型库位置。
+{error}</translation>
+    </message>
+    <message>
         <location filename="../ui/pages/data_manager.py" line="129" />
         <source>Select a project before dropping a model folder</source>
         <translation>请先选择项目，再拖入模型文件夹</translation>
@@ -9233,14 +9247,6 @@ Fixed periodic reference structures; keep input magnetic order and moment magnit
     <message>
         <source>No validation suite</source>
         <translation>暂无验证套件</translation>
-    </message>
-    <message>
-        <source>Wait for the current validation run to finish.</source>
-        <translation>请等待当前验证任务完成。</translation>
-    </message>
-    <message>
-        <source>This model is unavailable for this suite.</source>
-        <translation>此模型无法用于当前套件。</translation>
     </message>
 </context>
 <context>
@@ -16548,6 +16554,14 @@ All child items will also be deleted.</source>
 <context>
     <name>ModelLibraryWidget</name>
     <message>
+        <source>The opened model is no longer in the library.</source>
+        <translation>当前打开的模型已从模型库移除。</translation>
+    </message>
+    <message>
+        <source>Compare labelled E/F/V/MF errors</source>
+        <translation>比较 E/F/V/MF 标签误差</translation>
+    </message>
+    <message>
         <source>Suite</source>
         <translation type="vanished">套件</translation>
     </message>
@@ -20737,6 +20751,26 @@ Dataset SHA-256: {data}</source>
 <context>
     <name>RuntimeMessage</name>
     <message>
+        <source>Model draft does not match the opened model hash.</source>
+        <translation>模型草稿与当前打开模型的哈希值不一致。</translation>
+    </message>
+    <message>
+        <source>Invalid library layout in {path}.</source>
+        <translation>{path} 中的模型库格式无效。</translation>
+    </message>
+    <message>
+        <source>Library {path} was written by a newer NepTrainKit (layout {layout}).</source>
+        <translation>模型库 {path} 由更新版本的 NepTrainKit 写入（格式版本 {layout}）。</translation>
+    </message>
+    <message>
+        <source>The selection has changed. Review the deletion again.</source>
+        <translation>所选内容已变化，请重新核对删除范围。</translation>
+    </message>
+    <message>
+        <source>The model was deleted or replaced before the result could be saved.</source>
+        <translation>保存结果前，模型已被删除或替换。</translation>
+    </message>
+    <message>
         <source>Unsupported XYZ virial order: {order}</source>
         <translation>不支持的 XYZ 位力分量顺序：{order}</translation>
     </message>
@@ -22742,6 +22776,10 @@ Dataset SHA-256: {data}</source>
 <context>
     <name>ScorecardTableModel</name>
     <message>
+        <source>Diagnostics complete. These metrics do not rank models.</source>
+        <translation>诊断已完成，不作优劣排名。</translation>
+    </message>
+    <message>
         <source>Model</source>
         <translation type="vanished">模型</translation>
     </message>
@@ -24093,6 +24131,10 @@ Dataset SHA-256: {data}</source>
 </context>
 <context>
     <name>ShowNepWidget</name>
+    <message>
+        <source>Validation: {suite} · diagnostics complete (unranked)</source>
+        <translation>验证：{suite} · 诊断已完成，不作优劣排名</translation>
+    </message>
     <message>
         <source>View data only</source>
         <translation>仅查看数据</translation>
@@ -33356,6 +33398,14 @@ Type: {kind} · Elements: {elements}</source>
 <context>
     <name>ValidationWorkspace</name>
     <message>
+        <source>Wait for the current validation run to finish.</source>
+        <translation>请等待当前验证任务完成。</translation>
+    </message>
+    <message>
+        <source>This model is unavailable for this suite.</source>
+        <translation>此模型无法用于当前套件。</translation>
+    </message>
+    <message>
         <source>Group layout</source>
         <translation>分组布局</translation>
     </message>
@@ -34062,6 +34112,27 @@ Type: {kind} · Elements: {elements}</source>
     <message>
         <source>Non-finite Ward residual</source>
         <translation>Ward 残差含非有限数值</translation>
+    </message>
+</context>
+<context>
+    <name>ProjectRegistry</name>
+    <message>
+        <source>A model in this selection is being validated. Wait for the run to finish.</source>
+        <translation>所选范围内有模型正在验证，请等本批验证结束后再删除。</translation>
+    </message>
+    <message>
+        <source>Delete {name}?
+Projects to delete: {projects}
+Model versions to delete: {versions}
+Validation records to delete: {runs}</source>
+        <translation>删除 {name}？
+将删除的项目数：{projects}
+将删除的模型版本数：{versions}
+将删除的验证记录数：{runs}</translation>
+    </message>
+    <message>
+        <source>Confirm deletion</source>
+        <translation>确认删除</translation>
     </message>
 </context>
 </TS>

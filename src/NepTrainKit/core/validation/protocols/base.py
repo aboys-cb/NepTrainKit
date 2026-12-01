@@ -148,7 +148,7 @@ def _energy(atoms: Atoms) -> float:
 
 def _forces(atoms: Atoms) -> np.ndarray | None:
     try:
-        return np.asarray(atoms.get_forces(), dtype=float)
+        return np.asarray(atoms.get_forces(apply_constraint=False), dtype=float)
     except Exception:
         # NEP/GPUMD files name the column ``force``, which ASE keeps as a plain array.
         for key in ("forces", "force"):

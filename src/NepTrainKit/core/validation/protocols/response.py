@@ -419,6 +419,7 @@ class ReferenceResponseProtocol(ValidationProtocol):
         if self.spec.mode == "slices":
             from .efv import EnergyForceVirialProtocol
 
+            self.version = 2  # Reference forces include constrained atoms' raw labels.
             self.metrics = EnergyForceVirialProtocol.metrics
 
     def check(self, frames):

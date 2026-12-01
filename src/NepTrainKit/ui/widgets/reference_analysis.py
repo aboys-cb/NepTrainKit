@@ -273,7 +273,7 @@ class ReferenceAnalysisEditor(QWidget):
         self.reference.setText(previous)
         self.reference.blockSignals(False)
 
-    def set_frames(self, frames):
+    def set_frames(self, frames, *, accuracy=False):
         self.blockSignals(True)
         self.frames = frames or []
         self.frame_metadata = {}
@@ -295,7 +295,7 @@ class ReferenceAnalysisEditor(QWidget):
             return
         from NepTrainKit.core.validation.protocols.response import suggest_response_settings
 
-        self.set_settings(suggest_response_settings(self.frames))
+        self.set_settings({"mode": "slices"} if accuracy else suggest_response_settings(self.frames))
         self.blockSignals(False)
         self.changed.emit()
 

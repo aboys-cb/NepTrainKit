@@ -642,13 +642,15 @@ class BenchmarkImportDialog(QDialog):
                 if not self.name_edit.text().strip():
                     self.name_edit.setText(Path(path).stem)
         self._populate_group_fields()
-        self.analysis_editor.set_frames(self.frames)
+        self.analysis_editor.set_frames(self.frames, accuracy=self.protocol_combo.currentData() == "accuracy")
         self._check_protocol()
 
     def current_protocol(self):
         kind = self.protocol_combo.currentData()
         try:
-            return get_protocol(kind, analysis=self.analysis_editor.settings() if kind == "response" else None) if kind else None
+            if kind in ("accuracy", "response"):
+                return get_protocol("response", analysis=self.analysis_editor.settings())
+            return get_protocol(kind) if kind else None
         except (ValueError, TypeError):
             return None
 
@@ -679,13 +681,18 @@ class BenchmarkImportDialog(QDialog):
 
     def _protocol_changed(self, *_args):
         kind = self.protocol_combo.currentData()
+        if kind == "accuracy":
+            self.analysis_editor.set_settings({"mode": "slices"})
+        elif kind == "response" and not self.analysis_editor.preset.isEnabled():
+            self.analysis_editor.set_frames(self.frames)
+        self.analysis_editor.preset.setEnabled(kind != "accuracy")
         self.path_edit.setEnabled(bool(kind))
         self.browse_button.setEnabled(bool(kind))
         self.group_table.setColumnHidden(2, kind == "eos")
         self.group_field_label.setVisible(kind == "eos")
         self.group_field_combo.setVisible(kind == "eos")
         self.group_hint.setVisible(kind == "eos")
-        self.analysis_editor.setVisible(kind == "response")
+        self.analysis_editor.setVisible(kind in ("accuracy", "response"))
         if kind == "eos":
             self.group_table.setHorizontalHeaderLabels([self.tr("Import / group"), self.tr("Frames"), self.tr("Volume (Å³/atom)"), self.tr("Status")])
             text = self.tr(
@@ -694,6 +701,8 @@ class BenchmarkImportDialog(QDialog):
                 'Comparison: E/N (eV/atom) and V/N (Å³/atom), normalized automatically.\n'
                 'Fixed periodic reference structures; keep input magnetic order and moment magnitudes fixed.'
             )
+        elif kind == "accuracy":
+            text = self.tr("Compare each available reference label with the model prediction. Group fields are optional.")
         elif kind == "response":
             text = self.tr("Compare fixed reference structures using metadata groups, scan coordinates and signed state combinations. Review matching and exclusions before saving.")
         else:
@@ -903,7 +912,7 @@ class BenchmarkImportDialog(QDialog):
     def validation_errors(self) -> list[str]:
         errors = []
         if self.current_protocol() is None:
-            if self.protocol_combo.currentData() == "response":
+            if self.protocol_combo.currentData() in ("accuracy", "response"):
                 try:
                     get_protocol("response", analysis=self.analysis_editor.settings())
                 except (ValueError, TypeError) as error:

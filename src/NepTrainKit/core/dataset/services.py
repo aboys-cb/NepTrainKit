@@ -23,9 +23,9 @@ from .models import (
 from NepTrainKit.core.utils import read_nep_in, read_nep_out_file, get_rmse, get_xyz_nframe
 
 
-def _descendant_ids(session, model, roots):
+def _descendant_ids(session, model, roots, *scope):
     descendants = select(model.id).where(model.id.in_(roots)).cte(recursive=True)
-    descendants = descendants.union(select(model.id).where(model.parent_id == descendants.c.id))
+    descendants = descendants.union(select(model.id).where(model.parent_id == descendants.c.id, *scope))
     return set(session.scalars(select(descendants.c.id)))
 
 
@@ -50,6 +50,42 @@ def preserve_shared_model_runs(session, removed_ids, *, dry_run=False):
             model_id=case(transfers, value=BenchmarkRun.model_id)
         ))
     return transfers
+
+
+@dataclass(frozen=True)
+class DeletionImpact:
+    project_ids: frozenset[int]
+    model_ids: frozenset[int]
+    run_count: int
+    target_created_at: datetime.datetime
+
+
+def _remove_registry_item(db, model, key, *, dry_run, reviewed):
+    with db.write_session() as session:
+        target = session.get(model, key)
+        if target is None:
+            raise ValueError("The selection has changed. Review the deletion again.")
+        if model is Project:
+            projects = _descendant_ids(session, Project, [key])
+            versions = set(session.scalars(select(ModelVersion.id).where(ModelVersion.project_id.in_(projects))))
+        else:
+            projects = set()
+            versions = _descendant_ids(session, ModelVersion, [key], ModelVersion.project_id == target.project_id)
+        transfers = preserve_shared_model_runs(session, versions, dry_run=dry_run)
+        lost_runs = session.scalar(select(func.count(BenchmarkRun.id)).where(
+            BenchmarkRun.model_id.in_(versions - transfers.keys())
+        ))
+        impact = DeletionImpact(frozenset(projects), frozenset(versions), lost_runs, target.created_at)
+        if dry_run:
+            return impact
+        if reviewed is not None and reviewed != impact:
+            raise ValueError("The selection has changed. Review the deletion again.")
+        # Lineage is not ownership. Detach surviving versions before the database cascade.
+        session.execute(update(ModelVersion).where(
+            ModelVersion.parent_id.in_(versions), ModelVersion.id.not_in(versions),
+        ).values(parent_id=None))
+        session.query(model).filter_by(id=key).delete(synchronize_session=False)
+        return impact
 
 
 @dataclass
@@ -214,20 +250,9 @@ class ProjectService:
             )
 
 
-    def remove_project(self, project_id: int) -> Project|None:
-        """Delete a project by id."""
-        with self.db.write_session() as session:
-            project_ids = _descendant_ids(session, Project, [project_id])
-            removed_ids = set(session.scalars(select(ModelVersion.id).where(ModelVersion.project_id.in_(project_ids))))
-            # Lineage is not ownership: a different project's derived version survives.
-            session.execute(update(ModelVersion).where(
-                ModelVersion.parent_id.in_(removed_ids), ModelVersion.id.not_in(removed_ids),
-            ).values(parent_id=None))
-            preserve_shared_model_runs(session, removed_ids)
-            session.query(Project).filter_by(id=project_id).delete()
-
-
-            session.commit()
+    def remove_project(self, project_id: int, *, dry_run=False, reviewed=None) -> DeletionImpact:
+        """Preview or delete this project, its subprojects and their owned versions."""
+        return _remove_registry_item(self.db, Project, project_id, dry_run=dry_run, reviewed=reviewed)
 
 
 @dataclass
@@ -576,9 +601,6 @@ class ModelService:
             session.commit()
             return mv
 
-    def remove_model(self, model_id: int) :
-        with self.db.session() as session:
-            removed_ids = _descendant_ids(session, ModelVersion, [model_id])
-            preserve_shared_model_runs(session, removed_ids)
-            session.query(ModelVersion).filter_by(id=model_id).delete()
-            session.commit()
+    def remove_model(self, model_id: int, *, dry_run=False, reviewed=None) -> DeletionImpact:
+        """Preview or delete this version and its descendants within the same project."""
+        return _remove_registry_item(self.db, ModelVersion, model_id, dry_run=dry_run, reviewed=reviewed)

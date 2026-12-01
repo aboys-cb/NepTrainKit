@@ -59,6 +59,29 @@ register(ReferenceResponseProtocol())
 def protocol_for_set(benchmark):
     return get_protocol(benchmark['protocol'], analysis=(benchmark.get('source_ref') or {}).get('analysis'))
 
+
+def headline_metrics_for_set(benchmark, protocol=None):
+    """Only offer comparisons supported by this reference's labels or EOS fit."""
+    protocol = protocol or protocol_for_set(benchmark)
+    metrics = protocol.headline_metrics()
+    summary = benchmark.get("summary") or {}
+    if protocol.kind == "eos" and "v0" not in (summary.get("fit") or {}):
+        return tuple(metric for metric in metrics if metric.key == "shape_rmse")
+    if protocol.kind == "efv" or (protocol.kind == "response" and protocol.spec.mode == "slices"):
+        counts = summary.get("label_counts")
+        if counts:
+            quantities = {key for key, count in counts.items() if count["components"]}
+        else:
+            # Legacy accuracy sets required energy; force and virial coverage was recorded separately.
+            quantities = {"energy"}
+            if summary.get("has_forces"):
+                quantities.add("force")
+            if summary.get("has_virials"):
+                quantities.add("virial")
+        available = tuple(metric for metric in metrics if metric.key.removesuffix("_rmse") in quantities)
+        return available or metrics
+    return metrics
+
 __all__ = [
     "FIXED_GEOMETRY",
     "MODEL_RELAXED",
@@ -69,6 +92,7 @@ __all__ = [
     "ValidationProtocol",
     "detect_protocol",
     "get_protocol",
+    "headline_metrics_for_set",
     "protocols",
     "read_frames",
     "register",

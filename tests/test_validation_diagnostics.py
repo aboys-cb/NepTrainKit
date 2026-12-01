@@ -211,10 +211,67 @@ def test_temporary_plan_save_roundtrip_and_cache_identity(service,seed):
     assert service.evaluate(model['id'],benchmark['id'])['id']!=run['id']
 
 
+def test_temporary_results_and_baseline_cannot_attach_to_reused_model_id(service, seed):
+    from NepTrainKit.core.dataset.services import ModelService
+
+    suite = service.create_diagnostic_plan("temporary", [(seed, DiagnosticSpec())], temporary=True)
+    model = service.save_model(ModelDraft(b"nep4_spin3 1 Fe\n", "/one.txt"), project_name="p", name="one")
+    key = service.suite_sets(suite["id"])[0]["id"]
+    assert service.evaluate(model["id"], key)["status"] == "succeeded"
+    service.set_baseline(suite["id"], model["id"])
+    ModelService(service.db).remove_model(model["id"])
+    new = service.save_model(ModelDraft(b"nep4_spin3 1 Fe\n2", "/two.txt"), project_name="p", name="two")
+    assert new["id"] == model["id"]
+    assert service.get_suite(suite["id"])["baseline_model_id"] is None
+    assert service.latest_run(new["id"], key) is None
+    assert not service.reference_history([key])
+    card = service.scorecard(suite["id"], [new["id"]])
+    assert card["rows"][0]["completed_sets"] == 0
+    saved = service.save_diagnostic_plan(suite["id"], "Saved")
+    assert saved["baseline_model_id"] is None and counts(service) == (1, 1, 0)
+
+
 def test_unsupported_run_is_reported_without_hiding_other_experiments(service,seed):
     suite=service.create_diagnostic_plan('mixed',[(seed,DiagnosticSpec()),(seed,DiagnosticSpec(kind='spin_magnitude',low=.8,high=1.2))],temporary=True)
     model=service.capture_model(ModelDraft(b'nep4_spin3 1 Fe\n','/test/nep.txt'),temporary=True)
     assert [r['status'] for r in service.run_suite(model['id'],suite['id'])]==['succeeded','unsupported']
+
+
+def test_descriptive_metrics_do_not_rank_models_or_block_mixed_comparisons(service, seed, tmp_path, monkeypatch):
+    from ase.io import write
+    from NepTrainKit.core.validation.cli import main as run_cli
+
+    suite = service.create_diagnostic_plan("displacement", [(seed, DiagnosticSpec(kind="displacement"))])
+    old = service.capture_model(ModelDraft(b"nep4_spin3 1 Fe\nold", "/old.txt"), auto=False)
+    new = service.capture_model(ModelDraft(b"nep4_spin3 1 Fe\nnew", "/new.txt"), auto=False)
+    service.set_baseline(suite["id"], old["id"])
+    monkeypatch.setattr("NepTrainKit.core.validation.cli._service", lambda _: service)
+    for model in (old, new):
+        assert run_cli(["run", str(model["id"]), "--suite", "displacement"]) == 0
+    rows = service.scorecard(suite["id"])["rows"]
+    assert all(row["complete"] and not row["comparison_complete"] for row in rows)
+    assert all(cell["verdict"] is None for row in rows for cell in row["cells"])
+    from test_validation_ui import _viewer_stub
+    monkeypatch.setenv("NEPTRAINKIT_LIBRARY", str(service.library.root))
+    viewer = _viewer_stub(new["id"], [])
+    viewer.refresh_validation_chip()
+    assert viewer.validation_status_action.text() == "Validation: displacement · diagnostics complete (unranked)"
+
+    seed.calc = SinglePointCalculator(seed, energy=0.0)
+    path = tmp_path / "energy.xyz"
+    write(path, seed)
+    reference = service.import_set(path, name="energy", protocol="efv", provenance={})
+    service.add_to_suite(suite["id"], [reference["id"]])
+    for model in (old, new):
+        service.run_suite(model["id"], suite["id"])
+    rows = service.scorecard(suite["id"])["rows"]
+    assert all(row["comparison_complete"] for row in rows)
+
+    predictor = AnalyticPredictor()
+    predictor.wrong_force = True
+    service.predictor_factory = lambda *_: predictor
+    for flags in ([], ["--json"]):
+        assert run_cli([*flags, "run", str(new["id"]), "--suite", "displacement", "--force"]) == 1
 
 
 def test_saved_plan_keeps_explicit_baseline_and_old_plans(service,seed):

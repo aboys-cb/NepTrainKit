@@ -13,7 +13,6 @@ from qfluentwidgets import (
     TransparentToolButton,
     CaptionLabel,
     FluentIcon,
-    MessageBox,
     PrimaryPushButton,
     PushButton,
     RoundMenu,
@@ -26,7 +25,7 @@ from NepTrainKit.core import MessageManager
 from NepTrainKit.core.dataset import DatasetManager
 from NepTrainKit.core.dataset.services import ModelItem, ProjectItem
 from NepTrainKit.core.validation.library import VIEWER_DEFAULT_MODEL_OPTION, VIEWER_MODEL_SECTION
-from NepTrainKit.ui.widgets.project_registry import RMSE_COLUMNS, RegistryDelegate, RegistryHeader
+from NepTrainKit.ui.widgets.project_registry import RMSE_COLUMNS, RegistryDelegate, RegistryHeader, confirm_registry_deletion
 from NepTrainKit.ui.widgets.validation_model_picker import model_role
 from NepTrainKit.ui.dialogs import call_path_dialog
 from NepTrainKit.ui.messages import translate_runtime_error
@@ -126,10 +125,12 @@ class ModelItemWidget(QWidget, DatasetManager):
     roleRequested = Signal(int, str)
     manageProjectsRequested = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, running_model_ids=frozenset):
         """Configure the backing model, view, shortcuts, and context menu."""
         super().__init__(parent)
         self._parent = parent
+        self.running_model_ids = running_model_ids
+        self.search_params = None
         self.project: ProjectItem | None = None
         self.model_item_dict = {}
 
@@ -593,7 +594,7 @@ class ModelItemWidget(QWidget, DatasetManager):
         """Open the tag management dialog and refresh tag data on close."""
         dlg = TagManageDialog(self.tag_service, self._parent)
         dlg.exec_()
-        self.load_models_by_project(self.project)
+        self.refresh_models()
 
     def _build_tree(self, model: ModelItem, parent: TreeItem, flat: bool) -> TreeItem:
         """Convert a ModelItem into a TreeItem and attach it to the parent."""
@@ -645,10 +646,17 @@ class ModelItemWidget(QWidget, DatasetManager):
 
     def load_models_by_project(self, project: ProjectItem | None) -> None:
         """Refresh the tree with models that belong to the given project."""
+        self.search_params = None
         self.project = project
         models = self.model_service.get_models_by_project_id(project.project_id if project else None)
         self.add_models_to_table(models)
         self._update_action_state()
+
+    def refresh_models(self):
+        if self.search_params is not None:
+            self.on_search(self.search_params)
+        else:
+            self.load_models_by_project(self.project)
 
     def _refresh_empty_hint(self) -> None:
         """Show guidance while the model list is empty."""
@@ -751,7 +759,7 @@ class ModelItemWidget(QWidget, DatasetManager):
         except (OSError, ValueError) as error:
             MessageManager.send_error_message(translate_runtime_error(error))
             return
-        self.load_models_by_project(self.project)
+        self.refresh_models()
         self.modelsChanged.emit(saved.id)
         matches = self._model.match(
             self._model.index(0, 0),
@@ -782,18 +790,13 @@ class ModelItemWidget(QWidget, DatasetManager):
 
         item = index.internalPointer()
         model_id = item.data(0)
-        box = MessageBox(
-            self.tr("Confirm"),
-            self.tr("Do you want to delete this item?\nAll child items will also be deleted."),
-            self._parent,
-        )
-        box.exec_()
-        if box.result() == 0:
+        if not confirm_registry_deletion(
+            self._parent, self.model_service.remove_model, model_id,
+            self.model_item_dict[model_id].name, self.running_model_ids,
+        ):
             return
-
-        self.model_service.remove_model(model_id=model_id)
         MessageManager.send_success_message(self.tr("Model deleted successfully"))
-        self.load_models_by_project(self.project)
+        self.refresh_models()
         self.modelsChanged.emit(model_id)
 
     def open_folder(self) -> None:
@@ -824,6 +827,7 @@ class ModelItemWidget(QWidget, DatasetManager):
     def on_search(self, params: dict) -> None:
         """Run an advanced search and refresh the table with the results."""
         models = self.model_service.search_models_advanced(**params)
+        self.search_params = dict(params)
         matched = {m.model_id: m for m in models if m.project_id is not None}
         for model in matched.values():
             model.children.clear()

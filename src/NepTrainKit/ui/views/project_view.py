@@ -7,7 +7,6 @@ from PySide6.QtWidgets import QHeaderView, QHBoxLayout, QLabel, QStyledItemDeleg
 from qfluentwidgets import (
     Action,
     FluentIcon,
-    MessageBox,
     PrimaryPushButton,
     TransparentToolButton,
     RoundMenu,
@@ -19,6 +18,7 @@ from NepTrainKit.core import MessageManager
 from NepTrainKit.core.dataset import DatasetManager
 from NepTrainKit.core.dataset.services import ProjectItem
 from NepTrainKit.ui.messages import translate_runtime_error
+from NepTrainKit.ui.widgets.project_registry import confirm_registry_deletion
 from NepTrainKit.ui.widgets import TreeModel, TreeItem, ProjectInfoMessageBox
 
 
@@ -68,10 +68,11 @@ class ProjectWidget(QWidget, DatasetManager):
     projectChangedSignal = Signal(ProjectItem)
     projectsChanged = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, running_model_ids=frozenset):
         """Configure the project tree view, model, menus, and load trigger."""
         super().__init__(parent)
         self._parent = parent
+        self.running_model_ids = running_model_ids
         self.project_item_dict = {}
 
         self._view = TreeView()
@@ -291,23 +292,19 @@ class ProjectWidget(QWidget, DatasetManager):
 
         item = index.internalPointer()
         project_id = item.data(1)
-        box = MessageBox(
-            self.tr("Confirm"),
-            self.tr("Do you want to delete this item?\nAll child items will also be deleted."),
-            self._parent,
-        )
-        box.exec_()
-        if box.result() == 0:
+        if not confirm_registry_deletion(
+            self._parent, self.project_service.remove_project, project_id,
+            self.project_item_dict[project_id].name, self.running_model_ids,
+        ):
             return
-
-        self.project_service.remove_project(project_id=project_id)
         MessageManager.send_success_message(self.tr("Project deleted successfully"))
         self.load_all_projects()
         self.projectsChanged.emit()
 
     def load(self) -> None:
-        """Defer initial loading until the widget is shown."""
-        self.load_all_projects()
+        """Load only once the project library is available."""
+        if getattr(self, "_project_service", None) is not None:
+            self.load_all_projects()
 
     def _build_tree(self, project: ProjectItem, parent: TreeItem) -> TreeItem:
         """Create a tree node for the provided project and attach it to the parent.

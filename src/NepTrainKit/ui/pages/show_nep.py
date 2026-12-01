@@ -247,7 +247,7 @@ class ShowNepWidget(QWidget):
         self._pending_structure_filter_apply: str | None = None
         self.init_action()
         self.init_ui()
-        self._update_nep_model_combo()
+        self._update_nep_model_combo(include_library=False)
         self.load_thread:QThread
         self.first_show=True
 
@@ -295,10 +295,10 @@ class ShowNepWidget(QWidget):
             except Exception:
                 logger.debug(traceback.format_exc())
 
-        if getattr(self, "_validation_model_id", None) is not None or getattr(self, "_validation_draft", None) is not None:
+        if self._validation_hash:
             # Evaluations may have run on the model library page meanwhile.
             self.refresh_validation_chip()
-        if hasattr(self, "nep_model_combo"):
+        if self.nep_result_data is not None or self._library_nep_models:
             self._update_nep_model_combo()
         auto_load_config = Config.getboolean("widget","auto_load",False)
         if not auto_load_config:
@@ -567,6 +567,8 @@ class ShowNepWidget(QWidget):
 
     def _preferred_potential(self) -> Path:
         preferred = Config.get("nep", _DEFAULT_NEP_MODEL)
+        if preferred and not any(path.name == preferred for path in self._library_nep_models):
+            self._update_nep_model_combo()
         default = next((file for file in self._library_nep_models if file.name == preferred), None)
         if default is not None:
             try:
@@ -608,7 +610,7 @@ class ShowNepWidget(QWidget):
         layout.addWidget(open_button, 0, Qt.AlignmentFlag.AlignHCenter)
         return hint
 
-    def _update_nep_model_combo(self):
+    def _update_nep_model_combo(self, *, include_library=True):
         """Refresh registered versions and potential files next to the current data."""
         from NepTrainKit.core.validation import ValidationService
 
@@ -617,28 +619,29 @@ class ShowNepWidget(QWidget):
         model_path = getattr(data, "nep_txt_path", None)
         models = {}
         shortlist = Config.get_section(VIEWER_MODEL_SECTION)
-        try:
-            service = ValidationService()
-            self._potential_library = service.library
-            projects = {project["id"]: project["name"] for project in service.projects()}
-            records = sorted(service.models(), key=lambda model: not model["starred"])
-            for record in records:
-                project = projects.get(record["project_id"])
-                if project is None or any(
-                    kind in (record["model_kind"] or "") for kind in ("dipole", "polarizability")
-                ):
-                    continue
-                digest = record["content_hash"]
-                if digest != preferred and digest != getattr(model_path, "name", None) and digest not in shortlist:
-                    continue
-                path = service.library.object_path(digest).resolve()
-                if path.is_file():
-                    name = f'{project} / {record["name"]}'
-                    if name in models.values():
-                        name = f"{name} · {path.name[:8]}"
-                    models.setdefault(path, name)
-        except Exception:
-            logger.debug(traceback.format_exc())
+        if include_library and (preferred or shortlist or model_path):
+            try:
+                service = ValidationService()
+                self._potential_library = service.library
+                projects = {project["id"]: project["name"] for project in service.projects()}
+                records = sorted(service.models(), key=lambda model: not model["starred"])
+                for record in records:
+                    project = projects.get(record["project_id"])
+                    if project is None or any(
+                        kind in (record["model_kind"] or "") for kind in ("dipole", "polarizability")
+                    ):
+                        continue
+                    digest = record["content_hash"]
+                    if digest != preferred and digest != getattr(model_path, "name", None) and digest not in shortlist:
+                        continue
+                    path = service.library.object_path(digest).resolve()
+                    if path.is_file():
+                        name = f'{project} / {record["name"]}'
+                        if name in models.values():
+                            name = f"{name} · {path.name[:8]}"
+                        models.setdefault(path, name)
+            except Exception:
+                logger.debug(traceback.format_exc())
         models = dict(sorted(models.items(), key=lambda item: item[0].name != preferred))
         self._library_nep_models = models
 
@@ -1023,6 +1026,7 @@ class ShowNepWidget(QWidget):
         self.nep_model_combo.setPlaceholderText(self.tr("View data only"))
         self.nep_model_combo.setFixedWidth(176)
         self.nep_model_combo.installEventFilter(ToolTipFilter(self.nep_model_combo, 300, ToolTipPosition.TOP))
+        self.nep_model_combo.pressed.connect(self._update_nep_model_combo)
         self.nep_model_combo.currentIndexChanged.connect(self._on_nep_model_changed)
         self.default_model_button = TransparentToolButton(FluentIcon.PIN, self.path_container)
         self.default_model_button.installEventFilter(
@@ -1063,6 +1067,7 @@ class ShowNepWidget(QWidget):
         self.validation_dot_badge.hide()
         self._validation_model_id = None
         self._validation_draft = None
+        self._validation_hash = None
         self._validation_library_root = None
         self._validation_library_changed = False
         self._validation_status = None
@@ -1436,6 +1441,7 @@ class ShowNepWidget(QWidget):
         """Associate opened bytes with an existing version without saving anything."""
         self._validation_model_id = None
         self._validation_draft = None
+        self._validation_hash = None
         self._validation_library_root = None
         self._validation_library_changed = False
         data = self.nep_result_data
@@ -1447,13 +1453,14 @@ class ShowNepWidget(QWidget):
             from NepTrainKit.core.validation import ValidationService
             from NepTrainKit.core.validation.service import ModelDraft
 
-            service = ValidationService()
             digest = getattr(data, "_loaded_model_hash", None)
             if Path(model_path).is_file():
                 draft = ModelDraft.from_file(model_path)
                 if digest is None or draft.content_hash == digest:
                     self._validation_draft = draft
                     digest = draft.content_hash
+            self._validation_hash = digest
+            service = ValidationService()
             record = service.find_model_by_hash(digest) if digest else None
             self._validation_model_id = record["id"] if record else None
             self._validation_library_root = service.library.root
@@ -1502,9 +1509,15 @@ class ShowNepWidget(QWidget):
         if self._validation_library_root is not None and self._validation_library_root != service.library.root:
             self._validation_model_id = None
             self._validation_draft = None
+            self._validation_hash = None
             self._validation_status = None
             self._validation_starred = False
             self._validation_library_changed = True
+        elif self._validation_hash:
+            # SQLite can reuse a deleted version's ID in the same library.
+            record = service.find_model_by_hash(self._validation_hash, preferred_id=self._validation_model_id)
+            self._validation_model_id = record["id"] if record else None
+            self._validation_library_root = service.library.root
         return service
 
     def refresh_validation_chip(self) -> None:
@@ -1514,14 +1527,11 @@ class ShowNepWidget(QWidget):
         to do (not set up, not run, no baseline), nothing when all is well.
         """
         status, has_sets, starred, saved = None, False, False, False
-        if self._validation_model_id is not None or self._validation_draft is not None:
+        if self._validation_model_id is not None or self._validation_hash:
             try:
                 from NepTrainKit.ui.views.model_library import CONFIG_SUITE, summarize_model_status
 
                 service = self._validation_service()
-                if self._validation_draft is not None and self._validation_model_id is None:
-                    record = service.find_model_by_hash(self._validation_draft.content_hash)
-                    self._validation_model_id = record["id"] if record else None
                 preferred = Config.getint("validation", CONFIG_SUITE, 0) or None
                 if self._validation_model_id is not None:
                     status = summarize_model_status(service, self._validation_model_id, preferred)
@@ -1530,6 +1540,7 @@ class ShowNepWidget(QWidget):
                     starred = bool(record["starred"])
                     saved = record["project_id"] is not None
             except Exception:
+                self._validation_model_id = None
                 logger.debug(traceback.format_exc())
         self._validation_status = status
         self._validation_starred = starred
@@ -1556,6 +1567,8 @@ class ShowNepWidget(QWidget):
             elif not status["complete"]:
                 text = self.tr("Validation: {suite} · {done}/{total} sets complete · {failed} failed")
                 badge = status["regressions"] or "dot"
+            elif not status["has_ranked_metrics"]:
+                text = self.tr("Validation: {suite} · diagnostics complete (unranked)")
             elif status["is_baseline"]:
                 text = self.tr("Validation: {suite} · baseline model")
             elif not status["has_baseline"]:
@@ -1604,6 +1617,10 @@ class ShowNepWidget(QWidget):
             suite_id = status["suite_id"] if status is not None else None
             if self._validation_model_id is None and self._validation_draft is not None:
                 self._parent.open_model_scorecard(suite_id, draft=self._validation_draft)
+            elif self._validation_hash:
+                self._parent.open_model_scorecard(
+                    suite_id, self._validation_model_id, draft=self._validation_draft, expected_hash=self._validation_hash
+                )
             else:
                 self._parent.open_model_scorecard(suite_id, self._validation_model_id)
 
@@ -1633,7 +1650,7 @@ class ShowNepWidget(QWidget):
             if self._validation_model_id is None:
                 self.refresh_validation_chip()
                 return
-            service.star_model(self._validation_model_id, not self._validation_starred)
+            service.star_model(self._validation_model_id, not self._validation_starred, expected_hash=self._validation_hash)
             self.modelRegistryChanged.emit(self._validation_model_id)
         except Exception as error:
             MessageManager.send_error_message(str(error))

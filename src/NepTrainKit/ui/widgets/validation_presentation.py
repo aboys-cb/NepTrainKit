@@ -75,4 +75,6 @@ def presentation_for(kind):
 
 
 def file_import_choices():
-    return [(kind, view.import_label) for kind, view in _PRESENTATIONS.items() if view.import_label]
+    return [("accuracy", "Compare labelled E/F/V/MF errors")] + [
+        (kind, view.import_label) for kind, view in _PRESENTATIONS.items() if view.import_label
+    ]

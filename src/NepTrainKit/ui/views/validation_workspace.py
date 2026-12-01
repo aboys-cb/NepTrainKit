@@ -51,7 +51,7 @@ from NepTrainKit import palette
 from NepTrainKit.config import Config
 from NepTrainKit.core import MessageManager
 from NepTrainKit.ui.messages import translate_runtime_message
-from NepTrainKit.core.validation.protocols import protocol_for_set
+from NepTrainKit.core.validation.protocols import headline_metrics_for_set, protocol_for_set
 from NepTrainKit.core.validation.service import ModelDraft, parse_model_header
 from NepTrainKit.ui.views.model_library import ModelLibraryWidget, RunDetailPanel, format_metric
 from NepTrainKit.ui.widgets.layout import FlowLayout
@@ -735,7 +735,7 @@ class ValidationWorkspace(ModelLibraryWidget):
             self.role_dialog = ValidationModelPicker(self.window())
             self.role_dialog.roleRequested.connect(self._choose_model_role)
             self.role_dialog.colorRequested.connect(self._set_model_color)
-            self.role_dialog.filesDropped.connect(self._add_temporary_models)
+            self.role_dialog.filesDropped.connect(self.add_temporary_models)
         self._picker_rows = None
         self._sync_role_dialog()
         self.role_dialog.show_picker()
@@ -800,6 +800,50 @@ class ValidationWorkspace(ModelLibraryWidget):
             self.role_dialog.color_buttons[key].set_color(color)
         self._reload_gallery()
 
+    def is_suite_loaded(self, suite_id):
+        return self._loaded and self.current_suite_id() == suite_id and self._library_root == self.service().library.root
+
+    def registry_scorecard(self, suite_id):
+        """Read a suite without changing the workbench's selection or computing predictions."""
+        active = self.is_suite_loaded(suite_id)
+        if active:
+            rows, columns = self.model._rows, self.model._columns
+        else:
+            card = self.service().scorecard(suite_id)
+            rows, columns = card["rows"], card["columns"]
+        return {
+            "rows": rows,
+            "columns": [dict(column, display_label=self.model.metric_label(column)) for column in columns],
+            "current_id": self.model_combo.currentData() if active else None,
+            "comparison_ids": set(self.comparison_ids()) if active else set(),
+            "baseline_id": next((row["model_id"] for row in rows if row["is_baseline"]), None),
+        }
+
+    def select_registry_model(self, suite_id, model_id=None, role="open"):
+        """Apply a registry handoff only if its suite and model are available."""
+        active = self.is_suite_loaded(suite_id)
+        if self._run_task is not None and (not active or model_id is not None):
+            MessageManager.send_info_message(self.tr("Wait for the current validation run to finish."))
+            return False
+        if not active or (model_id is not None and self.model.row_of_model(model_id) < 0):
+            self.refresh(suite_id)
+        if not self.is_suite_loaded(suite_id):
+            return False
+        if model_id is not None:
+            if self.model.row_of_model(model_id) < 0:
+                MessageManager.send_info_message(self._unavailable_models.get(model_id) or self.tr("This model is unavailable for this suite."))
+                return False
+            if role != "open":
+                self._choose_model_role(model_id, role)
+        return True
+
+    def refresh_registered_models(self, model_id=None):
+        if self._run_task is None:
+            self.refresh()
+            reason = getattr(self, "_unavailable_models", {}).get(model_id)
+            if reason:
+                MessageManager.send_info_message("模型已登记，但暂不能用于验证：" + reason)
+
     def _choose_model_role(self, key, role, *, reveal=True):
         row = self.model.row(self.model.row_of_model(key))
         if row is None:
@@ -854,7 +898,7 @@ class ValidationWorkspace(ModelLibraryWidget):
             self._load_groups(update_detail=False)
             self._on_selection_changed()
 
-    def _add_temporary_models(self, paths):
+    def add_temporary_models(self, paths):
         if self._run_task is not None:
             return
         selected = self.selected_model_ids()
@@ -1068,8 +1112,8 @@ class ValidationWorkspace(ModelLibraryWidget):
             return None
         return next((r["model_id"] for r in self.model._rows if not r["is_baseline"]), None)
 
-    def _load_scorecard(self, model_id=None, *, comparison_ids=None, update_detail=True):
-        super()._load_scorecard(model_id, comparison_ids=comparison_ids, update_detail=update_detail)
+    def _load_scorecard(self, model_id=None, *, comparison_ids=None, update_detail=True, expected_hash=None):
+        super()._load_scorecard(model_id, comparison_ids=comparison_ids, update_detail=update_detail, expected_hash=expected_hash)
         if self._workspace_ready:
             self._reload_workspace()
 
@@ -1257,7 +1301,7 @@ class ValidationWorkspace(ModelLibraryWidget):
         kinds = {item["protocol"] for item in items}
         choices = ()
         if len(kinds) == 1 and presentation_for(items[0]["protocol"]).choose_table_metric:
-            choices = protocol_for_set(items[0]).headline_metrics()
+            choices = tuple(dict.fromkeys(metric for item in items for metric in headline_metrics_for_set(item)))
         if [self.table_metric.itemData(i) for i in range(self.table_metric.count())] != [m.key for m in choices]:
             self.table_metric.blockSignals(True)
             self.table_metric.clear()
@@ -1311,7 +1355,7 @@ class ValidationWorkspace(ModelLibraryWidget):
                 "slices": self.tr("Accuracy by group"),
             }
             role = (summary.get("analysis") or {}).get("role", item.get("provenance", {}).get("role", "unknown"))
-            metric = protocol.metric(self.table_metric.currentData()) if choices else protocol.headline_metrics()[0]
+            metric = protocol.metric(self.table_metric.currentData()) if choices else headline_metrics_for_set(item)[0]
             display, cur_cell = self._headline_display_for_model(current, item, metric)
             state = self._cell_status(current, item["id"])
             status_label = self.tr("Update needed") if state.get("previous_version") else self._status_text(state["status"])
@@ -1593,8 +1637,8 @@ class ValidationWorkspace(ModelLibraryWidget):
             if self._focused_reference and self.detail._args[0] and group_rows is None:
                 self.detail.title_label.setText(self.detail._args[0]["name"])
 
-    def open_scorecard(self, suite_id, model_id=None, *, draft=None):
-        super().open_scorecard(suite_id, model_id, draft=draft, show_curves=False)
+    def open_scorecard(self, suite_id, model_id=None, *, draft=None, expected_hash=None):
+        super().open_scorecard(suite_id, model_id, draft=draft, expected_hash=expected_hash, show_curves=False)
         self.show_page("result", defer_curves=False)
 
     def _on_model_changed(self, *_args):

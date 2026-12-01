@@ -151,7 +151,10 @@ class Library:
     def _initialize(self) -> None:
         marker = self.root / "library.json"
         if marker.exists():
-            layout = json.loads(marker.read_text(encoding="utf-8")).get("layout", 0)
+            manifest = json.loads(marker.read_text(encoding="utf-8"))
+            if not isinstance(manifest, dict) or type(manifest.get("layout", 0)) is not int:
+                raise ValueError(f"Invalid library layout in {marker}.")
+            layout = manifest.get("layout", 0)
             if layout > LAYOUT_VERSION:
                 raise RuntimeError(
                     f"Library {self.root} was written by a newer NepTrainKit (layout {layout})."

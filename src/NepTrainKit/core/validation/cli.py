@@ -7,6 +7,9 @@ Examples::
     nepkit-validate suite create FeNi <set-id> <set-id>
     nepkit-validate run train_dir/nep.txt --suite FeNi
     nepkit-validate library --gc
+
+``run`` returns 0 for a completed run, 1 for a regression or failed diagnostic
+check, and 2 for an incomplete execution or requested baseline comparison.
 """
 
 from __future__ import annotations
@@ -17,7 +20,7 @@ import sys
 from pathlib import Path
 
 from .library import Library
-from .service import ValidationService
+from .service import ModelRemovedDuringValidation, ValidationService
 
 
 def _service(args) -> ValidationService:
@@ -31,11 +34,11 @@ def _suite_id(service: ValidationService, name_or_id: str) -> int:
     raise SystemExit(f"Unknown suite: {name_or_id}")
 
 
-def _model_id(service: ValidationService, value: str) -> int:
+def _model_record(service: ValidationService, value: str) -> dict:
     if Path(value).is_file():
-        return service.capture_model(value, auto=False)["id"]
+        return service.capture_model(value, auto=False)
     if value.isdigit():
-        return int(value)
+        return service.get_model(int(value))
     raise SystemExit(f"Not a model file or model id: {value}")
 
 
@@ -127,19 +130,43 @@ def main(argv: list[str] | None = None) -> int:
             output = service.suite_sets(suite_id)
         elif args.suite_command == "baseline":
             suite_id = _suite_id(service, args.suite)
-            service.set_baseline(suite_id, _model_id(service, args.model), args.note)
+            service.set_baseline(suite_id, _model_record(service, args.model)["id"], args.note)
             output = service.get_suite(suite_id)
         else:
             output = service.suites()
     elif args.command == "run":
-        model_id = _model_id(service, args.model)
         suite_id = _suite_id(service, args.suite)
-        service.run_suite(model_id, suite_id, force=args.force)
-        card = service.scorecard(suite_id, [model_id])
-        if not args.json:
+        try:
+            model = _model_record(service, args.model)
+            model_id = model["id"]
+            runs = service.run_suite(model_id, suite_id, force=args.force, expected_model_hash=model["content_hash"])
+            card = service.scorecard(suite_id, [model_id])
+            candidate = next(row for row in card["rows"] if row["model_id"] == model_id)
+            if candidate["content_hash"] != model["content_hash"]:
+                raise ModelRemovedDuringValidation()
+        except (ValueError, OSError) as error:
+            print(str(error), file=sys.stderr)
+            if args.json:
+                print(json.dumps({"error": str(error)}, ensure_ascii=False))
+            return 2
+        if args.json:
+            print(json.dumps(card, ensure_ascii=False, default=str))
+        else:
             _print_scorecard(card)
-            return 1 if any(row["regressions"] for row in card["rows"]) else 0
-        output = card
+        if not runs or any(run["status"] != "succeeded" for run in runs) or not candidate["complete"]:
+            for run in runs:
+                if run["status"] != "succeeded":
+                    print(f"{run['set_id']}: {run['status']}: {run['error']}", file=sys.stderr)
+            if not runs:
+                print("The suite has no validation items.", file=sys.stderr)
+            return 2
+        has_baseline = card["suite"]["baseline_model_id"] is not None
+        ranked = any(column["better"] != "none" for column in card["columns"])
+        if has_baseline and ranked and not candidate["comparison_complete"]:
+            print("The baseline comparison is incomplete.", file=sys.stderr)
+            return 2
+        failed_checks = any(run["metrics"].get("check_failures", 0) for run in runs)
+        return 1 if candidate["regressions"] or failed_checks else 0
     elif args.command == "list":
         output = service.models() if args.what == "models" else service.sets()
     elif args.command == "library":

@@ -120,6 +120,22 @@ def test_fitting_warnings_are_importable(package_source, tmp_path):
     assert import_package(source, preview, name='Warning')['name'] == 'Warning (2)'
 
 
+@pytest.mark.parametrize(("kind", "analysis", "version"), [("efv", None, 1), ("efv", None, 2), ("response", {"mode": "slices"}, 1)])
+def test_older_accuracy_package_inputs_use_current_protocol(package_source, tmp_path, kind, analysis, version):
+    from NepTrainKit.core.validation.protocols import protocol_for_set
+
+    source, _, _ = package_source
+    reference = source.import_set(write_xyz(tmp_path / "accuracy.xyz", eos_frames()), name="accuracy",
+                                  protocol=kind, analysis=analysis, provenance={})
+    suite = source.create_suite("accuracy", [reference["id"]])
+    path = tmp_path / "old.ntkpack"
+    path.write_bytes(rewrite(build_package(source, suite["id"]),
+                             lambda manifest: manifest["references"][0].update(protocol_version=version)))
+    imported = import_package(source, inspect_package(path), name="old input")
+    item, = source.suite_sets(imported["id"])
+    assert item["protocol_version"] == protocol_for_set(item).version > version
+
+
 def test_failed_import_rolls_back_all_records(package_source, tmp_path, monkeypatch):
     source, suite, model = package_source
     target = ValidationService(Library(tmp_path / 'target'))

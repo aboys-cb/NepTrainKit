@@ -359,6 +359,20 @@ def test_import_dialog_requires_explicit_type_and_previews_reference(make_servic
     assert not dialog.yesButton.isEnabled() and dialog.reference_summary is None
 
 
+def test_accuracy_entry_keeps_a_recognised_scan_in_labelled_error_mode(make_service, tmp_path):
+    service = make_service()
+    dialog = BenchmarkImportDialog(suite_name="Accuracy")
+    dialog.protocol_combo.setCurrentIndex(dialog.protocol_combo.findData("accuracy"))
+    dialog.load_file(write_xyz(tmp_path / "eos.xyz", eos_frames()))
+    assert dialog.validate() and dialog.current_protocol().spec.mode == "slices"
+    record, = dialog.import_into(service, lambda _: True)
+    assert record["protocol"] == "response" and record["summary"]["analysis"]["mode"] == "slices"
+    assert record["summary"]["label_counts"]["force"]["components"] > 0
+    dialog.protocol_combo.setCurrentIndex(dialog.protocol_combo.findData("response"))
+    assert dialog.analysis_editor.preset.isEnabled() and dialog.current_protocol().spec.mode == "scan"
+    dialog.close()
+
+
 def test_import_preview_invalidates_on_file_edit_and_type_change(make_service, tmp_path):
     host = QWidget()
     dialog = BenchmarkImportDialog(host, [], "PbTe")
@@ -683,6 +697,7 @@ def _viewer_stub(model_id, opened, imported=None):
         validation_dot_badge=DotInfoBadge.info(),
         _validation_model_id=model_id,
         _validation_draft=None,
+        _validation_hash=None,
         _validation_library_root=library_module.resolve_library_root(),
         _validation_library_changed=False,
         _validation_status=None,
@@ -1047,6 +1062,30 @@ def test_library_switch_does_not_star_an_old_scorecard_id(scored, tmp_path, monk
     # but the stale click must not act on an equal numeric id in another library.
     assert widget._library_root == other_service.library.root
     assert widget.current_model_row()["name"] == "unrelated"
+
+
+def test_viewer_checks_loaded_hash_after_same_library_reuses_id(make_service, tmp_path, monkeypatch):
+    from NepTrainKit.core.dataset.services import ModelService
+    from NepTrainKit.ui.pages.show_nep import ShowNepWidget
+
+    service = make_service()
+    monkeypatch.setenv(library_module.ENV_VAR, str(service.library.root))
+    opened = []
+    viewer = _viewer_stub(None, opened)
+    first = _capture(service, tmp_path, "first")
+    viewer.nep_result_data = SimpleNamespace(nep_txt_path=first["source_path"])
+    ShowNepWidget._associate_model_version(viewer)
+    ModelService(service.db).remove_model(first["id"])
+    replacement = _capture(service, tmp_path, "replacement")
+    assert replacement["id"] == first["id"] and replacement["content_hash"] != first["content_hash"]
+    with patch("NepTrainKit.ui.pages.show_nep.MessageManager"):
+        viewer.toggle_validation_star()
+    viewer.open_validation_scorecard()
+    assert opened == [(None, None, viewer._validation_draft)]
+    assert viewer._validation_draft.content_hash == first["content_hash"]
+    assert not service.get_model(replacement["id"])["starred"]
+    with pytest.raises(ValueError):
+        service.star_model(first["id"], expected_hash=first["content_hash"])
 
 
 def test_viewer_menu_stars_the_current_version(scored, monkeypatch):
@@ -1500,3 +1539,89 @@ def test_subplot_wheel_scrolls_by_default_and_zoom_is_explicit_and_gentle(axis):
     np.testing.assert_allclose(plot.viewRange(), before)
     assert scroll.value() > 50
     panel.close(); panel.deleteLater()
+
+
+def test_virial_only_result_is_visible_in_overview_and_group_table(make_service, model_file, tmp_path):
+    import numpy as np
+    from ase.io import write
+    from NepTrainKit.ui.views.validation_workspace import ValidationWorkspace
+
+    service = make_service()
+    frame = efv_frames(1)[0]
+    frame.calc = None
+    frame.info["virial"] = np.zeros(9)
+    path = tmp_path / "virial.xyz"
+    write(path, frame)
+    reference = service.import_set(path, name="virial", protocol="efv", provenance={})
+    suite = service.create_suite("stress", [reference["id"]])
+    model = service.capture_model(model_file)
+    service.run_suite(model["id"], suite["id"])
+    widget = ValidationWorkspace(service=service)
+    widget.open_scorecard(suite["id"], model["id"])
+    assert widget.item_table.item(0, 5).text() == "0 meV/atom"
+    table = widget.metrics_model
+    assert table._metric_keys == ("virial_rmse",)
+    assert table.headerData(1, Qt.Orientation.Horizontal) == "Virial RMSE\n(meV/atom)"
+    assert table.index(0, 1).data() == "0"
+    assert table.index(0, 2).data() == "Completed"
+    widget.deleteLater()
+
+
+@pytest.mark.parametrize("outcome", ["draft", "missing", "another_project", "preferred_project"])
+def test_viewer_handoff_checks_the_scorecard_rows_before_selecting(tmp_path, make_service, monkeypatch, outcome):
+    from NepTrainKit.core.dataset.services import ModelService
+    from NepTrainKit.core.validation.service import ModelDraft
+    from NepTrainKit.main import NepTrainKitMainWindow
+    from NepTrainKit.ui.pages import data_manager
+    from NepTrainKit.ui.pages.show_nep import ShowNepWidget
+
+    service = make_service()
+    monkeypatch.setenv(library_module.ENV_VAR, str(service.library.root))
+    monkeypatch.setattr(data_manager, "seed_nep_data_git", lambda *_: None)
+    first = _capture(service, tmp_path, "loaded")
+    draft = ModelDraft.from_file(first["source_path"])
+    original = first
+    if outcome in ("another_project", "preferred_project"):
+        original = service.save_model(draft, project_name="other project", name="same weights")
+
+    page = data_manager.DataManagerWidget()
+    receiver = page.library_widget.service()
+    scorecard = receiver.scorecard
+
+    def read_after_registry_change(*args, **kwargs):
+        monkeypatch.setattr(receiver, "scorecard", scorecard)
+        if outcome != "preferred_project":
+            ModelService(service.db).remove_model(original["id"])
+            replacement = _capture(service, tmp_path, "replacement")
+            assert replacement["id"] == original["id"]
+        return scorecard(*args, **kwargs)
+
+    monkeypatch.setattr(receiver, "scorecard", read_after_registry_change)
+    viewer = _viewer_stub(None, [])
+    host = SimpleNamespace(data_manager_interface=page)
+    viewer._parent.open_model_scorecard = NepTrainKitMainWindow.open_model_scorecard.__get__(host)
+    viewer.nep_result_data = SimpleNamespace(nep_txt_path=draft.source_path)
+    ShowNepWidget._associate_model_version(viewer)
+    viewer._validation_model_id = original["id"]
+    if outcome == "missing":
+        viewer._validation_draft = None
+    with patch("NepTrainKit.ui.views.model_library.MessageManager"):
+        viewer.open_validation_scorecard()
+    selected = page.library_widget.current_model_row()
+    if outcome == "missing":
+        assert selected is None
+    else:
+        expected = {"draft": 0, "another_project": first["id"], "preferred_project": original["id"]}[outcome]
+        assert selected["model_id"] == expected and selected["content_hash"] == draft.content_hash
+    page.deleteLater()
+
+
+def test_scorecard_curve_stays_with_the_displayed_run(scored, monkeypatch):
+    widget = ModelLibraryWidget(service=scored.service)
+    widget.open_scorecard(scored.suite["id"], scored.new["id"])
+    row = widget.current_model_row()
+    other = scored.service.latest_run(scored.old["id"], scored.eos["id"])
+    monkeypatch.setattr(scored.service, "latest_run", lambda *_args, **_kwargs: other)
+    entry, = widget._curve_entries(scored.eos, [row])
+    assert entry[2] is None
+    widget.deleteLater()

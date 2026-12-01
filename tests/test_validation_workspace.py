@@ -242,7 +242,7 @@ def test_legacy_accuracy_edit_creates_regression_version_without_changing_histor
     from NepTrainKit.ui.views.validation_workspace import ValidationWorkspace, BenchmarkImportDialog
     from NepTrainKit.ui.widgets.validation_presentation import file_import_choices
 
-    assert {kind for kind, _ in file_import_choices()} == {"eos", "response"}
+    assert {kind for kind, _ in file_import_choices()} == {"accuracy", "eos", "response"}
     service = scored.service
     old = scored.efv
     other = service.create_suite("legacy accuracy", [old["id"]])
@@ -313,28 +313,63 @@ def test_append_after_removals_preserves_item_order(scored, tmp_path):
 
 
 def test_folder_batch_creates_topics_without_predictions(scored, tmp_path):
-    from ase.io import write
+    from test_validation_framework import write_xyz
     from PySide6.QtWidgets import QWidget
     from NepTrainKit.ui.widgets.reference_batch import ReferenceBatchDialog
     from test_validation_ui import _wait_until
 
     paths = []
-    for topic, frames in [("EOS", eos_frames(curvature=0.9)), ("Accuracy", efv_frames())]:
+    second_branch = eos_frames(curvature=0.9)
+    for frame in second_branch:
+        coordinates = frame.get_scaled_positions()
+        coordinates[1, 0] += 0.05
+        frame.set_scaled_positions(coordinates)
+    for topic, frames in [("A", eos_frames() + second_branch), ("B", efv_frames())]:
         folder = tmp_path / topic
         folder.mkdir()
         path = folder / "frames.xyz"
-        write(path, frames, format="extxyz")
+        write_xyz(path, frames)
         paths.append(path)
     host = QWidget()
     with patch.object(scored.service, "evaluate", side_effect=AssertionError("Import must not predict")):
         dialog = ReferenceBatchDialog(host, scored.service, paths, suite_name="folder suite", group_by_directory=True)
         assert _wait_until(lambda: dialog.task is None)
         imported = dialog.import_into()
-        assert len(imported) == 2
+        assert len(imported) == 3
     suite = next(s for s in scored.service.suites() if s["name"] == "folder suite")
-    assert {i["group_name"] for i in scored.service.suite_items(suite["id"])} == {"EOS", "Accuracy"}
+    assert [(i["protocol"], i["group_name"]) for i in scored.service.suite_items(suite["id"])] == [
+        ("eos", "A"), ("eos", "A"), ("response", "B"),
+    ]
     dialog.accept()
     host.close()
+
+
+def test_folder_batch_rolls_back_items_suite_and_topics_on_link_failure(make_service, tmp_path, monkeypatch):
+    from test_validation_framework import write_xyz
+    from NepTrainKit.ui.widgets.reference_batch import inspect_references
+
+    service = make_service()
+    paths = []
+    for name in ("A", "B"):
+        folder = tmp_path / name
+        folder.mkdir()
+        paths.append(write_xyz(folder / "data.xyz", efv_frames()))
+    entries = inspect_references(paths)
+    get_group = service._get_or_create_group
+
+    def fail_second_group(session, suite_id, name):
+        if name == "B":
+            raise ValueError("Interrupted topic creation")
+        return get_group(session, suite_id, name)
+
+    monkeypatch.setattr(service, "_get_or_create_group", fail_second_group)
+    with pytest.raises(ValueError, match="Interrupted topic"):
+        service.import_reference_batch(entries, suite_name="folder suite", group_by_directory=True)
+    assert service.suites() == service.sets() == []
+    monkeypatch.setattr(service, "_get_or_create_group", get_group)
+    service.import_reference_batch(entries, suite_name="folder suite", group_by_directory=True)
+    suite, = service.suites()
+    assert [item["group_name"] for item in service.suite_items(suite["id"])] == ["A", "B"]
 
 
 def test_clicking_compare_and_run_cells_has_independent_effects(scored):
@@ -397,7 +432,8 @@ def test_double_click_runs_only_missing_models_for_one_item(scored):
         QTest.mouseClick(nav.viewport(), Qt.MouseButton.LeftButton, pos=pos)
         QTest.mouseDClick(nav.viewport(), Qt.MouseButton.LeftButton, pos=pos)
         assert _wait_until(lambda: evaluate.called and w._run_task is None)
-        evaluate.assert_called_once_with(scored.fresh["id"], scored.eos["id"])
+        evaluate.assert_called_once_with(scored.fresh["id"], scored.eos["id"],
+                                         expected_model_hash=scored.fresh["content_hash"])
         assert w.checked_ids == {scored.efv["id"]}
         QTest.mouseClick(nav.viewport(), Qt.MouseButton.LeftButton, pos=pos)
         QTest.mouseDClick(nav.viewport(), Qt.MouseButton.LeftButton, pos=pos)

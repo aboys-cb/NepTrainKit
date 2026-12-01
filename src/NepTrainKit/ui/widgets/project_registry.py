@@ -1,10 +1,14 @@
 """Model identity, validation coverage and role controls for the project table."""
 
-from PySide6.QtCore import QEvent, QRect, QSize, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QPalette
 from PySide6.QtWidgets import QHeaderView, QStyle, QStyledItemDelegate, QStyleOptionViewItem
+from qfluentwidgets import MessageBox
+from sqlalchemy.exc import SQLAlchemyError
 
 from NepTrainKit import palette
+from NepTrainKit.core import MessageManager
+from NepTrainKit.ui.messages import translate_runtime_error
 
 RMSE_COLUMNS = {3: ("E", "meV/atom"), 4: ("F", "meV/Å"), 5: ("V", "meV/atom")}
 ROLE_COLORS = {
@@ -13,6 +17,34 @@ ROLE_COLORS = {
     "compare": (palette.ACCENT_PRESSED, palette.ACCENT_SOFT),
     "hidden": (palette.TEXT_SECONDARY, palette.SURFACE),
 }
+
+
+def confirm_registry_deletion(parent, remove, key, name, running_model_ids):
+    """Confirm the exact ownership scope and recheck it before committing."""
+    def blocked(impact):
+        if impact.model_ids.isdisjoint(running_model_ids()):
+            return False
+        MessageManager.send_info_message(QCoreApplication.translate(
+            "ProjectRegistry", "A model in this selection is being validated. Wait for the run to finish."
+        ))
+        return True
+
+    try:
+        impact = remove(key, dry_run=True)
+        if blocked(impact):
+            return False
+        question = QCoreApplication.translate(
+            "ProjectRegistry",
+            "Delete {name}?\nProjects to delete: {projects}\nModel versions to delete: {versions}\nValidation records to delete: {runs}",
+        ).format(name=name, projects=len(impact.project_ids), versions=len(impact.model_ids), runs=impact.run_count)
+        box = MessageBox(QCoreApplication.translate("ProjectRegistry", "Confirm deletion"), question, parent)
+        if not box.exec() or blocked(impact):
+            return False
+        remove(key, reviewed=impact)
+    except (ValueError, SQLAlchemyError) as error:
+        MessageManager.send_error_message(translate_runtime_error(error))
+        return False
+    return True
 
 
 class RegistryHeader(QHeaderView):

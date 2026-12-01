@@ -157,7 +157,7 @@ def test_failed_unsupported_and_success_are_reported_separately(scored):
     w = ModelLibraryWidget(service=s)
     w.open_scorecard(scored.suite['id'], scored.fresh['id'])
     w.set_comparison_ids([scored.old['id'], scored.new['id']])
-    def result(model_id, set_id):
+    def result(model_id, set_id, *, expected_model_hash):
         status = {scored.old['id']: 'succeeded', scored.new['id']: 'unsupported', scored.fresh['id']: 'failed'}[model_id]
         return {'status': status, 'error': 'unsupported test' if status == 'unsupported' else 'failure test'}
     with patch.object(s, 'evaluate', side_effect=result):

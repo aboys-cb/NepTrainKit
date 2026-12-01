@@ -168,9 +168,8 @@ def _inspect_checked(data):
             if row["protocol"] == "diagnostic":
                 raise ValueError("v1 分享包不支持无参考诊断协议。")
             protocol = get_protocol(row["protocol"], analysis=row.get("analysis"))
-            if row["protocol_version"] != protocol.version and not (
-                protocol.kind in ("efv", "eos") and row["protocol_version"] == 1 and protocol.version == 2
-            ):
+            # Packages contain reference inputs, which are checked again with the current protocol.
+            if type(row["protocol_version"]) is not int or not 1 <= row["protocol_version"] <= protocol.version:
                 raise ValueError(f"Unsupported protocol version: {protocol.kind} {row['protocol_version']}")
             if not isinstance(row.get("provenance", {}), dict):
                 raise ValueError("Invalid reference metadata.")
@@ -261,7 +260,8 @@ def import_package(service, preview: PackagePreview, *, name: str, project_name=
                 if row.get("group"):
                     reference["eos_group"] = dict(row["group"], indices=list(range(checked["frame_count"])))
                 benchmark = BenchmarkSet(id=identity, name=row["name"], protocol=row["protocol"],
-                    protocol_version=get_protocol(row["protocol"]).version, object_hash=digest, source_ref=reference,
+                    protocol_version=get_protocol(row["protocol"], analysis=row.get("analysis")).version,
+                    object_hash=digest, source_ref=reference,
                     provenance=row.get("provenance", {}), summary=checked["summary"], elements=checked["elements"])
                 session.add(benchmark)
                 session.flush()

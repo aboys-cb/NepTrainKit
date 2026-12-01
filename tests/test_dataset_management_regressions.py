@@ -13,16 +13,162 @@ from unittest.mock import Mock, patch
 import pytest
 from sqlalchemy import select
 
-from test_validation_framework import efv_frames, eos_frames, write_xyz, _import
+from test_validation_framework import FakePredictor, MODEL_HEADER, efv_frames, eos_frames, write_xyz, _import
 from test_validation_framework import make_service as make_service, model_file as model_file
 from NepTrainKit.core.dataset.catalog import import_dataset_catalog, load_dataset_catalog
 from NepTrainKit.core.dataset.models import BenchmarkRun, ModelVersion, Project, Tag
 from NepTrainKit.core.dataset.services import ModelService, ProjectService
 from NepTrainKit.core.validation import Library, ValidationService
+from NepTrainKit.core.validation.service import ModelRemovedDuringValidation
 from NepTrainKit.ui.pages import data_manager
 from NepTrainKit.ui.views import dataset_widget
 from NepTrainKit.ui.widgets.dialog import ModelInfoMessageBox
 from NepTrainKit.ui.widgets.validation_dialogs import BenchmarkImportDialog
+
+
+def test_version_deletion_stops_at_project_boundary_and_confirms_actual_losses(make_service, model_file, tmp_path):
+    service = make_service()
+    models, projects = ModelService(service.db), ProjectService(service.db)
+    owner, outside = (projects.create_project(name) for name in ("owner", "outside"))
+    root = service.capture_model(model_file, project_id=owner.id)
+    child = models.add_version(owner.id, "child", "NEP", "/child", parent_id=root["id"])
+    external = models.add_version(outside.id, "external", "NEP", "/external", parent_id=child.id)
+    copy = service.capture_model(model_file, project_id=outside.id)
+    benchmark = _import(service, tmp_path, efv_frames(), "ref", protocol="efv")
+    with service.db.write_session() as session:
+        for key in (root["id"], child.id):
+            session.add(BenchmarkRun(id=str(key), model_id=key, set_id=benchmark["id"],
+                                     protocol_version=1, status="failed"))
+    impact = models.remove_model(root["id"], dry_run=True)
+    assert impact.model_ids == {root["id"], child.id} and not impact.project_ids and impact.run_count == 1
+    project_impact = projects.remove_project(owner.id, dry_run=True)
+    assert project_impact.project_ids == {owner.id} and project_impact.run_count == 1
+    extra = models.add_version(owner.id, "added during confirmation", "NEP", "/extra", parent_id=child.id)
+    with pytest.raises(ValueError, match="selection has changed"):
+        models.remove_model(root["id"], reviewed=impact)
+    assert service.get_model(extra.id)["name"] == "added during confirmation"
+    models.remove_model(root["id"], reviewed=models.remove_model(root["id"], dry_run=True))
+    with service.db.session() as session:
+        assert session.get(ModelVersion, external.id).parent_id is None
+        assert session.get(BenchmarkRun, str(root["id"])).model_id == copy["id"]
+        assert session.get(BenchmarkRun, str(child.id)) is None
+
+
+def test_search_survives_tag_manager_and_page_navigation(registry):
+    project = registry.project_service.create_project("project")
+    for name in ("alpha", "beta"):
+        registry.model_service.add_version(project.id, name, "NEP", "/missing", tags=[name])
+    registry._refresh_projects()
+    view = registry.data_item_widget
+    view.on_search({"tags_any": ["alpha"]})
+    with patch.object(dataset_widget, "TagManageDialog", return_value=Mock()):
+        view.manage_tags()
+    assert [row.name for row in view.model_item_dict.values()] == ["alpha"]
+    registry.tag_service.update_tag(registry.tag_service.get_tags(name="alpha")[0].tag_id, name="renamed")
+    registry._refresh_projects()
+    assert not view.model_item_dict and view.project_filter.currentData() == "search"
+    view.project_filter.setCurrentIndex(view.project_filter.findData(project.id))
+    assert set(row.name for row in view.model_item_dict.values()) == {"alpha", "beta"}
+    assert view.search_params is None
+
+
+def test_running_job_protects_its_version_and_project_in_registry(registry, model_file):
+    service = registry.library_widget.service()
+    row = service.save_model(model_file, project_name="busy", name="running")
+    other = service.save_model(model_file, project_name="independent", name="available")
+    registry._refresh_projects()
+    view, tree, workspace = registry.data_item_widget, registry.project_widget, registry.library_widget
+    workspace._library_root = service.library.root
+    workspace._run_names = {(row["id"], "reference"): "running"}
+    with patch.object(workspace, "_run_task", object()), patch("NepTrainKit.ui.widgets.project_registry.MessageBox") as confirm:
+        tree._view.setCurrentIndex(tree._model.index(0, 0))
+        assert tree._view.currentIndex().internalPointer().data(1) == row["project_id"]
+        tree.remove_project()
+        view.load_models_by_project(registry.project_service.get_project_by_id(row["project_id"]))
+        view._view.setCurrentIndex(view._model.index(0, 1))
+        view.remove_model()
+        assert service.get_model(row["id"])["name"] == "running"
+        confirm.assert_not_called()
+        view.load_models_by_project(registry.project_service.get_project_by_id(other["project_id"]))
+        view._view.setCurrentIndex(view._model.index(0, 1))
+        confirm.return_value.exec.return_value = 1
+        view.remove_model()
+        assert confirm.call_args.args[1].splitlines()[1:] == [
+            "Projects to delete: 0", "Model versions to delete: 1", "Validation records to delete: 0",
+        ]
+        with pytest.raises(ValueError, match="Unknown model"):
+            service.get_model(other["id"])
+
+
+def test_deletion_during_prediction_discards_output_and_continues_other_jobs(make_service, tmp_path, model_file):
+    from test_validation_ui import _wait_until
+    from NepTrainKit.ui.views.model_library import ModelLibraryWidget
+
+    service = make_service()
+    other = service.save_model(model_file, project_name="batch", name="other")
+    model_file.write_text(MODEL_HEADER + "delete")
+    removed = service.save_model(model_file, project_name="batch", name="going away")
+    first = _import(service, tmp_path, efv_frames(), "first", protocol="efv")
+    second = _import(service, tmp_path, efv_frames(2), "second", protocol="efv")
+    suite = service.create_suite("batch", [first["id"], second["id"]])
+    start, resume = threading.Event(), threading.Event()
+    class WaitingPredictor(FakePredictor):
+        def predict(self, frames):
+            start.set()
+            assert resume.wait(10)
+            return super().predict(frames)
+    service.predictor_factory = lambda *_: WaitingPredictor()
+    widget = ModelLibraryWidget(service=service)
+    widget.open_scorecard(suite["id"], removed["id"])
+    jobs = [(removed["id"], first["id"]), (removed["id"], second["id"]), (other["id"], second["id"])]
+    task = widget._run_validation(jobs=jobs)
+    try:
+        assert task and _wait_until(start.is_set)
+        ModelService(service.db).remove_model(removed["id"])
+        model_file.write_text(MODEL_HEADER + "different weights")
+        replacement = service.save_model(model_file, project_name="batch", name="reused ID")
+        assert replacement["id"] == removed["id"]
+    finally:
+        resume.set()
+    assert _wait_until(lambda: widget._run_task is None)
+    assert [run["status"] for _, run in widget._run_records] == ["failed", "failed", "succeeded"]
+    assert not widget._failed_jobs
+    with service.db.session() as session:
+        runs = session.scalars(select(BenchmarkRun)).all()
+        assert len(runs) == 1 and runs[0].model_id == other["id"]
+        assert {path.name for path in service.library.results_dir.glob("*.json")} == {Path(runs[0].result_path).name}
+    widget.close()
+
+
+@pytest.mark.parametrize("boundary", ["cached_result", "next_suite_item"])
+def test_cached_and_queued_suite_results_check_version_identity(make_service, model_file, tmp_path, boundary):
+    service = make_service()
+    model = service.save_model(model_file, project_name="p", name="old")
+    first = _import(service, tmp_path, efv_frames(), "first", protocol="efv")
+    second = _import(service, tmp_path, efv_frames(2), "second", protocol="efv")
+    suite = service.create_suite("two", [first["id"], second["id"]])
+    assert service.evaluate(model["id"], first["id"])["status"] == "succeeded"
+
+    def replace():
+        ModelService(service.db).remove_model(model["id"])
+        model_file.write_text(MODEL_HEADER + "replacement")
+        same_id = service.save_model(model_file, project_name="p", name="new")
+        assert same_id["id"] == model["id"]
+
+    if boundary == "cached_result":
+        def swap_before_cache_hit(*_):
+            replace()
+            return FakePredictor()
+        service.predictor_factory = swap_before_cache_hit
+        with pytest.raises(ModelRemovedDuringValidation):
+            service.evaluate(model["id"], first["id"])
+    else:
+        def progress(index, *_):
+            if index == 1:
+                replace()
+        with pytest.raises(ModelRemovedDuringValidation):
+            service.run_suite(model["id"], suite["id"], progress=progress)
+    assert service.latest_run(model["id"], second["id"]) is None
 
 
 def test_project_delete_keeps_external_lineage_and_shared_history(make_service, model_file, tmp_path):
@@ -308,6 +454,7 @@ def registry(tmp_path, monkeypatch):
     monkeypatch.setenv("NEPTRAINKIT_LIBRARY", str(tmp_path / "ui-library"))
     with patch.object(data_manager, "seed_nep_data_git"):
         page = data_manager.DataManagerWidget()
+        assert page.open_library()
     page.library_widget.refresh = Mock()
     yield page
     page.close()

@@ -282,19 +282,10 @@ class ReferenceBatchDialog(QDialog):
         selected = [
             row for i, row in enumerate(self.rows) if self.table.item(i, 0).checkState() == Qt.CheckState.Checked
         ]
-        records = self.service.import_reference_batch([dict(row, allow_large=allow_large) for row in selected])
-        name = self.suite.text().strip()
-        suite = next((s for s in self.service.suites() if s["name"] == name), None)
-        if suite:
-            self.service.add_to_suite(suite["id"], [r["id"] for r in records])
-        else:
-            self.service.create_suite(name, [r["id"] for r in records])
-        if self.directory_groups.isChecked():
-            target = next(item for item in self.service.suites() if item['name'] == name)
-            for source, record in zip(selected, records):
-                group = self.service.create_group(target['id'], Path(source['path']).parent.name)
-                self.service.assign_group(target['id'], [record['id']], group['id'])
-        return records
+        return self.service.import_reference_batch(
+            [dict(row, allow_large=allow_large) for row in selected],
+            suite_name=self.suite.text(), group_by_directory=self.directory_groups.isChecked(),
+        )
 
     def done(self, result):
         if self.task is not None:

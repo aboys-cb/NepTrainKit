@@ -46,8 +46,8 @@ from NepTrainKit.ui.widgets.eos_plot import EOS_REFERENCE_WIDTH, update_residual
 from NepTrainKit.config import Config
 from NepTrainKit.core import MessageManager
 from NepTrainKit.core.validation import SetRejectedError, SetTooLargeError, ValidationService
-from NepTrainKit.core.validation.protocols import get_protocol, protocol_for_set
-from NepTrainKit.core.validation.service import ModelDraft, parse_model_header
+from NepTrainKit.core.validation.protocols import headline_metrics_for_set, protocol_for_set
+from NepTrainKit.core.validation.service import ModelDraft, ModelRemovedDuringValidation, parse_model_header
 from NepTrainKit.ui.messages import translate_runtime_message
 from NepTrainKit.ui.threads import BackgroundTask
 from NepTrainKit.ui.widgets import GetStrMessageBox
@@ -170,6 +170,8 @@ class ScorecardTableModel(QAbstractTableModel):
                     return self.tr("Validation incomplete")
                 if row["is_baseline"]:
                     return self.tr("Baseline model: other versions are compared with this model")
+                if not any(column["better"] != "none" for column in self._columns):
+                    return self.tr("Diagnostics complete. These metrics do not rank models.")
                 if not row.get("comparison_complete", False):
                     return self.tr("Baseline model comparison incomplete")
                 return self.tr("{count} regressions").format(count=row["regressions"])
@@ -211,37 +213,20 @@ class GroupMetricsTableModel(QAbstractTableModel):
         self.model_row = -1
         self.metric_columns = []
         self.kind = "eos"
-        self._metric_keys = ("shape_rmse", "v0_error", "b0_error")
+        self._metrics = ()
+        self._metric_keys = ()
 
     def set_groups(self, benchmarks, model_row, kind):
         self.beginResetModel()
         self.benchmarks = list(benchmarks)
         self.model_row = model_row
         self.kind = kind
-        keys = ("energy_span", "check_failures") if kind == "diagnostic" else ("energy_rmse", "force_rmse")
-        if presentation_for(kind).choose_table_metric:
-            keys = tuple(metric.key for metric in get_protocol(kind).headline_metrics())
-        if kind == "efv" and any(
-            item.get("summary", {}).get("label_counts", {}).get("mforce", {}).get("components", 0)
-            for item in self.benchmarks
-        ):
-            keys += ("mforce_rmse",)
-        if kind == "response" and self.benchmarks:
-            keys = tuple(metric.key for metric in protocol_for_set(self.benchmarks[0]).headline_metrics())
-        self._metric_keys = keys
+        self._metrics = tuple(dict.fromkeys(metric for item in self.benchmarks for metric in headline_metrics_for_set(item)))
+        self._metric_keys = tuple(metric.key for metric in self._metrics)
+        indices = {(c["set_id"], c["metric"], c["unit"]): i + 1 for i, c in enumerate(self.scorecard._columns)}
         self.metric_columns = [
-            [
-                next(
-                    (
-                        i + 1
-                        for i, col in enumerate(self.scorecard._columns)
-                        if col["set_id"] == benchmark["id"] and col["metric"] == key
-                    ),
-                    -1,
-                )
-                for key in keys
-            ]
-            for benchmark in self.benchmarks
+            [indices.get((item["id"], metric.key, metric.unit), -1) for metric in self._metrics]
+            for item in self.benchmarks
         ]
         self.endResetModel()
 
@@ -254,23 +239,15 @@ class GroupMetricsTableModel(QAbstractTableModel):
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
         if orientation != Qt.Orientation.Horizontal or role != Qt.ItemDataRole.DisplayRole:
             return None
-        metrics = (
-            [self.tr("Curve RMSE\n(meV/atom)"), self.tr("V₀ error (%)"), self.tr("B₀ error (%)")]
-            if self.kind == "eos"
-            else [self.tr("Energy RMSE\n(meV/atom)"), self.tr("Force RMSE\n(meV/Å)")]
-        )
-        if "mforce_rmse" in self._metric_keys:
-            metrics.append(self.tr("Magnetic force RMSE\n(meV/μB)"))
-        if self.kind == "response":
-            protocol = protocol_for_set(self.benchmarks[0]) if self.benchmarks else get_protocol("response")
-            return [
-                self.tr("Reference group"),
-                *[self.tr(metric.label) + "\n(" + metric.unit + ")" for metric in protocol.headline_metrics()],
-                self.tr("Status"),
-            ][section]
-        if self.kind == "diagnostic":
-            return ["诊断实验", "能量跨度 (meV/atom)", "检查异常数", "运行状态"][section]
-        return [self.tr("Reference group"), *metrics, self.tr("Status")][section]
+        if section == 0:
+            return "诊断实验" if self.kind == "diagnostic" else self.tr("Reference group")
+        if section == len(self._metrics) + 1:
+            return "运行状态" if self.kind == "diagnostic" else self.tr("Status")
+        if not 1 <= section <= len(self._metrics):
+            return None
+        metric = self._metrics[section - 1]
+        label = self.scorecard.metric_label({"metric": metric.key, "label": metric.label})
+        return f"{label}\n({metric.unit})" if metric.unit else label
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         if not index.isValid() or not 0 <= index.row() < len(self.benchmarks):
@@ -293,9 +270,10 @@ class GroupMetricsTableModel(QAbstractTableModel):
             if role == Qt.ItemDataRole.DisplayRole and cell and cell["status"] != "succeeded":
                 return "—"
             return self.scorecard.data(source_index, role)
+        status_column = next((column for column in columns if column >= 0), -1)
         cell = (
-            self.scorecard.data(self.scorecard.index(self.model_row, columns[0]), ScorecardTableModel.CellRole)
-            if self.model_row >= 0 and columns[0] >= 0
+            self.scorecard.data(self.scorecard.index(self.model_row, status_column), ScorecardTableModel.CellRole)
+            if self.model_row >= 0 and status_column >= 0
             else None
         )
         warnings = benchmark.get("summary", {}).get("warnings", [])
@@ -337,6 +315,7 @@ def summarize_model_status(service, model_id: int, preferred_suite_id: int | Non
             "model_id": model_id,
             "is_baseline": row["is_baseline"],
             "has_baseline": suite["baseline_model_id"] is not None,
+            "has_ranked_metrics": any(column["better"] != "none" for column in card["columns"]),
             "evaluated": any(cell["status"] == "succeeded" for cell in row["cells"]),
             "regressions": row["regressions"],
             **{
@@ -1202,6 +1181,8 @@ class ModelLibraryWidget(QWidget):
             QIcon(":/images/src/images/open.svg"), self.tr("Import reference dataset"), self
         )
         self.import_action.setToolTip(self.tr("Import reference dataset"))
+        self.accuracy_action = Action(FluentIcon.ADD, self.tr("Compare labelled E/F/V/MF errors"), self)
+        self.accuracy_action.triggered.connect(lambda: self.import_benchmark(accuracy=True))
         self.import_files_action = Action(
             FluentIcon.FOLDER, self.tr("Import multiple reference files…"), self
         )
@@ -1453,7 +1434,7 @@ class ModelLibraryWidget(QWidget):
             if needs_load:
                 self.refresh()
 
-    def refresh(self, suite_id: int | None = None, model_id: int | None = None) -> None:
+    def refresh(self, suite_id: int | None = None, model_id: int | None = None, *, expected_hash=None) -> None:
         if self._run_task is not None:
             return
         self._loaded = False
@@ -1505,7 +1486,7 @@ class ModelLibraryWidget(QWidget):
         if ids:
             self.suite_combo.setCurrentIndex(ids.index(suite_id) if suite_id in ids else 0)
         self.suite_combo.blockSignals(False)
-        self._load_scorecard(model_id)
+        self._load_scorecard(model_id, expected_hash=expected_hash)
         self._loaded = True
 
     def _on_suite_changed(self, _index: int) -> None:
@@ -1514,7 +1495,7 @@ class ModelLibraryWidget(QWidget):
             Config.set("validation", CONFIG_SUITE, suite_id)
         self._load_scorecard()
 
-    def _load_scorecard(self, model_id: int | None = None, *, comparison_ids=None, update_detail=True) -> None:
+    def _load_scorecard(self, model_id: int | None = None, *, comparison_ids=None, update_detail=True, expected_hash=None) -> None:
         suite_id = self.current_suite_id()
         service = self.service()
         self._benchmarks = service.suite_sets(suite_id) if suite_id is not None else []
@@ -1536,20 +1517,23 @@ class ModelLibraryWidget(QWidget):
         if previous_index >= 0:
             self.property_combo.setCurrentIndex(previous_index)
         self.property_combo.blockSignals(False)
-        if self._draft is not None:
-            existing = service.find_model_by_hash(self._draft.content_hash)
-            if existing:
-                model_id = existing["id"]
-                self._draft = None
-        card = service.scorecard(suite_id, draft=self._draft)
-        if (
-            model_id
-            and all(row["model_id"] != model_id for row in card["rows"])
-            and any(model["id"] == model_id for model in service.models())
-        ):
-            card = service.scorecard(
-                suite_id, [row["model_id"] for row in card["rows"]] + [model_id], draft=self._draft
-            )
+        requested_id = model_id
+        digest = expected_hash or (self._draft.content_hash if self._draft is not None else None)
+        card = service.scorecard(suite_id, draft=self._draft, include_model=digest or model_id)
+        if digest:
+            # Resolve against exactly the rows we will display, after library reads have finished.
+            matches = [row for row in card["rows"] if row["content_hash"] == digest and row["model_id"]]
+            matched = min(matches, key=lambda row: (row["model_id"] != model_id, row["temporary"], row["model_id"]), default=None)
+            if matched:
+                if self._draft is not None:
+                    self._draft = None
+                    card["rows"] = [row for row in card["rows"] if row["model_id"] != 0]
+                if expected_hash or model_id in (None, 0):
+                    model_id = matched["model_id"]
+            elif expected_hash:
+                model_id = 0 if self._draft is not None else None
+                if model_id is None:
+                    MessageManager.send_info_message(self.tr("The opened model is no longer in the library."))
         self.model.set_scorecard(card)
         suite = (card or {}).get("suite") or {}
         baseline = next((row for row in (card or {}).get("rows", []) if row["is_baseline"]), None)
@@ -1575,10 +1559,13 @@ class ModelLibraryWidget(QWidget):
             else ""
         )
         self.tolerance_label.setVisible(bool(self.tolerance_label.text()) and baseline is not None)
-        current_id = self._scorecard_current_id(model_id, comparison_ids)
+        missing_requested_model = expected_hash is not None and model_id is None
+        current_id = None if missing_requested_model else self._scorecard_current_id(model_id, comparison_ids)
         if comparison_ids is None:
             comparison_ids = (self._comparison_ids if self._displayed_suite_id == suite_id
                               else [suite.get("baseline_model_id")])
+        if expected_hash and requested_id != model_id:
+            comparison_ids = [key for key in comparison_ids if key != requested_id]
         if model_id is not None and current_id is None and baseline and model_id == baseline["model_id"]:
             comparison_ids = [*comparison_ids, model_id]
         self._displayed_suite_id = suite_id
@@ -1609,6 +1596,7 @@ class ModelLibraryWidget(QWidget):
         model_id: int | None = None,
         *,
         draft: ModelDraft | None = None,
+        expected_hash: str | None = None,
         show_curves: bool = True,
     ) -> None:
         """Show ``suite_id`` (``None``: the last used suite) with ``model_id`` selected."""
@@ -1617,9 +1605,13 @@ class ModelLibraryWidget(QWidget):
             return
         if self._library_root is not None and self._library_root != self.service().library.root:
             self.refresh()
-        self._draft = draft
         if draft is not None:
-            model_id = 0
+            digest = draft.content_hash
+            if expected_hash and expected_hash != digest:
+                raise ValueError("Model draft does not match the opened model hash.")
+            expected_hash = digest
+            if model_id is None:
+                model_id = 0
             if suite_id is None:
                 elements = set(parse_model_header(draft.data)[1])
                 service = self.service()
@@ -1631,6 +1623,7 @@ class ModelLibraryWidget(QWidget):
                     ),
                     None,
                 )
+        self._draft = draft
         # Explicit viewer/history handoffs request a preview; plain navigation does not.
         if show_curves:
             self._expand_curves()
@@ -1639,7 +1632,7 @@ class ModelLibraryWidget(QWidget):
             self.curves_button.setChecked(False)
             self.curves_button.blockSignals(False)
             self._sync_curve_visibility()
-        self.refresh(suite_id, model_id)
+        self.refresh(suite_id, model_id, expected_hash=expected_hash)
 
     # -- selection and details --------------------------------------------------
     def current_model_row(self) -> dict | None:
@@ -1788,6 +1781,7 @@ class ModelLibraryWidget(QWidget):
         self._sync_save_context()
         self.diagnostic_action.setEnabled(self._run_task is None and not editing)
         self.import_action.setEnabled(self._run_task is None and not editing)
+        self.accuracy_action.setEnabled(self.import_action.isEnabled())
         self.import_files_action.setEnabled(self._run_task is None and not editing)
         self.import_folder_action.setEnabled(self._run_task is None and not editing)
         self.import_package_action.setEnabled(self._run_task is None and not editing)
@@ -1860,7 +1854,7 @@ class ModelLibraryWidget(QWidget):
                 if row["model_id"]
                 else None
             )
-            if cell and cell["status"] == "missing":
+            if not cell or (run is not None and run["id"] != cell["run_id"]):
                 run = None
             elif run is not None and cell and run["status"] != cell["status"]:
                 run = dict(run, status=cell["status"], error=cell["error"])
@@ -2060,7 +2054,12 @@ class ModelLibraryWidget(QWidget):
         if row is None:
             return
         starred = not row["starred"]
-        service.star_model(row["model_id"], starred)
+        try:
+            service.star_model(row["model_id"], starred, expected_hash=row["content_hash"])
+        except ValueError as error:
+            MessageManager.send_error_message(str(error))
+            self.refresh()
+            return
         row["starred"] = starred
         index = self.model.index(self.model.row_of_model(row["model_id"]), 0)
         self.model.dataChanged.emit(index, index)
@@ -2193,7 +2192,7 @@ class ModelLibraryWidget(QWidget):
         self.refresh(suite["id"])
         return records
 
-    def import_benchmark(self) -> list[dict] | None:
+    def import_benchmark(self, *, accuracy=False) -> list[dict] | None:
         """Import one or more reference datasets and return their records."""
         service = self.service()
         dialog = BenchmarkImportDialog(
@@ -2201,6 +2200,8 @@ class ModelLibraryWidget(QWidget):
             [s for s in service.suites() if s["id"] > 0],
             self.suite_combo.currentText() if (self.current_suite_id() or 0) > 0 else "",
         )
+        if accuracy:
+            dialog.protocol_combo.setCurrentIndex(dialog.protocol_combo.findData("accuracy"))
         if not dialog.exec():
             return None
         try:
@@ -2333,7 +2334,13 @@ class ModelLibraryWidget(QWidget):
 
     def retry_failed(self):
         if self._failed_context == (self._library_root, self.current_suite_id()):
-            return self._run_validation(jobs=list(self._failed_jobs))
+            return self._run_validation(jobs=list(self._failed_jobs), expected_hashes=self._run_hashes)
+
+    def running_model_ids(self, library_root):
+        """Versions used by the current batch, scoped to its library."""
+        if self._run_task is None or self._library_root != library_root:
+            return frozenset()
+        return frozenset(model_id for model_id, _ in self._run_names)
 
     def import_output_cache(self):
         """Import verified outputs for the selected models and accuracy datasets."""
@@ -2346,7 +2353,7 @@ class ModelLibraryWidget(QWidget):
             return self._run_validation(jobs=jobs, cache_directory=folder)
         return None
 
-    def _run_validation(self, model_ids=None, *, jobs=None, force=False, cache_directory=None):
+    def _run_validation(self, model_ids=None, *, jobs=None, force=False, cache_directory=None, expected_hashes=None):
         if self._run_task is not None or self.current_suite_id() is None:
             return None
         service = self._view_service()
@@ -2370,9 +2377,16 @@ class ModelLibraryWidget(QWidget):
             primary = self.model_combo.currentData()
             comparisons = [record["id"] if key == 0 else key for key in self._comparison_ids]
             self._load_scorecard(record["id"] if primary == 0 else primary, comparison_ids=comparisons)
+        models = {row["id"]: row for row in service.models()}
+        if expected_hashes is None:
+            expected_hashes = {row["model_id"]: row["content_hash"] for row in self.model._rows}
+        self._run_hashes = {
+            key: expected_hashes.get(key) or models.get(key, {}).get("content_hash")
+            for key, _ in jobs
+        }
         self._run_records = []
         self._run_names = {
-            job: f"{service.get_model(job[0])['name']} · {service.get_set(job[1])['name']}" for job in jobs
+            job: f"{models.get(job[0], {}).get('name', job[0])} · {service.get_set(job[1])['name']}" for job in jobs
         }
         self._failed_jobs = []
         self._failed_context = (self._library_root, self.current_suite_id())
@@ -2390,7 +2404,13 @@ class ModelLibraryWidget(QWidget):
             for model_id, set_id in jobs:
                 if task.isInterruptionRequested():
                     break
-                run = service.evaluate(model_id, set_id, **options)
+                try:
+                    digest = self._run_hashes[model_id]
+                    if not digest:
+                        raise ModelRemovedDuringValidation()
+                    run = service.evaluate(model_id, set_id, expected_model_hash=digest, **options)
+                except ModelRemovedDuringValidation as error:
+                    run = {"status": "failed", "error": str(error), "retryable": False}
                 self._run_records.append(((model_id, set_id), run))
                 yield run
 
@@ -2428,7 +2448,7 @@ class ModelLibraryWidget(QWidget):
             status: sum(run["status"] == status for _, run in self._run_records)
             for status in ("succeeded", "failed", "unsupported")
         }
-        self._failed_jobs = [job for job, run in self._run_records if run["status"] == "failed"]
+        self._failed_jobs = [job for job, run in self._run_records if run["status"] == "failed" and run.get("retryable", True)]
         heading = "已停止" if task and task.outcome == "canceled" else "运行结束"
         summary = (
             f"{heading} · {self._run_label} · 完成 {len(self._run_records)}/{self._run_total} · "

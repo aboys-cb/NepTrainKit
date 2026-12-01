@@ -206,7 +206,7 @@ class NepTrainKitMainWindow(FluentWindow):
         )
         self.data_manager_interface = DataManagerWidget(self)
         self.setting_interface.canvasModeChanged.connect(self.data_manager_interface.library_widget.apply_canvas_mode)
-        self.show_nep_interface.modelRegistryChanged.connect(self.data_manager_interface._on_registry_changed)
+        self.show_nep_interface.modelRegistryChanged.connect(self.data_manager_interface.registry_changed)
         self.data_manager_interface.navigateRequested.connect(self.switchTo)
         self.data_manager_interface.validation_page.toolbarActionsChanged.connect(self._refresh_page_actions)
         self.data_manager_interface.library_widget.samplingWorkflowRequested.connect(
@@ -503,9 +503,9 @@ class NepTrainKitMainWindow(FluentWindow):
                 file_signatures.append(None)
         return tuple(versions), indices, tuple(file_signatures)
 
-    def open_model_scorecard(self, suite_id: int | None, model_id: int | None = None, *, draft=None) -> None:
+    def open_model_scorecard(self, suite_id: int | None, model_id: int | None = None, *, draft=None, expected_hash=None) -> None:
         """Show the validation scorecard requested by the viewer status chip."""
-        self.data_manager_interface.open_scorecard(suite_id, model_id, draft=draft)
+        self.data_manager_interface.open_scorecard(suite_id, model_id, draft=draft, expected_hash=expected_hash)
 
     def open_training_set_audit(
         self,

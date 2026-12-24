@@ -558,6 +558,7 @@ DIAGNOSTIC_TEMPLATES = (
     'group_list must be one dimensional',
     'input_type must be str or list',
     'invalid catalog JSON: {reason}',
+    'left_indices and right_indices length mismatch',
     'manifest task_id values must be unique',
     'model {value0} cannot be its own parent',
     'model {value0} references missing parent {value1}',

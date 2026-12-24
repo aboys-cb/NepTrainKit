@@ -261,8 +261,18 @@ class TrainingSetAuditWidget(QWidget):
             self.audit_header,
         )
         self.export_report_button.clicked.connect(self._choose_and_export_report)
+        self.ai_prompt_pack_button = PushButton(
+            FluentIcon.ROBOT,
+            self.tr("AI Workflow Prompt"),
+            self.audit_header,
+        )
+        self.ai_prompt_pack_button.setToolTip(
+            self.tr("Generate a privacy-redacted AI prompt pack from this audit summary")
+        )
+        self.ai_prompt_pack_button.clicked.connect(self._open_ai_prompt_pack_dialog)
         header_layout.addWidget(self.rerun_button)
         header_layout.addWidget(self.export_report_button)
+        header_layout.addWidget(self.ai_prompt_pack_button)
         self.page_tabs = QTabWidget(self)
         self.page_tabs.setObjectName("auditPageTabs")
         self.page_tabs.setDocumentMode(True)
@@ -4975,6 +4985,26 @@ class TrainingSetAuditWidget(QWidget):
         MessageManager.send_info_message(
             self.tr("Training Set Audit report exported to: {path}").format(path=path)
         )
+
+    def create_ai_prompt_pack_dialog(self):
+        """Build an AI L1 prompt-pack dialog preloaded with the current audit."""
+        from NepTrainKit.ui.widgets.ai_assistant_dialog import AIPromptPackDialog
+
+        return AIPromptPackDialog(
+            self,
+            audit_run=self._result,
+            allow_direct_import=False,
+            initial_tab=0,
+        )
+
+    def _open_ai_prompt_pack_dialog(self, _checked: bool = False) -> None:
+        if self._result is None:
+            MessageManager.send_info_message(
+                self.tr("Run Training Set Audit before generating an AI prompt pack.")
+            )
+            return
+        dialog = self.create_ai_prompt_pack_dialog()
+        dialog.exec()
 
     def _apply_stylesheet(self) -> None:
         self.setStyleSheet(

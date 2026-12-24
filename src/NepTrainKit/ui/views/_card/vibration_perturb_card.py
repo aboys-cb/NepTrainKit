@@ -319,19 +319,4 @@ class VibrationModePerturbCard(MakeDataCard):
 
     def from_dict(self, data_dict):
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        if raw_params:
-            params = VibrationModePerturbParams(**raw_params)
-        else:
-            params = VibrationModePerturbParams(
-                distribution=data_dict.get("distribution", 0),
-                amplitude=data_dict.get("amplitude", [0.05])[0],
-                modes_per_sample=data_dict.get("modes_per_sample", [2])[0],
-                min_frequency=data_dict.get("min_frequency", [10.0])[0],
-                max_num=data_dict.get("max_num", [32])[0],
-                scale_by_frequency=data_dict.get("scale_by_frequency", True),
-                exclude_near_zero=data_dict.get("exclude_near_zero", True),
-                use_seed=data_dict.get("use_seed", False),
-                seed=data_dict.get("seed", [0])[0],
-            )
-        self.set_params(params)
+        self.restore_params_from_dict(VibrationModePerturbParams, data_dict)

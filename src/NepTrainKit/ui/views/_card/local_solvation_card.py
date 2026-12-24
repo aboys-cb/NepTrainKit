@@ -445,5 +445,4 @@ class LocalSolvationCard(MakeDataCard):
 
     def from_dict(self, data):
         super().from_dict(data)
-        raw = data.get("params")
-        self.set_params(LocalSolvationParams(**raw) if raw else LocalSolvationParams())
+        self.restore_params_from_dict(LocalSolvationParams, data)

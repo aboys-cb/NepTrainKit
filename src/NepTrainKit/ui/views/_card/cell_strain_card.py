@@ -297,21 +297,4 @@ class CellStrainCard(MakeDataCard):
 
     def from_dict(self, data_dict):
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        if raw_params:
-            params = CellStrainParams(
-                axes=raw_params.get("axes", "uniaxial"),
-                x_range=tuple(raw_params.get("x_range", [-5.0, 5.0, 1.0])),
-                y_range=tuple(raw_params.get("y_range", [-5.0, 5.0, 1.0])),
-                z_range=tuple(raw_params.get("z_range", [-5.0, 5.0, 1.0])),
-                identify_organic=raw_params.get("identify_organic", False),
-            )
-        else:
-            params = CellStrainParams(
-                axes=data_dict.get("engine_type", "uniaxial"),
-                x_range=tuple(data_dict.get("x_range", [-5.0, 5.0, 1.0])),
-                y_range=tuple(data_dict.get("y_range", [-5.0, 5.0, 1.0])),
-                z_range=tuple(data_dict.get("z_range", [-5.0, 5.0, 1.0])),
-                identify_organic=data_dict.get("organic", False),
-            )
-        self.set_params(params)
+        self.restore_params_from_dict(CellStrainParams, data_dict)

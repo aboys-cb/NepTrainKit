@@ -454,27 +454,4 @@ class PerturbCard(MakeDataCard):
             Serialized configuration previously produced by ``to_dict``.
         """
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        if raw_params:
-            params = PerturbParams(
-                engine_type=raw_params.get("engine_type", 1),
-                max_distance=raw_params.get("max_distance", 0.25),
-                max_num=raw_params.get("max_num", 50),
-                identify_organic=raw_params.get("identify_organic", False),
-                use_element_scaling=raw_params.get("use_element_scaling", False),
-                element_scalings=raw_params.get("element_scalings", {}),
-                use_seed=raw_params.get("use_seed", False),
-                seed=raw_params.get("seed", 0),
-            )
-        else:
-            params = PerturbParams(
-                engine_type=data_dict.get("engine_type", 1),
-                max_distance=data_dict.get("scaling_condition", [0.25])[0],
-                max_num=data_dict.get("num_condition", [50])[0],
-                identify_organic=data_dict.get("organic", False),
-                use_element_scaling=data_dict.get("use_element_scaling", False),
-                element_scalings=data_dict.get("element_scalings", {}),
-                use_seed=data_dict.get("use_seed", False),
-                seed=data_dict.get("seed", [0])[0],
-            )
-        self.set_params(params)
+        self.restore_params_from_dict(PerturbParams, data_dict)

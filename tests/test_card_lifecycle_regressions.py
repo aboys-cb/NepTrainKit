@@ -273,3 +273,91 @@ def test_headless_fork_requires_explicit_merge_and_preserves_terminal_stages():
     generated = load_workflow({"cards": [{"class": "CrystalPrototypeBuilderCard", "params": {}}, scale(2)]})
     assert not generated.requires_input()
     assert generated.run().final()
+
+
+def test_shared_card_deserialization_handles_empty_payloads_and_rejects_unknown_keys():
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    from NepTrainKit.core.cards.params import UnsupportedCardFormatError
+    from NepTrainKit.ui.views._card import (
+        BainPathCard,
+        GeometryFilterCard,
+        LayerCopyCard,
+        PerturbCard,
+        RandomSlabCard,
+    )
+
+    def _dispose(widget):
+        widget.close()
+        widget.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    geom = GeometryFilterCard()
+    try:
+        default_geom = geom.get_params()
+        for payload in (
+            {"check_state": True},
+            {"check_state": True, "params": None},
+            {"check_state": True, "params": {}},
+        ):
+            geom.from_dict(payload)
+            assert geom.get_params() == default_geom
+        with pytest.raises(UnsupportedCardFormatError):
+            geom.from_dict({"check_state": True, "params": {"unknown_key": 1}})
+        with pytest.raises(UnsupportedCardFormatError):
+            geom.from_dict({"check_state": True, "params": "invalid"})
+        with pytest.raises(UnsupportedCardFormatError):
+            geom.from_dict({"check_state": True, "unknown_flat_key": 1})
+    finally:
+        _dispose(geom)
+
+    bain = BainPathCard()
+    try:
+        bain.from_dict({"check_state": True, "params": {}})
+        assert bain.get_params().coordinate_mode == "relative_ca"
+        bain.from_dict({"check_state": True, "params": {"axis": "z"}})
+        assert bain.get_params().coordinate_mode == "axis_scale"
+    finally:
+        _dispose(bain)
+
+    perturb = PerturbCard()
+    try:
+        perturb.from_dict({"check_state": False, "scaling_condition": [0.15], "num_condition": [4]})
+        assert not perturb.check_state
+        assert perturb.get_params().max_distance == pytest.approx(0.15)
+        assert perturb.get_params().max_num == 4
+        with pytest.raises(UnsupportedCardFormatError):
+            perturb.from_dict({"check_state": True, "scaling_condition": [0.15], "bogus_key": 1})
+    finally:
+        _dispose(perturb)
+
+    slab = RandomSlabCard()
+    try:
+        with patch("NepTrainKit.ui.views._card.random_slab_card.MessageManager.send_warning_message") as warn:
+            slab.from_dict(
+                {
+                    "check_state": True,
+                    "params": {"hkl_list": [[1, 1, 1]], "h_range": [0, 1, 1]},
+                }
+            )
+        assert slab.get_params().hkl_list == ((1, 1, 1),)
+        warn.assert_not_called()
+        assert slab.legacy_notice.isHidden()
+    finally:
+        _dispose(slab)
+
+    layer = LayerCopyCard()
+    try:
+        with patch("NepTrainKit.ui.views._card.layer_copy_card.MessageManager.send_warning_message") as warn:
+            layer.from_dict(
+                {
+                    "check_state": True,
+                    "operation_params": {"layers": 4, "distance_mode": "surface_gap", "distance": 2.5},
+                }
+            )
+        assert layer.get_params().distance_mode == "surface_gap"
+        assert layer.get_params().layers == 4
+        warn.assert_not_called()
+        assert layer.legacy_notice.isHidden()
+    finally:
+        _dispose(layer)

@@ -362,10 +362,4 @@ class RandomPackingCard(MakeDataCard):
 
     def from_dict(self, data_dict):
         super().from_dict(data_dict)
-        raw = dict(data_dict.get("params") or {})
-        defaults = RandomPackingParams()
-        values = {name: raw.get(name, getattr(defaults, name)) for name in defaults.__dataclass_fields__}
-        if "composition_mode" not in raw:
-            values["composition_mode"] = "manual" if str(values["composition"]).strip() else "input"
-        params = RandomPackingParams(**values)
-        self.set_params(params)
+        self.restore_params_from_dict(RandomPackingParams, data_dict)

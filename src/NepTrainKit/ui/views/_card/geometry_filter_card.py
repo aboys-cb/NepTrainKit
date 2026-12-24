@@ -411,6 +411,4 @@ class GeometryFilterCard(FilterDataCard):
 
     def from_dict(self, data_dict):
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        params = GeometryFilterParams(**raw_params) if raw_params else GeometryFilterParams()
-        self.set_params(params)
+        self.restore_params_from_dict(GeometryFilterParams, data_dict)

@@ -321,33 +321,4 @@ class VacancyDefectCard(MakeDataCard):
     def from_dict(self, data_dict):
         """Restore card settings from current or legacy serialized values."""
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        if raw_params:
-            params = VacancyDefectParams(
-                engine_type=raw_params.get("engine_type", 1),
-                num_condition=raw_params.get("num_condition", 1),
-                use_num=raw_params.get("use_num", True),
-                concentration_condition=raw_params.get("concentration_condition", 0.01),
-                count_mode=raw_params.get("count_mode", "random"),
-                max_structures=raw_params.get("max_structures", 1),
-                use_seed=raw_params.get("use_seed", False),
-                seed=raw_params.get("seed", 0),
-            )
-        else:
-            params = VacancyDefectParams(
-                engine_type=self._legacy_scalar(data_dict.get("engine_type", 1), 1),
-                num_condition=self._legacy_scalar(data_dict.get("num_condition", 1), 1),
-                use_num=data_dict.get("num_radio_button", True),
-                concentration_condition=self._legacy_scalar(data_dict.get("concentration_condition", 0.01), 0.01),
-                count_mode=data_dict.get("count_mode", "random"),
-                max_structures=self._legacy_scalar(data_dict.get("max_atoms_condition", 1), 1),
-                use_seed=data_dict.get("use_seed", False),
-                seed=self._legacy_scalar(data_dict.get("seed", 0), 0),
-            )
-        self.set_params(params)
-
-    @staticmethod
-    def _legacy_scalar(value, default):
-        if isinstance(value, (list, tuple)):
-            return value[0] if value else default
-        return value if value is not None else default
+        self.restore_params_from_dict(VacancyDefectParams, data_dict)

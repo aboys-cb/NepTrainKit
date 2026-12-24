@@ -404,41 +404,4 @@ class ConditionalReplaceCard(MakeDataCard):
 
     def from_dict(self, data_dict: dict[str, Any]) -> None:
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        if raw_params:
-            params = ConditionalReplaceParams(
-                target=raw_params.get("target", ""),
-                replacements=raw_params.get("replacements", ""),
-                condition=raw_params.get("condition", "all"),
-                seed=raw_params.get("seed", 0),
-                mode=raw_params.get("mode", 0),
-            )
-        else:
-            replacements = data_dict.get("replacements", "")
-            if not replacements:
-                new_atoms = data_dict.get("new_atoms", "")
-                ratios = data_dict.get("ratios", "")
-                if new_atoms and ratios:
-                    atom_list = [
-                        item.strip()
-                        for item in str(new_atoms).split(",")
-                        if item.strip()
-                    ]
-                    ratio_list = [
-                        item.strip()
-                        for item in str(ratios).split(",")
-                        if item.strip()
-                    ]
-                    replacements = ",".join(
-                        f"{atom}:{ratio}"
-                        for atom, ratio in zip(atom_list, ratio_list)
-                    )
-            seed = data_dict.get("seed", [0])
-            params = ConditionalReplaceParams(
-                target=data_dict.get("target", ""),
-                replacements=replacements,
-                condition=data_dict.get("condition", "all"),
-                seed=seed[0] if isinstance(seed, (list, tuple)) else seed,
-                mode=data_dict.get("mode", 0),
-            )
-        self.set_params(params)
+        self.restore_params_from_dict(ConditionalReplaceParams, data_dict)

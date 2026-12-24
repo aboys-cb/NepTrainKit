@@ -485,36 +485,4 @@ class SmallAngleSpinTiltCard(MakeDataCard):
 
     def from_dict(self, data_dict):
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        if raw_params:
-            params = SmallAngleSpinTiltParams(**raw_params)
-        else:
-            params = SmallAngleSpinTiltParams(
-                canting_mode=data_dict.get("canting_mode", "Single-spin tilt"),
-                target_mode=data_dict.get("target_mode", "First eligible atom"),
-                target_indices=data_dict.get("target_indices", ""),
-                pair_left_indices=data_dict.get("pair_left_indices", ""),
-                pair_right_indices=data_dict.get("pair_right_indices", ""),
-                pair_source=data_dict.get("pair_source", "Manual indices"),
-                pair_shell=data_dict.get("pair_shell", [1])[0],
-                pair_shell_tolerance=data_dict.get("pair_shell_tolerance", [0.05])[0],
-                pair_element_filter=data_dict.get("pair_element_filter", ""),
-                pair_group_filter=data_dict.get("pair_group_filter", ""),
-                bond_filter_mode=data_dict.get("bond_filter_mode", "Any"),
-                bond_filter_axis=data_dict.get("bond_filter_axis", [0.0, 0.0, 1.0]),
-                bond_filter_tolerance=data_dict.get("bond_filter_tolerance", [20.0])[0],
-                group_a=data_dict.get("group_a", "A"),
-                group_b=data_dict.get("group_b", "B"),
-                angle_list=data_dict.get("angle_list", "1,2,5,10"),
-                tilt_signs=data_dict.get("tilt_signs", "Positive only"),
-                include_reference=data_dict.get("include_reference", True),
-                magnitude_source=data_dict.get("magnitude_source", "Existing initial magmoms"),
-                magmom_map=data_dict.get("magmom_map", ""),
-                default_moment=data_dict.get("default_moment", [0.0])[0],
-                lift_scalar=data_dict.get("lift_scalar", True),
-                axis=data_dict.get("axis", [0.0, 0.0, 1.0]),
-                reference_direction=data_dict.get("reference_direction", [1.0, 0.0, 0.0]),
-                apply_elements=data_dict.get("apply_elements", ""),
-                max_outputs=data_dict.get("max_outputs", [100])[0],
-            )
-        self.set_params(params)
+        self.restore_params_from_dict(SmallAngleSpinTiltParams, data_dict)

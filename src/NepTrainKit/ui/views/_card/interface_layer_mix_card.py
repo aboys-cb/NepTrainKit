@@ -509,13 +509,4 @@ class InterfaceLayerMixCard(MakeDataCard):
 
     def from_dict(self, data_dict):
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        if raw_params:
-            normalized = dict(raw_params)
-            normalized.setdefault("layer_tolerance", 0.25)
-            normalized["exchange_pairs"] = tuple(tuple(pair) for pair in normalized.get("exchange_pairs", ()))
-            normalized["layer_pair_counts"] = tuple(normalized.get("layer_pair_counts", ()))
-            params = InterfaceLayerMixParams(**normalized)
-        else:
-            params = InterfaceLayerMixParams()
-        self.set_params(params)
+        self.restore_params_from_dict(InterfaceLayerMixParams, data_dict)

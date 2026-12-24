@@ -281,19 +281,4 @@ class SetMagneticMomentsCard(MakeDataCard):
 
     def from_dict(self, data_dict):
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        if raw_params:
-            params = SetMagneticMomentsParams(**raw_params)
-        else:
-            params = SetMagneticMomentsParams(
-                source=data_dict.get("source", "Map/default magnitude"),
-                format=data_dict.get("format", "Non-collinear (vector)"),
-                axis=data_dict.get("axis", [0.0, 0.0, 1.0]),
-                magmom_map=data_dict.get("magmom_map", ""),
-                use_element_dirs=data_dict.get("use_element_dirs", False),
-                default_moment=data_dict.get("default_moment", [0.0])[0],
-                constant_moment=data_dict.get("constant_moment", [2.0])[0],
-                lift_scalar=data_dict.get("lift_scalar", True),
-                apply_elements=data_dict.get("apply_elements", ""),
-            )
-        self.set_params(params)
+        self.restore_params_from_dict(SetMagneticMomentsParams, data_dict)

@@ -397,33 +397,9 @@ class GroupLabelCard(MakeDataCard):
         super().from_dict(data_dict)
         self.legacy_notice.clear()
         self.legacy_notice.hide()
-        raw_params = dict(data_dict.get("params") or {})
-        legacy = bool(
-            "mode" in raw_params
-            or "kvec" in raw_params
-            or "mode" in data_dict
-            or "kvec" in data_dict
-        )
-        if raw_params:
-            params = GroupLabelParams(
-                miller_index=raw_params.get(
-                    "miller_index",
-                    raw_params.get("kvec", "001"),
-                ),
-                layer_tolerance=raw_params.get("layer_tolerance", 0.05),
-                group_a=raw_params.get("group_a", "A"),
-                group_b=raw_params.get("group_b", "B"),
-                overwrite=raw_params.get("overwrite", False),
-            )
-        else:
-            params = GroupLabelParams(
-                miller_index=data_dict.get("kvec", "001"),
-                group_a=data_dict.get("group_a", "A"),
-                group_b=data_dict.get("group_b", "B"),
-                overwrite=data_dict.get("overwrite", True),
-            )
+        params, warnings, _migrated = self._deserialize_params(GroupLabelParams, data_dict)
         self.set_params(params)
-        if legacy:
+        if warnings:
             migration_message = self.tr(
                 "Legacy Group Label loaded: the old cell-phase and half-grid rules were removed. "
                 "This card now detects real atomic layers; verify the preview before rerunning the workflow."

@@ -192,21 +192,4 @@ class ShearMatrixCard(MakeDataCard):
 
     def from_dict(self, data_dict):
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        if raw_params:
-            params = ShearMatrixParams(
-                xy_range=tuple(raw_params.get("xy_range", [-2.0, 2.0, 2.0])),
-                yz_range=tuple(raw_params.get("yz_range", [-2.0, 2.0, 2.0])),
-                xz_range=tuple(raw_params.get("xz_range", [-2.0, 2.0, 2.0])),
-                symmetric=raw_params.get("symmetric", True),
-                identify_organic=raw_params.get("identify_organic", False),
-            )
-        else:
-            params = ShearMatrixParams(
-                xy_range=tuple(data_dict.get("xy_range", [-2, 2, 2])),
-                yz_range=tuple(data_dict.get("yz_range", [-2, 2, 2])),
-                xz_range=tuple(data_dict.get("xz_range", [-2, 2, 2])),
-                symmetric=data_dict.get("symmetric", True),
-                identify_organic=data_dict.get("organic", False),
-            )
-        self.set_params(params)
+        self.restore_params_from_dict(ShearMatrixParams, data_dict)

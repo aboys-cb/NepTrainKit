@@ -431,5 +431,4 @@ class SolventBoxFillCard(MakeDataCard):
 
     def from_dict(self, data):
         super().from_dict(data)
-        raw = data.get("params")
-        self.set_params(SolventBoxFillParams(**raw) if raw else SolventBoxFillParams())
+        self.restore_params_from_dict(SolventBoxFillParams, data)

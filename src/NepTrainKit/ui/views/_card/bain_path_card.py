@@ -323,11 +323,4 @@ class BainPathCard(MakeDataCard):
 
     def from_dict(self, data_dict):
         super().from_dict(data_dict)
-        raw = data_dict.get("params")
-        if not isinstance(raw, dict):
-            self.set_params(BainPathParams())
-            return
-        values = dict(raw)
-        # Saved cards from before the coordinate fix stored direct axial factors.
-        values.setdefault("coordinate_mode", "axis_scale")
-        self.set_params(BainPathParams(**values))
+        self.restore_params_from_dict(BainPathParams, data_dict)

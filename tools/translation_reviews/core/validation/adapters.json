@@ -1,0 +1,309 @@
+{
+  "items": [],
+  "retained_candidates": [
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Not a NEP model file (the first line must start with 'nep').",
+      "context": null,
+      "rendered": "Not a NEP model file (the first line must start with 'nep').",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "The NEP model header does not list its elements.",
+      "context": null,
+      "rendered": "The NEP model header does not list its elements.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "⟦value⟧ model metadata must declare a non-empty list of elements.",
+      "context": null,
+      "rendered": "⟦value⟧ model metadata must declare a non-empty list of elements.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "⟦value⟧ model metadata must declare valid element symbols.",
+      "context": null,
+      "rendered": "⟦value⟧ model metadata must declare valid element symbols.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "OfflineModelAdapter requires a non-empty model_type.",
+      "context": null,
+      "rendered": "OfflineModelAdapter requires a non-empty model_type.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "⟦value⟧ model file is empty.",
+      "context": null,
+      "rendered": "⟦value⟧ model file is empty.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Model metadata declares type ⟦value⟧, expected ⟦value⟧.",
+      "context": null,
+      "rendered": "Model metadata declares type ⟦value⟧, expected ⟦value⟧.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "⟦value⟧ models only support offline prediction results and cannot run live inference locally. Import offline predictions for fixed-geometry validation instead.",
+      "context": null,
+      "rendered": "⟦value⟧ models only support offline prediction results and cannot run live inference locally. Import offline predictions for fixed-geometry validation instead.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "coordinate_atol must be a finite non-negative number.",
+      "context": null,
+      "rendered": "coordinate_atol must be a finite non-negative number.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Offline prediction frame count mismatch: expected ⟦value⟧, got ⟦value⟧.",
+      "context": null,
+      "rendered": "Offline prediction frame count mismatch: expected ⟦value⟧, got ⟦value⟧.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Offline prediction atom count mismatch at frame ⟦value⟧: expected ⟦value⟧, got ⟦value⟧.",
+      "context": null,
+      "rendered": "Offline prediction atom count mismatch at frame ⟦value⟧: expected ⟦value⟧, got ⟦value⟧.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Offline prediction coordinates are invalid at frame ⟦value⟧.",
+      "context": null,
+      "rendered": "Offline prediction coordinates are invalid at frame ⟦value⟧.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Offline prediction coordinates do not match reference frame ⟦value⟧.",
+      "context": null,
+      "rendered": "Offline prediction coordinates do not match reference frame ⟦value⟧.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Offline prediction cell does not match reference frame ⟦value⟧.",
+      "context": null,
+      "rendered": "Offline prediction cell does not match reference frame ⟦value⟧.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Offline prediction atom_counts must be a 1D integer array of length ⟦value⟧.",
+      "context": null,
+      "rendered": "Offline prediction atom_counts must be a 1D integer array of length ⟦value⟧.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Offline prediction atom counts mismatch: expected ⟦value⟧, got ⟦value⟧.",
+      "context": null,
+      "rendered": "Offline prediction atom counts mismatch: expected ⟦value⟧, got ⟦value⟧.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Offline prediction positions must be finite with shape (⟦value⟧, 3).",
+      "context": null,
+      "rendered": "Offline prediction positions must be finite with shape (⟦value⟧, 3).",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Offline prediction coordinates do not match reference structures.",
+      "context": null,
+      "rendered": "Offline prediction coordinates do not match reference structures.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Offline prediction positions frame count mismatch: expected ⟦value⟧, got ⟦value⟧.",
+      "context": null,
+      "rendered": "Offline prediction positions frame count mismatch: expected ⟦value⟧, got ⟦value⟧.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Offline prediction coordinates at frame ⟦value⟧ must be finite with shape ⟦value⟧.",
+      "context": null,
+      "rendered": "Offline prediction coordinates at frame ⟦value⟧ must be finite with shape ⟦value⟧.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Offline prediction cells must be numeric with shape (frames, 3, 3).",
+      "context": null,
+      "rendered": "Offline prediction cells must be numeric with shape (frames, 3, 3).",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Offline prediction cells must be finite with shape (⟦value⟧, 3, 3).",
+      "context": null,
+      "rendered": "Offline prediction cells must be finite with shape (⟦value⟧, 3, 3).",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Offline prediction cells do not match reference structures.",
+      "context": null,
+      "rendered": "Offline prediction cells do not match reference structures.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Offline prediction requires total energies with shape (frames,).",
+      "context": null,
+      "rendered": "Offline prediction requires total energies with shape (frames,).",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Offline prediction requires forces with shape (total_atoms, 3).",
+      "context": null,
+      "rendered": "Offline prediction requires forces with shape (total_atoms, 3).",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Offline prediction requires 9-component structure_virials with shape (frames, 9).",
+      "context": null,
+      "rendered": "Offline prediction requires 9-component structure_virials with shape (frames, 9).",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Offline prediction energy must be a numeric array.",
+      "context": null,
+      "rendered": "Offline prediction energy must be a numeric array.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Offline prediction energy must be finite with shape (⟦value⟧,), got ⟦value⟧.",
+      "context": null,
+      "rendered": "Offline prediction energy must be finite with shape (⟦value⟧,), got ⟦value⟧.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Offline prediction forces must be a numeric array.",
+      "context": null,
+      "rendered": "Offline prediction forces must be a numeric array.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Offline prediction forces must be finite with shape (⟦value⟧, 3), got ⟦value⟧.",
+      "context": null,
+      "rendered": "Offline prediction forces must be finite with shape (⟦value⟧, 3), got ⟦value⟧.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Offline prediction structure_virials must be a numeric array.",
+      "context": null,
+      "rendered": "Offline prediction structure_virials must be a numeric array.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Offline prediction structure_virials must be finite with shape (⟦value⟧, 9) or (⟦value⟧, 3, 3), got ⟦value⟧.",
+      "context": null,
+      "rendered": "Offline prediction structure_virials must be finite with shape (⟦value⟧, 9) or (⟦value⟧, 3, 3), got ⟦value⟧.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Offline prediction mforces must be a numeric array.",
+      "context": null,
+      "rendered": "Offline prediction mforces must be a numeric array.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Offline prediction mforces must be finite with shape (⟦value⟧, 3), got ⟦value⟧.",
+      "context": null,
+      "rendered": "Offline prediction mforces must be finite with shape (⟦value⟧, 3), got ⟦value⟧.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "A non-empty model_type is required.",
+      "context": null,
+      "rendered": "A non-empty model_type is required.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Adapter does not satisfy the ModelAdapter protocol.",
+      "context": null,
+      "rendered": "Adapter does not satisfy the ModelAdapter protocol.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "Unsupported model type: ⟦value⟧",
+      "context": null,
+      "rendered": "Unsupported model type: ⟦value⟧",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    },
+    {
+      "path": "src/NepTrainKit/core/validation/adapters.py",
+      "source": "⟦value⟧.inspect_bytes must return ModelArtifactInfo.",
+      "context": null,
+      "rendered": "⟦value⟧.inspect_bytes must return ModelArtifactInfo.",
+      "review": "diagnostic",
+      "reason": "多 MLIP 适配器注册表、模型元数据解析与离线预测数组形状/坐标校验的底层契约诊断，按验证库既有约定保留英文原文以便定位损坏模型或离线预测数组。"
+    }
+  ]
+}

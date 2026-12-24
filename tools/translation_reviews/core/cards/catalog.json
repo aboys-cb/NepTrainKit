@@ -1,0 +1,13 @@
+{
+  "items": [],
+  "retained_candidates": [
+    {
+      "path": "src/NepTrainKit/core/cards/catalog.py",
+      "source": "unknown card kind: ⟦value⟧; expected one of: ⟦value⟧",
+      "context": null,
+      "rendered": "unknown card kind: ⟦value⟧; expected one of: ⟦value⟧",
+      "review": "diagnostic",
+      "reason": "无头 CLI 卡片目录过滤参数的内部契约诊断，仅在命令行或编程接口传入非法卡片类型时抛出，保留英文原文以便与日志及脚本对齐。"
+    }
+  ]
+}

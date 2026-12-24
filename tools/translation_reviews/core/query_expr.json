@@ -1,0 +1,85 @@
+{
+  "items": [],
+  "retained_candidates": [
+    {
+      "path": "src/NepTrainKit/core/query_expr.py",
+      "source": "atomic.element requires == or != with a quoted element symbol inside any/all.",
+      "context": null,
+      "rendered": "atomic.element 只能在 any/all 条件内使用 == 或 != 与带引号的元素符号比较。",
+      "review": "technical",
+      "reason": "中文句式已完整；保留的 natoms、.norm、any/all、atomic.element、atomic.<name> 等属于查询表达式语法关键字与示例，从 core/io/base.py 抽离后保持原样。"
+    },
+    {
+      "path": "src/NepTrainKit/core/query_expr.py",
+      "source": "atomic.element must be compared with a quoted element symbol, for example 'Fe'.",
+      "context": null,
+      "rendered": "atomic.element 必须与带引号的元素符号比较，例如 'Fe'。",
+      "review": "technical",
+      "reason": "中文句式已完整；保留的 natoms、.norm、any/all、atomic.element、atomic.<name> 等属于查询表达式语法关键字与示例，从 core/io/base.py 抽离后保持原样。"
+    },
+    {
+      "path": "src/NepTrainKit/core/query_expr.py",
+      "source": "Expression must be a condition. Add a comparison, for example: natoms > 100.",
+      "context": null,
+      "rendered": "表达式必须是条件。请添加比较，例如 natoms > 100。",
+      "review": "technical",
+      "reason": "中文句式已完整；保留的 natoms、.norm、any/all、atomic.element、atomic.<name> 等属于查询表达式语法关键字与示例，从 core/io/base.py 抽离后保持原样。"
+    },
+    {
+      "path": "src/NepTrainKit/core/query_expr.py",
+      "source": "Field '⟦value⟧' requires an explicit component or '.norm'.",
+      "context": null,
+      "rendered": "字段“⟦value⟧”需要指定分量或使用 .norm。",
+      "review": "technical",
+      "reason": "中文句式已完整；保留的 natoms、.norm、any/all、atomic.element、atomic.<name> 等属于查询表达式语法关键字与示例，从 core/io/base.py 抽离后保持原样。"
+    },
+    {
+      "path": "src/NepTrainKit/core/query_expr.py",
+      "source": "Atomic expression fields must use 'atomic.<name>'.",
+      "context": null,
+      "rendered": "原子表达式字段必须使用 atomic.<name> 格式。",
+      "review": "technical",
+      "reason": "中文句式已完整；保留的 natoms、.norm、any/all、atomic.element、atomic.<name> 等属于查询表达式语法关键字与示例，从 core/io/base.py 抽离后保持原样。"
+    },
+    {
+      "path": "src/NepTrainKit/core/query_expr.py",
+      "source": "atomic.element is only available inside any/all and does not support suffixes.",
+      "context": null,
+      "rendered": "atomic.element 只能在 any/all 条件内使用，且不支持后缀。",
+      "review": "technical",
+      "reason": "中文句式已完整；保留的 natoms、.norm、any/all、atomic.element、atomic.<name> 等属于查询表达式语法关键字与示例，从 core/io/base.py 抽离后保持原样。"
+    },
+    {
+      "path": "src/NepTrainKit/core/query_expr.py",
+      "source": "Atomic field 'atomic.⟦value⟧' does not support value views.",
+      "context": null,
+      "rendered": "原子字段“atomic.⟦value⟧”不支持数值视图。",
+      "review": "technical",
+      "reason": "中文句式已完整；保留的 natoms、.norm、any/all、atomic.element、atomic.<name> 等属于查询表达式语法关键字与示例，从 core/io/base.py 抽离后保持原样。"
+    },
+    {
+      "path": "src/NepTrainKit/core/query_expr.py",
+      "source": "Unsupported suffix for atomic field 'atomic.⟦value⟧'.",
+      "context": null,
+      "rendered": "原子字段“atomic.⟦value⟧”的后缀不受支持。",
+      "review": "technical",
+      "reason": "中文句式已完整；保留的 natoms、.norm、any/all、atomic.element、atomic.<name> 等属于查询表达式语法关键字与示例，从 core/io/base.py 抽离后保持原样。"
+    },
+    {
+      "path": "src/NepTrainKit/core/query_expr.py",
+      "source": "any/all requires at least one atomic field.",
+      "context": null,
+      "rendered": "any/all 条件中必须包含至少一个原子字段。",
+      "review": "technical",
+      "reason": "中文句式已完整；保留的 natoms、.norm、any/all、atomic.element、atomic.<name> 等属于查询表达式语法关键字与示例，从 core/io/base.py 抽离后保持原样。"
+    },
+    {
+      "path": "src/NepTrainKit/core/query_expr.py",
+      "source": "Atomic fields in any/all must refer to the same atoms; row counts do not align.",
+      "context": null,
+      "rendered": "any/all 中的原子字段必须对应相同的原子；当前字段行数不一致。",
+      "review": "technical",
+      "reason": "中文句式已完整；保留的 natoms、.norm、any/all、atomic.element、atomic.<name> 等属于查询表达式语法关键字与示例，从 core/io/base.py 抽离后保持原样。"
+    }
+  ]
+}

@@ -6,7 +6,7 @@ one high-variance view to hide another.
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -14,6 +14,7 @@ import numpy as np
 
 from NepTrainKit.core.audit.magnetic_inventory import _spin_array, analyze_structure_magnetism
 from NepTrainKit.core.geometry_cache import structure_cell_array, structure_pbc_flags
+from NepTrainKit.core.sro_sampling import _pair_counts_from_species, _warren_cowley_alpha_value, detect_neighbor_shells
 
 _SCALE_EPS = 1.0e-12
 
@@ -84,13 +85,117 @@ def _input_environment(structure, spin_model):
     return _input_environment_reference(positions, cell, pbc, spins)
 
 
+def _finite_or_zero(value: Any) -> float:
+    val = float(value)
+    return val if np.isfinite(val) else 0.0
+
+
+def _chemical_sro_feature_row(
+    structure: Any,
+    symbols: np.ndarray,
+    unique_symbols: list[str],
+) -> dict[str, np.ndarray]:
+    """Model-free 1st/2nd shell chemical composition and Warren-Cowley SRO."""
+    if len(unique_symbols) < 2 or len(symbols) < 2:
+        return {}
+    shells = detect_neighbor_shells(structure, max_shells=2)
+    if not shells:
+        return {}
+
+    n_atoms = len(symbols)
+    n_species = len(unique_symbols)
+    sp_to_id = {sym: idx for idx, sym in enumerate(unique_symbols)}
+    species_ids = np.asarray([sp_to_id[str(sym)] for sym in symbols], dtype=np.int64)
+    counts = np.bincount(species_ids, minlength=n_species)
+    fractions = counts.astype(np.float64) / float(n_atoms)
+    pair_counts, coord_sums = _pair_counts_from_species(species_ids, n_species, shells)
+
+    shell1 = shells[0]
+    local_frac = np.zeros((n_atoms, n_species), dtype=np.float64)
+    sp_list = species_ids.tolist()
+    for i in range(n_atoms):
+        z_i = shell1.coordination[i]
+        if z_i <= 0:
+            continue
+        inv_z = 1.0 / float(z_i)
+        sm = shell1.self_multiplicity[i]
+        if sm:
+            local_frac[i, sp_list[i]] += float(sm) * inv_z
+        for j, mult in shell1.neighbors[i]:
+            local_frac[i, sp_list[j]] += float(mult) * inv_z
+
+    has_shell2 = len(shells) >= 2
+    row: dict[str, np.ndarray] = {}
+    for a_id, sym_a in enumerate(unique_symbols):
+        mask_a = species_ids == a_id
+        for b_id in range(a_id + 1, n_species):
+            sym_b = unique_symbols[b_id]
+            mask_b = species_ids == b_id
+
+            z_a1 = int(coord_sums[0, a_id])
+            z_b1 = int(coord_sums[0, b_id])
+            n_ab1 = int(pair_counts[0, a_id, b_id])
+            alpha1 = _warren_cowley_alpha_value(
+                n_ab1,
+                z_a1,
+                z_b1,
+                float(fractions[a_id]),
+                float(fractions[b_id]),
+                same_species=False,
+            )
+            p_b_given_a1 = float(n_ab1) / float(z_a1) if z_a1 > 0 else 0.0
+            p_a_given_b1 = float(n_ab1) / float(z_b1) if z_b1 > 0 else 0.0
+            q_b_around_a = np.quantile(local_frac[mask_a, b_id], (0.0, 0.5, 1.0))
+            q_a_around_b = np.quantile(local_frac[mask_b, a_id], (0.0, 0.5, 1.0))
+
+            if has_shell2:
+                z_a2 = int(coord_sums[1, a_id])
+                z_b2 = int(coord_sums[1, b_id])
+                n_ab2 = int(pair_counts[1, a_id, b_id])
+                alpha2 = _warren_cowley_alpha_value(
+                    n_ab2,
+                    z_a2,
+                    z_b2,
+                    float(fractions[a_id]),
+                    float(fractions[b_id]),
+                    same_species=False,
+                )
+                p_b_given_a2 = float(n_ab2) / float(z_a2) if z_a2 > 0 else 0.0
+                p_a_given_b2 = float(n_ab2) / float(z_b2) if z_b2 > 0 else 0.0
+            else:
+                alpha2 = 0.0
+                p_b_given_a2 = 0.0
+                p_a_given_b2 = 0.0
+
+            row[f"input_chemical_sro:{sym_a}-{sym_b}"] = np.asarray(
+                (
+                    alpha1,
+                    p_b_given_a1,
+                    p_a_given_b1,
+                    float(q_b_around_a[0]),
+                    float(q_b_around_a[1]),
+                    float(q_b_around_a[2]),
+                    float(q_a_around_b[0]),
+                    float(q_a_around_b[1]),
+                    float(q_a_around_b[2]),
+                    alpha2,
+                    p_b_given_a2,
+                    p_a_given_b2,
+                ),
+                dtype=np.float64,
+            )
+    return row
+
+
 def _input_feature_blocks(structures, spin_model):
     """Element-resolved distributions retain small sublattice/scan changes.
 
-    Geometry uses the first twelve neighbor radii; spin inputs additionally
-    retain magnitudes, relative alignment and orientation relative to bonds.
-    Min/median/max summaries are atom-order and supercell invariant. Completing
-    the outer neighbor shell avoids breaking spatial rotation invariance.
+    Geometry uses the first twelve neighbor radii; multi-element structures
+    additionally capture 1st/2nd-shell chemical composition and Warren-Cowley
+    SRO; spin inputs retain magnitudes, relative alignment and orientation
+    relative to bonds. Min/median/max summaries are atom-order and supercell
+    invariant. Completing the outer neighbor shell avoids breaking spatial
+    rotation invariance.
     """
     rows = []
     for structure in structures:
@@ -102,10 +207,12 @@ def _input_feature_blocks(structures, spin_model):
             views["moment"] = local[:, 12:13] if local.shape[1] == 17 else np.zeros((len(local), 1))
             views["orientation"] = local[:, 13:] if local.shape[1] == 17 else np.zeros((len(local), 4))
         row = {}
-        for symbol in sorted(set(symbols)):
+        unique_symbols = sorted(set(str(s) for s in symbols))
+        for symbol in unique_symbols:
             for name, values in views.items():
                 row[f"input_{name}:{symbol}"] = np.quantile(
                     values[symbols == symbol], (0, .5, 1), axis=0).ravel()
+        row.update(_chemical_sro_feature_row(structure, symbols, unique_symbols))
         rows.append(row)
     names = sorted({name for row in rows for name in row})
     values = []
@@ -155,8 +262,49 @@ def _cell_feature_row(structure: Any) -> np.ndarray:
     return np.concatenate(([volume_per_atom], np.sort(pbc)))
 
 
-def _magnetic_feature_row(structure: Any) -> np.ndarray:
-    evidence = analyze_structure_magnetism(structure, source_index=0)
+def _magnetic_evidence_by_source(magnetic_inventory: Any | None) -> dict[int, Any]:
+    if magnetic_inventory is None:
+        return {}
+    if isinstance(magnetic_inventory, Mapping):
+        return {int(index): evidence for index, evidence in magnetic_inventory.items()}
+    plan_getter = getattr(magnetic_inventory, "magnetic_evidence_map", None)
+    if callable(plan_getter):
+        return {int(index): evidence for index, evidence in plan_getter().items()}
+    points = getattr(magnetic_inventory, "composition_points", None)
+    if points is not None:
+        return {
+            int(evidence.source_index): evidence
+            for point in points
+            for evidence in point.structures
+        }
+    return {}
+
+
+def _resolve_magnetic_evidences(
+    structures: Sequence[Any],
+    *,
+    magnetic_inventory: Any | None = None,
+    source_indices: Sequence[int] | None = None,
+) -> list[Any]:
+    if source_indices is None:
+        resolved_sources = tuple(range(len(structures)))
+    else:
+        resolved_sources = tuple(int(index) for index in source_indices)
+        if len(resolved_sources) != len(structures):
+            raise ValueError("source_indices length mismatch")
+    cached = _magnetic_evidence_by_source(magnetic_inventory)
+    evidences: list[Any] = []
+    for src_index, structure in zip(resolved_sources, structures):
+        if src_index in cached:
+            evidences.append(cached[src_index])
+        elif magnetic_inventory is not None and _spin_array(structure, len(structure)) is None:
+            evidences.append(None)
+        else:
+            evidences.append(analyze_structure_magnetism(structure, source_index=src_index))
+    return evidences
+
+
+def _magnetic_row_from_evidence(evidence: Any | None) -> np.ndarray:
     if evidence is None:
         return np.zeros(9, dtype=np.float64)
 
@@ -165,11 +313,57 @@ def _magnetic_feature_row(structure: Any) -> np.ndarray:
     # estimate as a continuous Euclidean coordinate. Spin-model descriptors
     # retain model-resolved directional (including SOC) information.
     return np.asarray((
-        evidence.mean_moment, evidence.moment_std, evidence.net_moment_ratio,
-        evidence.collinearity, evidence.coplanarity, evidence.neighbor_correlation,
-        evidence.neighbor_abs_correlation, evidence.parallel_fraction,
-        evidence.antiparallel_fraction,
+        _finite_or_zero(evidence.mean_moment),
+        _finite_or_zero(evidence.moment_std),
+        _finite_or_zero(evidence.net_moment_ratio),
+        _finite_or_zero(evidence.collinearity),
+        _finite_or_zero(evidence.coplanarity),
+        _finite_or_zero(evidence.neighbor_correlation),
+        _finite_or_zero(evidence.neighbor_abs_correlation),
+        _finite_or_zero(evidence.parallel_fraction),
+        _finite_or_zero(evidence.antiparallel_fraction),
     ), dtype=np.float64)
+
+
+def _magnetic_feature_row(structure: Any) -> np.ndarray:
+    return _magnetic_row_from_evidence(
+        analyze_structure_magnetism(structure, source_index=0)
+    )
+
+
+def _magnetic_element_feature_blocks(
+    evidences: Sequence[Any],
+) -> tuple[list[str], list[np.ndarray]]:
+    """Build element-resolved and element-pair magnetic SRO feature blocks."""
+    rows: list[dict[str, np.ndarray]] = []
+    for evidence in evidences:
+        row: dict[str, np.ndarray] = {}
+        if evidence is not None:
+            for item in getattr(evidence, "element_evidence", ()) or ():
+                row[f"input_magnetic_element:{item.element}"] = np.asarray(
+                    (
+                        _finite_or_zero(item.mean_moment),
+                        _finite_or_zero(item.net_moment_ratio),
+                        _finite_or_zero(item.collinearity),
+                        _finite_or_zero(item.intra_element_correlation),
+                    ),
+                    dtype=np.float64,
+                )
+            for pair in getattr(evidence, "element_pair_evidence", ()) or ():
+                elem_a, elem_b = sorted((str(pair.element_a), str(pair.element_b)))
+                row[f"input_magnetic_pair:{elem_a}-{elem_b}"] = np.asarray(
+                    (_finite_or_zero(pair.correlation),),
+                    dtype=np.float64,
+                )
+        rows.append(row)
+    names = sorted({name for row in rows for name in row})
+    values: list[np.ndarray] = []
+    for name in names:
+        width = next(len(row[name]) for row in rows if name in row)
+        values.append(
+            np.vstack([row.get(name, np.zeros(width, dtype=np.float64)) for row in rows])
+        )
+    return names, values
 
 
 def build_sampling_feature_blocks(
@@ -178,6 +372,8 @@ def build_sampling_feature_blocks(
     *,
     per_atom_descriptors: np.ndarray | None = None,
     spin_model: bool,
+    magnetic_inventory: Any | None = None,
+    source_indices: Sequence[int] | None = None,
 ) -> SamplingFeatureBlocks:
     """Keep structure views plus aligned atomic descriptors and central species."""
     structure_list = tuple(structures)
@@ -196,15 +392,25 @@ def build_sampling_feature_blocks(
     lattice = np.vstack([_cell_feature_row(structure) for structure in structure_list])
     names.append("lattice")
     blocks.append(lattice)
+    mag_extra_names: list[str] = []
+    mag_extra_blocks: list[np.ndarray] = []
     if spin_model:
+        evidences = _resolve_magnetic_evidences(
+            structure_list,
+            magnetic_inventory=magnetic_inventory,
+            source_indices=source_indices,
+        )
         magnetic = np.vstack(
-            [_magnetic_feature_row(structure) for structure in structure_list]
+            [_magnetic_row_from_evidence(evidence) for evidence in evidences]
         )
         names.append("magnetism")
         blocks.append(magnetic)
+        mag_extra_names, mag_extra_blocks = _magnetic_element_feature_blocks(evidences)
     input_names, input_blocks = _input_feature_blocks(structure_list, spin_model)
     names.extend(input_names)
     blocks.extend(input_blocks)
+    names.extend(mag_extra_names)
+    blocks.extend(mag_extra_blocks)
     symbols = tuple(
         str(symbol)
         for structure in structure_list

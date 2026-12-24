@@ -180,10 +180,8 @@ class TestCompositionGradientCards(BaseCardTest):
             ),
         )[0]
         self.assertEqual(result.get_chemical_symbols(), ["Ni", "O", "Co", "O"])
-        np.testing.assert_array_equal(result.arrays["spin"], spin)
-        np.testing.assert_array_equal(
-            result.arrays["initial_magmoms"], initial_magmoms
-        )
+        self.assertNotIn("spin", result.arrays)
+        self.assertNotIn("initial_magmoms", result.arrays)
 
         card = CompositionGradientCard()
         card.set_dataset([structure, structure.copy()])

@@ -16,9 +16,9 @@ import zipfile
 from sqlalchemy import select
 
 from NepTrainKit.core.dataset.models import BenchmarkSet, BenchmarkSuite, BenchmarkSuiteSet, BenchmarkSuiteGroup, ModelVersion, Project
+from .adapters import inspect_model_bytes
 from .library import sha256_bytes
 from .protocols import get_protocol, read_frames
-from .service import parse_model_header
 
 FORMAT = "neptrainkit-validation"
 VERSION = 1
@@ -193,7 +193,7 @@ def _inspect_checked(data):
         hashes = []
         for row in models:
             _text(row["name"], "model name", 80)
-            parse_model_header(objects[row["object"]])
+            inspect_model_bytes(objects[row["object"]], model_type=row.get("model_type"))
             hashes.append(row["object"])
         if len(hashes) != len(set(hashes)):
             raise ValueError("Duplicate model in package.")
@@ -234,10 +234,16 @@ def import_package(service, preview: PackagePreview, *, name: str, project_name=
             model = session.scalar(select(ModelVersion).where(
                 ModelVersion.project_id == project.id, ModelVersion.content_hash == digest))
             if model is None:
-                kind, elements = parse_model_header(payload)
-                model = ModelVersion(name=row["name"], project_id=project.id, model_type="NEP",
-                    model_path=str(service.library.object_path(digest)), content_hash=digest,
-                    model_kind=kind, elements=elements)
+                artifact = inspect_model_bytes(payload, model_type=row.get("model_type"))
+                model = ModelVersion(
+                    name=row["name"],
+                    project_id=project.id,
+                    model_type=artifact.model_type,
+                    model_path=str(service.library.object_path(digest)),
+                    content_hash=digest,
+                    model_kind=artifact.model_kind,
+                    elements=list(artifact.elements),
+                )
                 session.add(model)
                 session.flush()
             models[digest] = model.id

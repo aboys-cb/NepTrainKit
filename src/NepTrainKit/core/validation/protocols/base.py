@@ -62,6 +62,19 @@ class ModelCapabilities:
     model_kind: str
     elements: tuple[str, ...]
     is_spin: bool = False
+    supports_live_energy: bool = True
+    supports_live_descriptors: bool = False
+    supports_relaxation: bool = False
+    supports_reference_free_diagnostic: bool | None = None
+    model_type: str = "NEP"
+
+    def __post_init__(self) -> None:
+        if self.supports_reference_free_diagnostic is None:
+            object.__setattr__(
+                self,
+                "supports_reference_free_diagnostic",
+                bool(self.supports_live_energy),
+            )
 
 
 class ValidationProtocol(ABC):
@@ -88,6 +101,20 @@ class ValidationProtocol(ABC):
         """Return a reason when the model cannot be evaluated, else ``None``."""
         if model.is_spin and not self.supports_spin:
             return "This protocol does not support spin models yet."
+        if self.kind == "diagnostic" and (
+            not model.supports_reference_free_diagnostic or not model.supports_live_energy
+        ):
+            return (
+                f"{model.model_type} models do not support reference-free diagnostic "
+                "protocols because live inference is unavailable."
+            )
+        if self.mode == MODEL_RELAXED and (
+            not model.supports_relaxation or not model.supports_live_energy
+        ):
+            return (
+                f"{model.model_type} models do not support model-relaxed protocols "
+                "because live relaxation is unavailable."
+            )
         return None
 
     @abstractmethod

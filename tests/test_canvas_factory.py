@@ -125,14 +125,83 @@ class TestCanvasFactory(unittest.TestCase):
         self.assertIs(canvas, sentinel)
         self.assertTrue(fallback)
 
-    def test_create_structure_plot_vispy_failure_falls_back_to_pyqtgraph(self):
+    def test_create_structure_plot_uses_vispy_for_all_modes(self):
+        import NepTrainKit.ui.canvas.pyqtgraph as pyqtgraph_canvas_pkg
+
+        self.assertFalse(hasattr(canvas_factory, "_create_pyqtgraph_structure_plot"))
+        self.assertFalse(hasattr(pyqtgraph_canvas_pkg, "StructurePlotWidget"))
+
         sentinel = object()
-        with patch.object(canvas_factory, "_create_vispy_structure_plot", side_effect=RuntimeError("boom")), patch.object(
-            canvas_factory, "_create_pyqtgraph_structure_plot", return_value=sentinel
-        ):
-            canvas, fallback = canvas_factory.create_structure_plot(CanvasMode.VISPY, None)
-        self.assertIs(canvas, sentinel)
-        self.assertTrue(fallback)
+        for mode in (CanvasMode.AUTO, CanvasMode.VISPY, CanvasMode.PYQTGRAPH, "unknown-backend"):
+            with self.subTest(mode=mode):
+                with patch.object(
+                    canvas_factory, "_create_vispy_structure_plot", return_value=sentinel
+                ) as create_vispy:
+                    plot, fallback = canvas_factory.create_structure_plot(mode, None)
+                create_vispy.assert_called_once_with(None)
+                self.assertIs(plot, sentinel)
+                self.assertFalse(fallback)
+
+        plot, fallback = canvas_factory.create_structure_plot(CanvasMode.AUTO, None)
+        self.assertIsInstance(plot, vispy_structure.StructurePlotWidget)
+        self.assertFalse(fallback)
+        plot.close()
+
+    def test_create_structure_plot_vispy_failure_falls_back_to_qt_placeholder(self):
+        import sys
+
+        for mode in (CanvasMode.AUTO, CanvasMode.VISPY, CanvasMode.PYQTGRAPH):
+            with self.subTest(mode=mode):
+                with patch.object(
+                    canvas_factory,
+                    "_create_vispy_structure_plot",
+                    side_effect=RuntimeError("OpenGL unavailable"),
+                ):
+                    plot, fallback = canvas_factory.create_structure_plot(mode, None)
+
+                self.assertTrue(fallback)
+                self.assertIsInstance(plot, canvas_factory.StructurePlotPlaceholder)
+                self.assertIsInstance(plot, QWidget)
+                self.assertIs(canvas_factory.resolve_canvas_host_widget(plot), plot)
+                self.assertFalse(canvas_factory.supports_structure_arrows(plot))
+                self.assertEqual(plot.detail_label.text(), "OpenGL unavailable")
+                self.assertNotIn("pyqtgraph.opengl", sys.modules)
+
+                fake_structure = SimpleNamespace(formula="Fe2")
+                plot.show_structure(fake_structure)
+                self.assertIs(plot.structure, fake_structure)
+                plot.set_show_bonds(True)
+                self.assertTrue(plot.show_bond_flag)
+                plot.set_projection(True)
+                self.assertTrue(plot.ortho)
+                plot.set_auto_view(True)
+                self.assertTrue(plot.auto_view)
+                plot.reset_camera_fit()
+                plot.apply_style_from_config()
+                plot.show_arrow("spin", 1.0, "viridis", "Spin")
+                plot.clear_arrow()
+                self.assertIsNone(plot.atom_index_at((10, 10)))
+                plot.set_hover_atom(0)
+                plot.close()
+
+    def test_show_nep_widget_handles_structure_placeholder_without_crash(self):
+        from NepTrainKit.ui.pages.show_nep import ShowNepWidget
+
+        with patch.object(
+            canvas_factory,
+            "_create_vispy_structure_plot",
+            side_effect=RuntimeError("no GL context"),
+        ), patch("NepTrainKit.ui.pages.show_nep.MessageManager.send_warning_message"):
+            viewer = ShowNepWidget(None)
+        try:
+            self.assertIsInstance(
+                viewer.show_struct_widget, canvas_factory.StructurePlotPlaceholder
+            )
+            viewer.show_struct_widget.show_structure(SimpleNamespace(formula="Si"))
+            viewer.show_struct_widget.apply_style_from_config()
+        finally:
+            viewer.close()
+            viewer.deleteLater()
 
     def test_resolve_canvas_host_widget_prefers_native(self):
         plain = QWidget()

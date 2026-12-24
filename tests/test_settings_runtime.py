@@ -74,3 +74,28 @@ def test_settings_runtime_refresh_reports_missing_native_helpers():
 
     warning.assert_called_once()
     assert "_phase" in warning.call_args.args[0]
+
+
+def test_settings_normalizes_legacy_or_corrupt_canvas_type():
+    from NepTrainKit.config import Config
+    from NepTrainKit.core.types import CanvasMode
+
+    QApplication.instance() or QApplication([])
+    previous = Config.get("widget", "canvas_type", CanvasMode.AUTO.value)
+    try:
+        for raw, expected in (
+            ("CanvasMode.VISPY", CanvasMode.VISPY.value),
+            ("  AUTO  ", CanvasMode.AUTO.value),
+            ("corrupt-canvas-backend", CanvasMode.PYQTGRAPH.value),
+        ):
+            Config.set("widget", "canvas_type", raw)
+            with patch.object(settings_module, "inspect_runtime_health", return_value=_report()):
+                widget = SettingsWidget(None)
+            try:
+                assert widget.canvas_card.comboBox.currentText() == expected
+                assert Config.get("widget", "canvas_type") == expected
+            finally:
+                widget.close()
+                widget.deleteLater()
+    finally:
+        Config.set("widget", "canvas_type", previous)

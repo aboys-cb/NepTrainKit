@@ -12,7 +12,7 @@ import sys
 __all__ = ["main", "CLI_SUBCOMMANDS"]
 
 #: First arguments handled by :mod:`NepTrainKit.cli` instead of the GUI.
-CLI_SUBCOMMANDS = frozenset({"workflow", "validate", "audit", "cards"})
+CLI_SUBCOMMANDS = frozenset({"workflow", "validate", "audit", "cards", "mcp"})
 
 
 def main() -> None:

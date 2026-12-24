@@ -2,8 +2,8 @@
 
 The graphical application remains the default entry point. Only when the first
 argument names a recognised subcommand (``workflow``, ``validate``, ``audit``,
-or ``cards``) does this module take over, so ``NepTrainKit`` and ``nepkit``
-keep launching the GUI exactly as before.
+``cards``, or ``mcp``) does this module take over, so ``NepTrainKit`` and
+``nepkit`` keep launching the GUI exactly as before.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ __all__ = [
     "run_audit_cli",
     "run_cards_cli",
     "run_cli",
+    "run_mcp_cli",
     "run_validate_cli",
     "run_workflow_cli",
 ]
@@ -34,7 +35,8 @@ __all__ = [
 PROG = "nepkit workflow"
 AUDIT_PROG = "nepkit audit"
 CARDS_PROG = "nepkit cards"
-SUBCOMMANDS = frozenset({"workflow", "validate", "audit", "cards"})
+MCP_PROG = "nepkit mcp"
+SUBCOMMANDS = frozenset({"workflow", "validate", "audit", "cards", "mcp"})
 OUTPUT_FORMAT = "extxyz"
 
 
@@ -50,6 +52,7 @@ def run_cli(argv: list[str] | None = None) -> int:
       while preserving its 0/1/2 exit codes.
     - ``nepkit audit ...`` runs the headless training-set audit CLI.
     - ``nepkit cards ...`` prints the machine-readable Make Dataset card catalog.
+    - ``nepkit mcp ...`` starts the read-only local stdio MCP Server.
     - ``nepkit workflow ...`` (or a direct workflow subcommand like
       ``run_cli(["run", ...])``) runs the headless workflow CLI.
     """
@@ -60,6 +63,8 @@ def run_cli(argv: list[str] | None = None) -> int:
         return run_audit_cli(args[1:])
     if args and args[0] == "cards":
         return run_cards_cli(args[1:])
+    if args and args[0] == "mcp":
+        return run_mcp_cli(args[1:])
     return run_workflow_cli(args)
 
 
@@ -553,6 +558,73 @@ def run_cards_cli(argv: list[str] | None = None) -> int:
     else:
         print(format_card_catalog_text(catalog, detailed=bool(selected_cards)))
     return 0
+
+
+def _build_mcp_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog=MCP_PROG,
+        description=(
+            "Run the read-only local NepTrainKit MCP JSON-RPC 2.0 server over stdio."
+        ),
+    )
+    parser.add_argument(
+        "--allow-root",
+        action="append",
+        default=None,
+        metavar="DIR",
+        help=(
+            "allow reading local files under DIR (repeatable; defaults to current "
+            "working directory)"
+        ),
+    )
+    parser.add_argument(
+        "--list-tools",
+        action="store_true",
+        help="print the MCP tool catalog as JSON and exit 0",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="emit library diagnostics to stderr",
+    )
+    return parser
+
+
+def run_mcp_cli(argv: list[str] | None = None) -> int:
+    """Run ``nepkit mcp ...`` without importing Qt GUI modules."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    parser = _build_mcp_parser()
+    try:
+        namespace = parser.parse_args(args)
+    except SystemExit as exc:
+        return int(exc.code or 0)
+
+    from .logging_config import pin_log_level
+    from .mcp_server import MCPServer, _MCPToolError
+
+    pin_log_level("DEBUG" if namespace.verbose else "WARNING")
+
+    try:
+        server = MCPServer(allow_roots=namespace.allow_root)
+    except _MCPToolError as exc:
+        _fail(exc.message)
+        return 2
+
+    if namespace.list_tools:
+        print(
+            json.dumps(
+                server.describe_tools_cli_payload(),
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0
+
+    try:
+        return server.serve_stdio()
+    except KeyboardInterrupt:
+        return 0
 
 
 def _fail(message: str) -> None:

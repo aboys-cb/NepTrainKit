@@ -147,10 +147,323 @@ def _parse_extxyz_key_value_pairs(line: str) -> list[tuple[str, str]]:
     return pairs
 
 
+_EXTXYZ_INTERNAL_INFO_KEYS = frozenset({"type_map", "_response_manifest_record"})
+_EXTXYZ_RESERVED_HEADER_KEYS = frozenset({"lattice", "properties"})
+_EXTXYZ_INVALID_KEY_CHARS_RE = re.compile(r'[\s="\'\\]+')
+
+
+def _flatten_single_line_text(text: str) -> str:
+    """Eliminate raw line breaks so EXTXYZ header values stay strictly single-line."""
+    return (
+        text.replace("\r\n", "\\n")
+        .replace("\r", "\\n")
+        .replace("\n", "\\n")
+        .replace("\u2028", "\\n")
+        .replace("\u2029", "\\n")
+    )
+
+
 def _quote_extxyz_string(value: str) -> str:
-    """Quote a string value so parsing and writing preserve its contents."""
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    """Quote a string value so parsing and writing preserve its contents on one line."""
+    single_line = _flatten_single_line_text(value)
+    escaped = single_line.replace("\\", "\\\\").replace('"', '\\"')
     return f'"{escaped}"'
+
+
+def _sanitize_extxyz_key(key: Any) -> str | None:
+    """Return a valid single-token EXTXYZ header key, or ``None`` to skip it."""
+    if key is None:
+        return None
+    raw = str(key).strip()
+    if not raw:
+        return None
+    if raw in _EXTXYZ_INTERNAL_INFO_KEYS or raw.lower() in _EXTXYZ_RESERVED_HEADER_KEYS:
+        return None
+    trimmed = raw.strip(" \t\r\n=\"'\\")
+    if not trimmed:
+        return None
+    cleaned = _EXTXYZ_INVALID_KEY_CHARS_RE.sub("_", trimmed)
+    if (
+        not cleaned
+        or cleaned in _EXTXYZ_INTERNAL_INFO_KEYS
+        or cleaned.lower() in _EXTXYZ_RESERVED_HEADER_KEYS
+    ):
+        return None
+    return cleaned
+
+
+def _extract_spacegroup_symbol(value: Any) -> str | None:
+    """Return a single-line symbol string for Spacegroup-like objects."""
+    if value is None or isinstance(
+        value,
+        (str, bytes, int, float, bool, np.generic, np.ndarray, dict, list, tuple, set, frozenset),
+    ):
+        return None
+    symbol = getattr(value, "symbol", None)
+    if not isinstance(symbol, str):
+        return None
+    type_name = type(value).__name__.lower()
+    module_name = getattr(type(value), "__module__", "").lower()
+    is_spacegroup = (
+        "spacegroup" in type_name
+        or "spacegroup" in module_name
+        or (hasattr(value, "no") and hasattr(value, "setting"))
+    )
+    if not is_spacegroup:
+        return None
+    return " ".join(symbol.replace("\r", " ").replace("\n", " ").split())
+
+
+def _to_json_compatible(value: Any) -> Any:
+    """Convert nested Python, NumPy, and ASE metadata objects into JSON-safe values."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, np.bool_):
+        return bool(value)
+    if isinstance(value, np.integer):
+        return int(value)
+    if isinstance(value, np.floating):
+        return float(value)
+    sg_symbol = _extract_spacegroup_symbol(value)
+    if sg_symbol is not None:
+        return sg_symbol
+    if isinstance(value, np.ndarray):
+        return _to_json_compatible(value.tolist())
+    if isinstance(value, dict):
+        return {str(k): _to_json_compatible(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_to_json_compatible(v) for v in value]
+    if isinstance(value, (set, frozenset)):
+        ordered = sorted(value, key=lambda item: (type(item).__name__, str(item)))
+        return [_to_json_compatible(v) for v in ordered]
+    if isinstance(value, os.PathLike):
+        return os.fspath(value)
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return _flatten_single_line_text(str(value))
+
+
+def _can_use_ase_json_prefix(payload: Any) -> bool:
+    """Return True when ASE's ``_JSON`` decoder can safely parse ``payload`` on NumPy >=1.24."""
+    try:
+        np.array(payload)
+    except ValueError:
+        return False
+    return True
+
+
+def _encode_extxyz_json(value: Any) -> str:
+    """Encode a container as single-line JSON, using ASE's ``_JSON`` prefix when safe."""
+    payload = _to_json_compatible(value)
+    compact = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    if _can_use_ase_json_prefix(payload):
+        return f"_JSON {compact}"
+    return compact
+
+
+def _sanitize_extxyz_info_value(value: Any, *, key: str | None = None) -> Any:
+    """Normalize an EXTXYZ header metadata value to a single-line serializable payload."""
+    if value is None:
+        return None
+    if isinstance(value, (bool, np.bool_)):
+        return bool(value)
+    if isinstance(value, (int, np.integer)):
+        return int(value)
+    if isinstance(value, (float, np.floating)):
+        return float(np.float64(value))
+    sg_symbol = _extract_spacegroup_symbol(value)
+    if sg_symbol is not None:
+        return sg_symbol
+    if isinstance(value, str):
+        return _flatten_single_line_text(value)
+    if isinstance(value, bytes):
+        return _flatten_single_line_text(value.decode("utf-8", errors="replace"))
+    if isinstance(value, os.PathLike):
+        return _flatten_single_line_text(os.fspath(value))
+    if isinstance(value, np.ndarray):
+        if key in {"virial", "stress"}:
+            return np.asarray(value, dtype=get_storage_float_dtype()).reshape(-1)
+        if value.ndim == 0:
+            return _sanitize_extxyz_info_value(value.item(), key=key)
+        if value.ndim == 1 and value.size > 0 and value.dtype.kind in {"f", "i", "u", "b"}:
+            return value
+        return _encode_extxyz_json(value)
+    if isinstance(value, dict):
+        return _encode_extxyz_json(value)
+    if isinstance(value, (list, tuple, set, frozenset)):
+        items = (
+            sorted(value, key=lambda item: (type(item).__name__, str(item)))
+            if isinstance(value, (set, frozenset))
+            else list(value)
+        )
+        if key in {"virial", "stress"}:
+            try:
+                return np.asarray(items, dtype=get_storage_float_dtype()).reshape(-1)
+            except (TypeError, ValueError):
+                pass
+        if not items:
+            return _encode_extxyz_json([])
+        if all(isinstance(v, (bool, np.bool_)) for v in items):
+            return [bool(v) for v in items]
+        if all(
+            isinstance(v, (int, np.integer)) and not isinstance(v, (bool, np.bool_))
+            for v in items
+        ):
+            return [int(v) for v in items]
+        if all(
+            isinstance(v, (int, float, np.integer, np.floating))
+            and not isinstance(v, (bool, np.bool_))
+            for v in items
+        ):
+            return np.asarray([float(v) for v in items], dtype=np.float64)
+        return _encode_extxyz_json(items)
+    return _flatten_single_line_text(str(value))
+
+
+def _format_extxyz_global_pair(key: Any, value: Any) -> str | None:
+    """Format a validated single-line ``key=value`` pair for an EXTXYZ header."""
+    clean_key = _sanitize_extxyz_key(key)
+    if clean_key is None:
+        return None
+    sanitized = _sanitize_extxyz_info_value(value, key=clean_key)
+    if sanitized is None:
+        return None
+    if isinstance(sanitized, (bool, np.bool_)):
+        return f"{clean_key}={'T' if bool(sanitized) else 'F'}"
+    if isinstance(sanitized, (int, np.integer)):
+        return f"{clean_key}={int(sanitized)}"
+    if isinstance(sanitized, (float, np.floating)):
+        scalar_text = format(float(np.float64(sanitized)), ".17g")
+        return f"{clean_key}={scalar_text}"
+    if isinstance(sanitized, np.ndarray):
+        if sanitized.size == 0:
+            return f"{clean_key}={_quote_extxyz_string('_JSON []')}"
+        if sanitized.dtype.kind == "f":
+            value_str = _format_float64_values(sanitized)
+        elif sanitized.dtype.kind in {"i", "u"}:
+            value_str = " ".join(str(int(v)) for v in sanitized.reshape(-1))
+        elif sanitized.dtype.kind == "b":
+            value_str = " ".join("T" if bool(v) else "F" for v in sanitized.reshape(-1))
+        else:
+            return f"{clean_key}={_quote_extxyz_string(_encode_extxyz_json(sanitized))}"
+        return f'{clean_key}="{value_str}"'
+    if isinstance(sanitized, list):
+        if not sanitized:
+            return f"{clean_key}={_quote_extxyz_string('_JSON []')}"
+        if all(isinstance(v, (bool, np.bool_)) for v in sanitized):
+            value_str = " ".join("T" if bool(v) else "F" for v in sanitized)
+            return f'{clean_key}="{value_str}"'
+        if all(
+            isinstance(v, (int, np.integer)) and not isinstance(v, (bool, np.bool_))
+            for v in sanitized
+        ):
+            value_str = " ".join(str(int(v)) for v in sanitized)
+            return f'{clean_key}="{value_str}"'
+        if all(
+            isinstance(v, (int, float, np.integer, np.floating))
+            and not isinstance(v, (bool, np.bool_))
+            for v in sanitized
+        ):
+            value_str = _format_float64_values(sanitized)
+            return f'{clean_key}="{value_str}"'
+        return f"{clean_key}={_quote_extxyz_string(_encode_extxyz_json(sanitized))}"
+    return f"{clean_key}={_quote_extxyz_string(str(sanitized))}"
+
+
+def sanitize_ase_atoms_info(atoms: Any) -> None:
+    """Normalize ``atoms.info`` in place after ASE imports such as CIF files.
+
+    Converts ``Spacegroup`` objects into single-line symbols, removes invalid or
+    ``None`` entries, flattens multiline strings, and ensures nested containers
+    are JSON-safe while preserving ``dict`` values for downstream Make Dataset
+    cards.
+    """
+    info = getattr(atoms, "info", None)
+    if not isinstance(info, dict) or not info:
+        return
+    preserved_exact_keys = {
+        k for k in info if isinstance(k, str) and _sanitize_extxyz_key(k) == k
+    }
+    cleaned_info: dict[str, Any] = {}
+    for raw_key, value in list(info.items()):
+        if raw_key in {"Config_type", "config_type"}:
+            if value is None:
+                continue
+            cleaned_info[raw_key] = (
+                _flatten_single_line_text(value) if isinstance(value, str) else value
+            )
+            continue
+        clean_key = _sanitize_extxyz_key(raw_key)
+        if clean_key is None:
+            continue
+        if raw_key != clean_key and (
+            clean_key in preserved_exact_keys or clean_key in cleaned_info
+        ):
+            continue
+        if value is None:
+            continue
+        if clean_key in {"energy", "energy_original", "virial", "stress", "pbc"}:
+            cleaned_info[clean_key] = _sanitize_extxyz_info_value(value, key=clean_key)
+            continue
+        if isinstance(value, (bool, np.bool_)):
+            cleaned_info[clean_key] = bool(value)
+            continue
+        if isinstance(value, (int, np.integer)):
+            cleaned_info[clean_key] = int(value)
+            continue
+        if isinstance(value, (float, np.floating)):
+            cleaned_info[clean_key] = float(np.float64(value))
+            continue
+        sg_symbol = _extract_spacegroup_symbol(value)
+        if sg_symbol is not None:
+            cleaned_info[clean_key] = sg_symbol
+            continue
+        if isinstance(value, str):
+            cleaned_info[clean_key] = _flatten_single_line_text(value)
+            continue
+        if isinstance(value, dict):
+            cleaned_info[clean_key] = _to_json_compatible(value)
+            continue
+        if isinstance(value, np.ndarray):
+            if value.ndim == 0:
+                sanitized_scalar = _sanitize_extxyz_info_value(value.item(), key=clean_key)
+                if sanitized_scalar is not None:
+                    cleaned_info[clean_key] = sanitized_scalar
+            elif value.dtype.kind in {"f", "i", "u", "b"}:
+                cleaned_info[clean_key] = value
+            else:
+                payload = _to_json_compatible(value)
+                cleaned_info[clean_key] = (
+                    payload
+                    if _can_use_ase_json_prefix(payload)
+                    else json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+                )
+            continue
+        if isinstance(value, (list, tuple, set, frozenset)):
+            payload = _to_json_compatible(value)
+            cleaned_info[clean_key] = (
+                payload
+                if _can_use_ase_json_prefix(payload)
+                else json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+            )
+            continue
+        sanitized = _sanitize_extxyz_info_value(value, key=clean_key)
+        if sanitized is not None:
+            cleaned_info[clean_key] = sanitized
+
+    info.clear()
+    info.update(cleaned_info)
+
+
+def _count_nonzero_atomic_vectors(values: Any) -> int:
+    """Count atoms whose scalar or vector per-atom property is non-zero."""
+    arr = np.asarray(values)
+    if arr.size == 0:
+        return 0
+    if arr.ndim == 1:
+        return int(np.count_nonzero(arr != 0))
+    reshaped = arr.reshape(arr.shape[0], -1)
+    return int(np.sum(np.any(reshaped != 0, axis=1)))
 
 
 def _normalize_float_field(value: Any, float_dtype: np.dtype[Any] | None = None) -> Any:
@@ -161,9 +474,12 @@ def _normalize_float_field(value: Any, float_dtype: np.dtype[Any] | None = None)
             return np.asarray(value, dtype=dtype)
         return value
     if isinstance(value, (list, tuple)):
-        arr = np.asarray(value)
+        try:
+            arr = np.asarray(value)
+        except (TypeError, ValueError):
+            return value
         if arr.dtype.kind == "f":
-            return np.asarray(value, dtype=dtype)
+            return np.asarray(arr, dtype=dtype)
     return value
 
 
@@ -224,12 +540,16 @@ class Structure:
         for key, value in additional_fields.items():
             if key in {"energy", "energy_original"} and isinstance(value, (float, int, np.number)) and not isinstance(value, (bool, np.bool_)):
                 self.additional_fields[key] = float(np.float64(value))
-            elif key in {"virial", "stress"}:
+            elif key in {"virial", "stress"} and value is not None:
                 self.additional_fields[key] = np.asarray(value, dtype=float_dtype).reshape(-1)
             else:
                 self.additional_fields[key] = _normalize_float_field(value, float_dtype)
         for energy_key in ("energy", "energy_original"):
-            if energy_key in self.additional_fields and isinstance(self.additional_fields[energy_key], (float, int, np.number)):
+            if (
+                energy_key in self.additional_fields
+                and isinstance(self.additional_fields[energy_key], (float, int, np.number))
+                and not isinstance(self.additional_fields[energy_key], (bool, np.bool_))
+            ):
                 self.additional_fields[energy_key] = float(np.float64(self.additional_fields[energy_key]))
         self.filter_list = ["species_id"]
         if "force" in self.atomic_properties.keys():
@@ -430,21 +750,42 @@ class Structure:
         # Fallback: derive from string symbols
         return [atomic_numbers[element] for element in self.elements]
     @property
-    def spin_num(self)->int:
+    def magnetic_atom_count(self) -> int:
+        """Number of atoms with a non-zero magnetic moment in ``spin``.
+
+        Returns
+        -------
+        int
+            Count of atoms whose ``spin`` entry is non-zero. Returns 0 when
+            ``spin`` is absent.
+        """
+        if "spin" not in self.atomic_properties:
+            return 0
+        return _count_nonzero_atomic_vectors(self.atomic_properties["spin"])
+
+    @property
+    def mforce_atom_count(self) -> int:
         """Number of atoms with a non-zero magnetic-force label.
 
         Returns
         -------
         int
-            Count of atoms whose ``force_mag`` or ``mforce`` entry is **not** [0, 0, 0].
-            Returns 0 if both fields are absent.
+            Count of atoms whose ``force_mag`` or ``mforce`` entry is **not**
+            ``[0, 0, 0]``. Returns 0 if both fields are absent.
         """
         key = "force_mag" if "force_mag" in self.atomic_properties else "mforce"
         if key not in self.atomic_properties:
             return 0
-        mag=self.atomic_properties[key]
-        count = np.sum(~np.all(mag == 0, axis=1))
-        return count
+        return _count_nonzero_atomic_vectors(self.atomic_properties[key])
+
+    @property
+    def spin_num(self)->int:
+        """Backward-compatible alias for :attr:`mforce_atom_count`.
+
+        Prefer :attr:`mforce_atom_count` for magnetic-force counts and
+        :attr:`magnetic_atom_count` for non-zero ``spin`` moment counts.
+        """
+        return self.mforce_atom_count
     @cached_property
     def formula(self):
         """Chemical formula string (plain text).
@@ -1294,30 +1635,21 @@ class Structure:
 
         props = ":".join(f"{p['name']}:{p['type']}:{p['count']}" for p in self.properties if p["name"] not in self.filter_list)
         global_line.append(f"Properties={props}")
+        seen_keys: set[str] = set()
+        raw_exact_keys = {
+            k for k in self.additional_fields
+            if isinstance(k, str) and _sanitize_extxyz_key(k) == k
+        }
         for key, value in self.additional_fields.items():
-            if key =="type_map":
+            clean_key = _sanitize_extxyz_key(key)
+            if clean_key is None or clean_key in seen_keys:
                 continue
-            if isinstance(value, (float, int,np.number)):
-                if key in {"energy", "energy_original"}:
-                    scalar_text = format(float(np.float64(value)), ".17g")
-                else:
-                    scalar_text = f"{value}"
-                global_line.append(f"{key}={scalar_text}")
-            elif isinstance(value, np.ndarray):
-                if value.dtype.kind == "f":
-                    value_str = _format_float64_values(value)
-                else:
-                    value_str = " ".join(map(str, value.flatten()))
-                global_line.append(f'{key}="{value_str}"')
-            elif isinstance(value, (list,set,tuple)):
-                seq_array = np.asarray(list(value) if isinstance(value, set) else value)
-                if seq_array.dtype.kind == "f":
-                    value_str = _format_float64_values(seq_array)
-                else:
-                    value_str = " ".join(map(str, value ))
-                global_line.append(f'{key}="{value_str}"')
-            else:
-                global_line.append(f'{key}={_quote_extxyz_string(str(value))}')
+            if key != clean_key and clean_key in raw_exact_keys:
+                continue
+            pair = _format_extxyz_global_pair(clean_key, value)
+            if pair is not None:
+                global_line.append(pair)
+                seen_keys.add(clean_key)
         file.write(" ".join(global_line) + "\n")
 
         for row in range(self.num_atoms):

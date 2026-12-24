@@ -12,11 +12,18 @@ import time
 import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from sqlalchemy import delete, select, func
 
+from .adapters import (
+    ModelAdapter,
+    find_supported_model_files,
+    get_model_adapter,
+    inspect_model_bytes,
+    package_version,
+    validate_offline_prediction,
+)
 from .protocols import headline_metrics_for_set, protocol_for_set
 
 from NepTrainKit.core.dataset.models import (
@@ -33,7 +40,8 @@ from NepTrainKit.core.dataset.models import (
 
 from .grouping import eos_frame_groups
 from .library import FileRef, Library, get_library, sha256_bytes
-from .protocols import ModelCapabilities, detect_protocol, get_protocol, read_frames
+from .protocols import FIXED_GEOMETRY, ModelCapabilities, detect_protocol, get_protocol, read_frames
+from .protocols.base import unlabelled_copies
 
 INBOX_PROJECT = "Inbox"
 SOURCE_KINDS = ("DFT", "Other", "Demo")
@@ -72,51 +80,13 @@ class SetRejectedError(ValueError):
 
 def parse_model_header(data: bytes) -> tuple[str, tuple[str, ...]]:
     """Return (model kind, elements) from the first line of a NEP ``nep.txt``."""
-    line = data.split(b"\n", 1)[0].decode("utf-8", "replace").split()
-    if not line or not line[0].startswith("nep"):
-        raise ValueError("Not a NEP model file (the first line must start with 'nep').")
-    try:
-        count = int(line[1])
-        elements = tuple(line[2 : 2 + count])
-    except (IndexError, ValueError):
-        raise ValueError("The NEP model header does not list its elements.") from None
-    if len(elements) != count:
-        raise ValueError("The NEP model header does not list its elements.")
-    kind = line[0]
-    if kind == "nep":
-        for header_line in data[:4096].decode("utf-8", "replace").splitlines()[1:]:
-            tokens = header_line.split()
-            if tokens[:1] == ["model"] and len(tokens) == 2:
-                kind = tokens[1]
-                break
-    return kind, elements
+    artifact = get_model_adapter("NEP").inspect_bytes(data)
+    return artifact.model_kind, artifact.elements
 
 
-def find_model_files(path: str | Path) -> list[Path]:
-    """Recognise local TXT model headers; prefer a folder's valid nep.txt."""
-    path = Path(path).expanduser()
-    try:
-        candidates = sorted(
-            path.iterdir() if path.is_dir() else [path],
-            key=lambda item: (item.name.lower() != "nep.txt", item.name.lower()),
-        )
-    except OSError:
-        return []
-    models = []
-    for candidate in candidates:
-        if candidate.suffix.lower() != ".txt" or not candidate.is_file():
-            continue
-        try:
-            with candidate.open("rb") as handle:
-                _, elements = parse_model_header(handle.readline(4096))
-            if not elements:
-                continue
-        except (OSError, ValueError):
-            continue
-        models.append(candidate.resolve())
-        if candidate.name.lower() == "nep.txt":
-            return models
-    return models
+def find_model_files(path: str | Path, *, model_type: str | None = None) -> list[Path]:
+    """Recognise local model files through the registered adapter registry."""
+    return find_supported_model_files(path, model_type=model_type)
 
 
 def _record(row) -> dict:
@@ -131,17 +101,36 @@ def _now() -> dt.datetime:
     return dt.datetime.utcnow()
 
 
-def _package_version(name: str) -> str:
-    try:
-        return version(name)
-    except PackageNotFoundError:
-        return ""
+_package_version = package_version
 
 
-def _nep_predictor(model_path: Path, backend: str):
-    from NepTrainKit.core.calculator import NepCalculator
+def _default_nep_predictor(model_path: Path, backend: str):
+    return get_model_adapter("NEP").create_predictor(model_path, backend)
 
-    return NepCalculator(model_path, backend=backend)
+
+_nep_predictor = _default_nep_predictor
+
+
+class _OfflineLiveInferenceGuard:
+    """Invoke the adapter's offline error only when cached predictions are absent."""
+
+    def __init__(self, adapter: ModelAdapter, model_path: Path, backend: str):
+        self._adapter = adapter
+        self._model_path = model_path
+        self._backend = backend
+
+    def predict(self, structures):
+        return self._adapter.create_predictor(self._model_path, self._backend)
+
+
+class _StaticPredictionProvider:
+    """Supply validated offline prediction arrays to :class:`CachedPrediction`."""
+
+    def __init__(self, prediction):
+        self._prediction = prediction
+
+    def predict(self, structures):
+        return self._prediction
 
 
 def compare(
@@ -174,13 +163,35 @@ class ModelDraft:
 
     data: bytes
     source_path: str
+    model_type: str | None = None
+    model_kind: str = ""
+    elements: tuple[str, ...] | None = None
 
     @classmethod
-    def from_file(cls, path: str | Path):
+    def from_file(
+        cls,
+        path: str | Path,
+        *,
+        model_type: str | None = None,
+        elements: Iterable[str] | None = None,
+        model_kind: str = "",
+    ):
         path = Path(path).expanduser().resolve()
         data = path.read_bytes()
-        parse_model_header(data)
-        return cls(data, str(path))
+        artifact = inspect_model_bytes(
+            data,
+            model_type=model_type,
+            source_path=str(path),
+            elements=tuple(elements) if elements is not None else None,
+            model_kind=model_kind,
+        )
+        return cls(
+            data,
+            str(path),
+            model_type=artifact.model_type,
+            model_kind=artifact.model_kind,
+            elements=artifact.elements,
+        )
 
     @property
     def content_hash(self) -> str:
@@ -229,12 +240,32 @@ class ValidationService:
         project_id: int | None = None,
         notes: str = "",
         temporary: bool = False,
+        model_type: str | None = None,
+        elements: Iterable[str] | None = None,
+        model_kind: str = "",
     ) -> dict:
         """Deduplicate bytes globally, version records within the chosen project.
 
         Temporary validation has no project and can reuse any saved association.
         """
-        draft = path if isinstance(path, ModelDraft) else ModelDraft.from_file(path)
+        if isinstance(path, ModelDraft):
+            if model_type is not None or elements is not None or model_kind:
+                draft = ModelDraft(
+                    path.data,
+                    path.source_path,
+                    model_type=model_type if model_type is not None else path.model_type,
+                    model_kind=model_kind or path.model_kind,
+                    elements=tuple(elements) if elements is not None else path.elements,
+                )
+            else:
+                draft = path
+        else:
+            draft = ModelDraft.from_file(
+                path,
+                model_type=model_type,
+                elements=elements,
+                model_kind=model_kind,
+            )
         dataset_ref = {}
         if dataset_path and Path(dataset_path).is_file():
             dataset_ref = FileRef.of(dataset_path).to_dict()
@@ -245,7 +276,13 @@ class ValidationService:
 
     def _capture_model(self, session, draft, *, project_id, name, auto, dataset_ref=None, notes="", temporary=False):
         path = Path(draft.source_path)
-        kind, elements = parse_model_header(draft.data)
+        artifact = inspect_model_bytes(
+            draft.data,
+            model_type=draft.model_type,
+            source_path=draft.source_path,
+            elements=draft.elements,
+            model_kind=draft.model_kind,
+        )
         digest = self.library.put_bytes(draft.data)
         if project_id is not None and session.get(Project, project_id) is None:
             raise ValueError(f"Project {project_id} not found")
@@ -266,12 +303,12 @@ class ValidationService:
             row = ModelVersion(
                 name=(name.strip() or default_name or path.name)[:80],
                 project_id=target_project,
-                model_type="NEP",
+                model_type=artifact.model_type,
                 model_path=str(path),
                 notes=notes,
                 content_hash=digest,
-                model_kind=kind,
-                elements=list(elements),
+                model_kind=artifact.model_kind,
+                elements=list(artifact.elements),
                 source_path=str(path),
                 dataset_ref=dataset_ref or {},
                 auto_captured=True if temporary else auto,
@@ -374,7 +411,7 @@ class ValidationService:
             return [_record(row) for row in session.scalars(query)]
 
     def snapshot_registered_models(self) -> dict[int, str]:
-        """Attach snapshots to explicitly registered local NEP entries in place.
+        """Attach snapshots to explicitly registered local model entries in place.
 
         Existing snapshots remain immutable. A missing/remote/invalid path remains
         a project entry, with a reason it cannot yet appear in validation.
@@ -386,24 +423,40 @@ class ValidationService:
             )).all()
             for row in rows:
                 try:
-                    if row.model_type.upper() != "NEP":
-                        raise ValueError("Validation currently supports NEP models only.")
+                    adapter = get_model_adapter(row.model_type)
                     source = row.model_path or ""
                     if not source or "://" in source:
-                        raise ValueError("Provide a local NEP file or a directory containing nep.txt.")
+                        if adapter.model_type.upper() == "NEP":
+                            raise ValueError("Provide a local NEP file or a directory containing nep.txt.")
+                        raise ValueError(f"Provide a local {adapter.model_type} model file or directory.")
                     path = Path(source).expanduser()
                     if path.is_dir():
-                        path = path / "nep.txt"
-                    draft = ModelDraft.from_file(path)
-                    kind, elements = parse_model_header(draft.data)
-                    digest = self.library.put_bytes(draft.data)
+                        discovered = adapter.find_model_files(path)
+                        if discovered:
+                            path = discovered[0]
+                        elif adapter.model_type.upper() == "NEP":
+                            path = path / "nep.txt"
+                        else:
+                            raise ValueError(f"No {adapter.model_type} model file found in {path}.")
+                    resolved_path = path.resolve()
+                    data = resolved_path.read_bytes()
+                    existing_elements = tuple(row.elements) if row.elements else None
+                    artifact = inspect_model_bytes(
+                        data,
+                        model_type=adapter.model_type,
+                        source_path=str(resolved_path),
+                        elements=existing_elements,
+                        model_kind=row.model_kind or "",
+                    )
+                    digest = self.library.put_bytes(data)
                 except (OSError, ValueError) as error:
                     unavailable[row.id] = str(error)
                     continue
+                row.model_type = artifact.model_type
                 row.content_hash = digest
-                row.model_kind = kind
-                row.elements = list(elements)
-                row.source_path = str(path.resolve())
+                row.model_kind = artifact.model_kind
+                row.elements = list(artifact.elements)
+                row.source_path = str(resolved_path)
             session.commit()
         return unavailable
 
@@ -426,8 +479,22 @@ class ValidationService:
 
     @staticmethod
     def capabilities(model: dict) -> ModelCapabilities:
-        kind = model.get("model_kind") or ""
-        return ModelCapabilities(kind, tuple(model.get("elements") or ()), is_spin="spin" in kind)
+        model_type = model.get("model_type") or "NEP"
+        try:
+            adapter = get_model_adapter(model_type)
+        except ValueError:
+            kind = str(model.get("model_kind") or "")
+            return ModelCapabilities(
+                model_kind=kind,
+                elements=tuple(model.get("elements") or ()),
+                is_spin="spin" in kind.lower(),
+                supports_live_energy=False,
+                supports_live_descriptors=False,
+                supports_relaxation=False,
+                supports_reference_free_diagnostic=False,
+                model_type=str(model_type),
+            )
+        return adapter.capabilities_for_model(model)
 
     # -- benchmark sets -------------------------------------------------------
     def import_set(
@@ -949,6 +1016,227 @@ class ValidationService:
             row = session.scalars(query.order_by(BenchmarkRun.created_at.desc())).first()
             return _record(row) if row is not None else None
 
+    def _adapter_or_none(self, model: dict) -> ModelAdapter | None:
+        try:
+            return get_model_adapter(model.get("model_type") or "NEP")
+        except ValueError:
+            return None
+
+    def _environment_for(
+        self,
+        model: dict,
+        benchmark: dict,
+        protocol,
+        adapter: ModelAdapter | None,
+        *,
+        offline: bool = False,
+    ) -> dict:
+        if adapter is not None:
+            adapter_env = dict(adapter.cache_environment_fingerprint())
+            if "nep_adapters" in adapter_env and _package_version is not package_version:
+                adapter_env["nep_adapters"] = _package_version("nep-adapters")
+        else:
+            adapter_env = {
+                "adapter": str(model.get("model_type") or "unknown"),
+                "inference_mode": "offline",
+            }
+        is_offline = offline or (adapter is not None and not adapter.supports_live_inference)
+        environment = {
+            "protocol": protocol.kind,
+            "requested_backend": "offline" if is_offline else self.backend,
+            "mode": protocol.mode,
+            "neptrainkit": _package_version("NepTrainKit"),
+            **adapter_env,
+            "ase": _package_version("ase"),
+            "numpy": _package_version("numpy"),
+            "model_sha256": model["content_hash"],
+            "dataset_sha256": benchmark["object_hash"],
+            "selection": (benchmark.get("source_ref") or {}).get("eos_group"),
+            "analysis": (benchmark.get("source_ref") or {}).get("analysis"),
+            "reference_label_counts": benchmark.get("summary", {}).get("label_counts", {}),
+        }
+        if is_offline:
+            environment["backend"] = "offline"
+        return environment
+
+    def _create_predictor(self, model: dict, model_path: Path, adapter: ModelAdapter):
+        if not adapter.supports_live_inference:
+            return adapter.create_predictor(model_path, self.backend)
+        if self.predictor_factory is not _default_nep_predictor and adapter.model_type.upper() == "NEP":
+            return self.predictor_factory(model_path, self.backend)
+        return adapter.create_predictor(model_path, self.backend)
+
+    def _predict(
+        self,
+        model: dict,
+        model_path: Path,
+        benchmark: dict,
+        protocol,
+        *,
+        adapter: ModelAdapter,
+        environment: dict,
+        cached: dict | None,
+        force: bool,
+        cache_directory: str | Path | None,
+        frames,
+    ):
+        if not adapter.supports_live_inference:
+            if (
+                cache_directory is None
+                and not force
+                and cached
+                and cached["status"] == "succeeded"
+                and _finite_metrics(cached["metrics"])
+                and cached["environment"] == environment
+            ):
+                with self.db.session() as session:
+                    _run_model(session, model["id"], model["content_hash"])
+                    return cached, None, frames
+            if force:
+                adapter.create_predictor(model_path, self.backend)
+            if frames is None:
+                frames = self.set_frames(benchmark["id"])
+            shared = self._prediction_cache(
+                environment,
+                _OfflineLiveInferenceGuard(adapter, model_path, self.backend),
+                refresh=False,
+            )
+            evaluation = protocol.evaluate(shared, frames)
+            if shared.source:
+                evaluation.details["prediction_source"] = shared.source
+            return None, evaluation, frames
+
+        predictor = None
+        try:
+            predictor = self._create_predictor(model, model_path, adapter)
+            environment["backend"] = str(getattr(predictor, "backend", self.backend))
+            if protocol.kind == "diagnostic":
+                environment["model_capabilities"] = sorted(
+                    getattr(getattr(predictor, "model_info", None), "capability_names", ())
+                )
+            if (
+                cache_directory is None
+                and cached
+                and cached["status"] == "succeeded"
+                and _finite_metrics(cached["metrics"])
+                and cached["environment"] == environment
+            ):
+                with self.db.session() as session:
+                    _run_model(session, model["id"], model["content_hash"])
+                    return cached, None, frames
+            if frames is None:
+                frames = self.set_frames(benchmark["id"])
+            if protocol.kind == "diagnostic":
+                evaluation = protocol.evaluate(predictor, frames)
+            else:
+                shared = self._prediction_cache(environment, predictor, refresh=force)
+                evaluation = protocol.evaluate(shared, frames)
+                if shared.source:
+                    evaluation.details["prediction_source"] = shared.source
+            return None, evaluation, frames
+        finally:
+            close = getattr(predictor, "close", None)
+            if callable(close):
+                close()
+
+    @staticmethod
+    def _finalize_evaluation(model, benchmark, protocol, frames, evaluation, environment, *, cache_warning=None):
+        if not _finite_metrics(evaluation.metrics):
+            raise ValueError("Validation metrics must be finite.")
+        metrics = evaluation.metrics
+        if protocol.kind == "efv":
+            environment["reference_label_counts"] = {
+                key: {field: value for field, value in count.items() if field != "evaluated_components"}
+                for key, count in evaluation.details["label_counts"].items()
+            }
+        selection = (benchmark.get("source_ref") or {}).get("eos_group")
+        evaluation.details["evaluation_scope"] = {
+            "kind": "selected_dataset",
+            "index_base": 0,
+            "frame_indices": selection["indices"] if selection else list(range(len(frames))),
+            "atom_counts": [len(frame) for frame in frames],
+            "atoms": "all atoms carrying each reference quantity",
+        }
+        evaluation.details["model_sha256"] = model["content_hash"]
+        evaluation.details["dataset_sha256"] = benchmark["object_hash"]
+        warnings = list(evaluation.warnings)
+        if cache_warning:
+            warnings.append("Cache not used; predictions recalculated: " + cache_warning)
+        return metrics, {"details": evaluation.details, "warnings": warnings}
+
+    def _save_run(
+        self,
+        *,
+        run_id: str,
+        model_id: int,
+        expected_hash: str | None,
+        set_id: str,
+        protocol,
+        status: str,
+        metrics: dict,
+        result: dict | None,
+        error: str,
+        environment: dict,
+        elapsed_seconds: float,
+        evaluation=None,
+    ) -> dict:
+        result_path = ""
+        with self.db.write_session() as session:
+            _run_model(session, model_id, expected_hash)
+            if set_id in self._temporary_sets:
+                if status == "succeeded":
+                    self._temporary_results[run_id] = result
+                run = dict(
+                    id=run_id,
+                    model_id=model_id,
+                    set_id=set_id,
+                    protocol_version=protocol.version,
+                    status=status,
+                    metrics=metrics,
+                    result_path="",
+                    error=error,
+                    environment=environment,
+                    elapsed_seconds=elapsed_seconds,
+                )
+                self._temporary_runs[(model_id, set_id)] = run
+                return dict(run)
+            if status == "succeeded":
+                if protocol.kind == "efv" and evaluation is not None:
+                    reference = session.get(BenchmarkSet, set_id)
+                    label_counts = {
+                        key: {field: value for field, value in count.items() if field != "evaluated_components"}
+                        for key, count in evaluation.details["label_counts"].items()
+                    }
+                    reference.summary = dict(
+                        reference.summary,
+                        label_counts=label_counts,
+                        has_forces=bool(label_counts["force"]["components"]),
+                        has_virials=bool(label_counts["virial"]["components"]),
+                        warnings=[],
+                    )
+                    reference.protocol_version = protocol.version
+                elif protocol.kind == "response" and protocol.spec.mode == "slices":
+                    session.get(BenchmarkSet, set_id).protocol_version = protocol.version
+                try:
+                    result_path = self.library.write_result(run_id, result)
+                except Exception as exc:
+                    status, error = "failed", str(exc) or type(exc).__name__
+            row = BenchmarkRun(
+                id=run_id,
+                model_id=model_id,
+                set_id=set_id,
+                protocol_version=protocol.version,
+                status=status,
+                metrics=metrics,
+                result_path=result_path,
+                error=error,
+                environment=environment,
+                elapsed_seconds=elapsed_seconds,
+            )
+            session.add(row)
+            session.commit()
+            return _record(row)
+
     def evaluate(self, model_id: int, set_id: str, *, force: bool = False,
                  cache_directory: str | Path | None = None, expected_model_hash: str | None = None) -> dict:
         """Evaluate immutable inputs, optionally importing fully verified official outputs."""
@@ -961,33 +1249,26 @@ class ValidationService:
         cached = None if force else self.latest_run(model_id, set_id, protocol_version=protocol.version)
         run_id = uuid.uuid4().hex
         start = time.monotonic()
-        environment = {
-            "protocol": protocol.kind, "requested_backend": self.backend, "mode": protocol.mode,
-            "neptrainkit": _package_version("NepTrainKit"),
-            "nep_adapters": _package_version("nep-adapters"),
-            "ase": _package_version("ase"), "numpy": _package_version("numpy"),
-            "model_sha256": model["content_hash"], "dataset_sha256": benchmark["object_hash"],
-            "selection": (benchmark.get("source_ref") or {}).get("eos_group"),
-            "analysis": (benchmark.get("source_ref") or {}).get("analysis"),
-            "reference_label_counts": benchmark.get("summary", {}).get("label_counts", {}),
-        }
-        status, metrics, error, result_path = "failed", {}, "", ""
+        adapter = self._adapter_or_none(model)
+        environment = self._environment_for(model, benchmark, protocol, adapter)
+        status, metrics, error, result = "failed", {}, "", None
+        evaluation = None
         reason = protocol.supports(self.capabilities(model))
         if reason is None and not set(benchmark["elements"]) <= set(model["elements"] or ()):
             reason = "The model does not cover every element of this benchmark set."
         if reason is not None:
             status, error = "unsupported", reason
         else:
-            predictor = None
             cache_warning = None
             try:
                 if not model["content_hash"]:
                     raise ValueError("This model version has no snapshot; capture its nep.txt first.")
+                resolved_adapter = adapter if adapter is not None else get_model_adapter(model.get("model_type") or "NEP")
                 model_path = self.library.open_object(model["content_hash"])
                 # A cache hit must not conceal a damaged or missing sealed dataset.
                 if set_id not in self._temporary_data:
                     self.library.open_object(benchmark["object_hash"])
-                frames, evaluation = None, None
+                frames = None
                 if cache_directory is not None and not force:
                     from NepTrainKit.core.prediction_cache import load_accuracy_cache
                     from .accuracy import accuracy_labels, accuracy_statistics
@@ -999,9 +1280,9 @@ class ValidationService:
                             cache_directory, model_hash=model["content_hash"],
                             dataset_hash=benchmark["object_hash"], labels=labels,
                         )
-                        metrics, details = accuracy_statistics(labels, values)
+                        acc_metrics, details = accuracy_statistics(labels, values)
                         details["prediction_source"] = source
-                        evaluation = Evaluation(metrics=metrics, details=details)
+                        evaluation = Evaluation(metrics=acc_metrics, details=details)
                         backend_record = source.get("backend", {})
                         environment["backend"] = (
                             backend_record.get("resolved", "verified_cache")
@@ -1011,46 +1292,23 @@ class ValidationService:
                     except (OSError, ValueError, TypeError, KeyError) as exc:
                         cache_warning = str(exc)
                 if evaluation is None:
-                    predictor = self.predictor_factory(model_path, self.backend)
-                    environment["backend"] = str(getattr(predictor, "backend", self.backend))
-                    if protocol.kind == "diagnostic":
-                        environment["model_capabilities"] = sorted(getattr(
-                            getattr(predictor, "model_info", None), "capability_names", ()))
-                    if (cache_directory is None and cached and cached["status"] == "succeeded"
-                            and _finite_metrics(cached["metrics"]) and cached["environment"] == environment):
-                        with self.db.session() as session:
-                            _run_model(session, model_id, model["content_hash"])
-                            return cached
-                    if frames is None:
-                        frames = self.set_frames(set_id)
-                    if protocol.kind == "diagnostic":
-                        evaluation = protocol.evaluate(predictor, frames)
-                    else:
-                        shared = self._prediction_cache(environment, predictor, refresh=force)
-                        evaluation = protocol.evaluate(shared, frames)
-                        if shared.source:
-                            evaluation.details["prediction_source"] = shared.source
-                if not _finite_metrics(evaluation.metrics):
-                    raise ValueError("Validation metrics must be finite.")
-                metrics = evaluation.metrics
-                if protocol.kind == "efv":
-                    environment["reference_label_counts"] = {
-                        key: {field: value for field, value in count.items() if field != "evaluated_components"}
-                        for key, count in evaluation.details["label_counts"].items()
-                    }
-                selection = (benchmark.get("source_ref") or {}).get("eos_group")
-                evaluation.details["evaluation_scope"] = {
-                    "kind": "selected_dataset", "index_base": 0,
-                    "frame_indices": selection["indices"] if selection else list(range(len(frames))),
-                    "atom_counts": [len(frame) for frame in frames],
-                    "atoms": "all atoms carrying each reference quantity",
-                }
-                evaluation.details["model_sha256"] = model["content_hash"]
-                evaluation.details["dataset_sha256"] = benchmark["object_hash"]
-                warnings = list(evaluation.warnings)
-                if cache_warning:
-                    warnings.append("Cache not used; predictions recalculated: " + cache_warning)
-                result = {"details": evaluation.details, "warnings": warnings}
+                    cached_hit, evaluation, frames = self._predict(
+                        model,
+                        model_path,
+                        benchmark,
+                        protocol,
+                        adapter=resolved_adapter,
+                        environment=environment,
+                        cached=cached,
+                        force=force,
+                        cache_directory=cache_directory,
+                        frames=frames,
+                    )
+                    if cached_hit is not None:
+                        return cached_hit
+                metrics, result = self._finalize_evaluation(
+                    model, benchmark, protocol, frames, evaluation, environment, cache_warning=cache_warning
+                )
                 status = "succeeded"
             except ModelRemovedDuringValidation:
                 raise
@@ -1062,46 +1320,122 @@ class ValidationService:
                 error = str(exc) or type(exc).__name__
                 if cache_warning:
                     error = "Cache rejected: " + cache_warning + "; " + error
-            finally:
-                close = getattr(predictor, "close", None)
-                if callable(close):
-                    close()
-        with self.db.write_session() as session:
-            _run_model(session, model_id, model["content_hash"])
-            if set_id in self._temporary_sets:
-                if status == "succeeded":
-                    self._temporary_results[run_id] = result
-                run = dict(id=run_id, model_id=model_id, set_id=set_id, protocol_version=protocol.version,
-                           status=status, metrics=metrics, result_path="", error=error, environment=environment,
-                           elapsed_seconds=time.monotonic() - start)
-                self._temporary_runs[(model_id, set_id)] = run
-                return dict(run)
-            if status == "succeeded":
-                if protocol.kind == "efv":
-                    reference = session.get(BenchmarkSet, set_id)
-                    label_counts = {key: {field: value for field, value in count.items()
-                                          if field != "evaluated_components"}
-                                    for key, count in evaluation.details["label_counts"].items()}
-                    reference.summary = dict(
-                        reference.summary, label_counts=label_counts,
-                        has_forces=bool(label_counts["force"]["components"]),
-                        has_virials=bool(label_counts["virial"]["components"]), warnings=[],
-                    )
-                    reference.protocol_version = protocol.version
-                elif protocol.kind == "response" and protocol.spec.mode == "slices":
-                    session.get(BenchmarkSet, set_id).protocol_version = protocol.version
-                try:
-                    result_path = self.library.write_result(run_id, result)
-                except Exception as exc:
-                    status, error = "failed", str(exc) or type(exc).__name__
-            row = BenchmarkRun(
-                id=run_id, model_id=model_id, set_id=set_id, protocol_version=protocol.version,
-                status=status, metrics=metrics, result_path=result_path, error=error,
-                environment=environment, elapsed_seconds=time.monotonic() - start,
+        return self._save_run(
+            run_id=run_id,
+            model_id=model_id,
+            expected_hash=model["content_hash"],
+            set_id=set_id,
+            protocol=protocol,
+            status=status,
+            metrics=metrics,
+            result=result,
+            error=error,
+            environment=environment,
+            elapsed_seconds=time.monotonic() - start,
+            evaluation=evaluation,
+        )
+
+    def import_offline_predictions(
+        self,
+        model_id: int,
+        set_id: str,
+        *,
+        energy,
+        forces,
+        structure_virials,
+        mforces=None,
+        frames=None,
+        atom_counts=None,
+        positions=None,
+        cells=None,
+        coordinate_atol: float = 1e-6,
+        source_metadata: dict | None = None,
+        expected_model_hash: str | None = None,
+    ) -> dict:
+        """Validate and cache offline MLIP predictions, then score a fixed-geometry set."""
+        with self.db.session() as session:
+            model = _record(_run_model(session, model_id, expected_model_hash))
+        if not model["content_hash"]:
+            raise ValueError("This model version has no snapshot; capture its nep.txt first.")
+        benchmark = self.get_set(set_id)
+        protocol = protocol_for_set(benchmark)
+        caps = self.capabilities(model)
+        reason = protocol.supports(caps)
+        if reason is not None:
+            raise ValueError(reason)
+        if protocol.kind == "diagnostic":
+            raise ValueError(
+                "Offline predictions are only supported for fixed-geometry reference protocols, "
+                "not reference-free diagnostics."
             )
-            session.add(row)
-            session.commit()
-            return _record(row)
+        if protocol.mode != FIXED_GEOMETRY:
+            raise ValueError(
+                f"Offline predictions require a {FIXED_GEOMETRY} protocol (got {protocol.mode})."
+            )
+        if not set(benchmark["elements"]) <= set(model["elements"] or ()):
+            raise ValueError("The model does not cover every element of this benchmark set.")
+        adapter = get_model_adapter(model.get("model_type") or "NEP")
+        model_path = self.library.open_object(model["content_hash"])
+        if set_id not in self._temporary_data:
+            self.library.open_object(benchmark["object_hash"])
+        ref_frames = self.set_frames(set_id)
+        validated = validate_offline_prediction(
+            ref_frames,
+            energy=energy,
+            forces=forces,
+            structure_virials=structure_virials,
+            mforces=mforces,
+            frames=frames,
+            atom_counts=atom_counts,
+            positions=positions,
+            cells=cells,
+            coordinate_atol=coordinate_atol,
+        )
+        run_id = uuid.uuid4().hex
+        start = time.monotonic()
+        environment = self._environment_for(model, benchmark, protocol, adapter, offline=True)
+        writer = self._prediction_cache(environment, _StaticPredictionProvider(validated), refresh=True)
+        writer.predict(unlabelled_copies(ref_frames))
+        reader = self._prediction_cache(
+            environment,
+            _OfflineLiveInferenceGuard(adapter, model_path, "offline"),
+            refresh=False,
+        )
+        status, metrics, error, result = "failed", {}, "", None
+        evaluation = None
+        try:
+            evaluation = protocol.evaluate(reader, ref_frames)
+            prediction_source = {
+                "kind": "offline_import",
+                "key": reader.path.stem,
+                "model_type": adapter.model_type,
+            }
+            if source_metadata:
+                prediction_source["metadata"] = dict(source_metadata)
+            evaluation.details["prediction_source"] = prediction_source
+            metrics, result = self._finalize_evaluation(
+                model, benchmark, protocol, ref_frames, evaluation, environment
+            )
+            status = "succeeded"
+        except ModelRemovedDuringValidation:
+            raise
+        except Exception as exc:
+            metrics = {}
+            error = str(exc) or type(exc).__name__
+        return self._save_run(
+            run_id=run_id,
+            model_id=model_id,
+            expected_hash=model["content_hash"],
+            set_id=set_id,
+            protocol=protocol,
+            status=status,
+            metrics=metrics,
+            result=result,
+            error=error,
+            environment=environment,
+            elapsed_seconds=time.monotonic() - start,
+            evaluation=evaluation,
+        )
 
     def run_suite(self, model_id: int, suite_id: int, *, force: bool = False, progress=None,
                   expected_model_hash: str | None = None) -> list[dict]:
@@ -1341,6 +1675,7 @@ class ValidationService:
                     "starred": model["starred"],
                     "energy": model["energy"],
                     "force": model["force"],
+                    "model_type": model["model_type"],
                     "model_kind": model["model_kind"],
                     "data_size": model["data_size"],
                     "cells": cells,
@@ -1356,6 +1691,7 @@ class ValidationService:
             rows.append({
                 "model_id": 0, "name": draft.name, "project_name": "", "temporary": True,
                 "content_hash": draft.content_hash,
+                "model_type": draft.model_type or "NEP",
                 "is_baseline": False, "starred": False, "regressions": 0,
                 "cells": [{"value": None, "status": "missing", "error": "", "run_id": None, "verdict": None} for _ in columns],
                 "total_sets": len(sets), "completed_sets": 0, "failed_sets": 0,

@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 import numpy.typing as npt
 import numpy as np
-from PySide6.QtCore import QCoreApplication
 from NepTrainKit import module_path
 from NepTrainKit.core.adapter_api import (
     ChargePrediction,
@@ -537,16 +536,21 @@ class NepTrainResultData(ResultData):
 
         self._force_recalculate_outputs = True
         MessageManager.send_warning_message(
-            self.tr(
-                "Existing NEP outputs do not match the loaded structure order "
-                "({reason}). NepTrainKit will recalculate them."
-            ).format(reason=alignment_error)
+            self._format_output_order_mismatch_warning(alignment_error)
         )
         self.nep_calc = NepCalculator(
             model_file=self.nep_txt_path.as_posix(),
             backend=self._calculation_backend(),
             chunk_max_atoms=Config.getint("nep", "chunk_max_atoms", 100000),
         )
+
+    @classmethod
+    def _format_output_order_mismatch_warning(cls, reason: str) -> str:
+        """Format the cached output order mismatch warning in NepTrainResultData context."""
+        return cls.tr(
+            "Existing NEP outputs do not match the loaded structure order "
+            "({reason}). NepTrainKit will recalculate them."
+        ).format(reason=reason)
 
     def _cached_descriptors_are_usable(self) -> bool:
         """Reject descriptors whenever the paired official outputs are stale."""
@@ -1057,11 +1061,7 @@ class _NepResponseResultData(ResultData):
             return array
         self._force_recalculate_outputs = True
         MessageManager.send_warning_message(
-            QCoreApplication.translate(
-                "NepTrainResultData",
-                "Existing NEP outputs do not match the loaded structure order "
-                "({reason}). NepTrainKit will recalculate them.",
-            ).format(reason=error)
+            NepTrainResultData._format_output_order_mismatch_warning(error)
         )
         return None
 
@@ -1086,9 +1086,9 @@ class _NepResponseResultData(ResultData):
             return np.column_stack([missing, references]).astype(get_storage_float_dtype())
 
         if predictions.shape != references.shape:
-            raise ValueError(QCoreApplication.translate(
-                "RuntimeMessage", "{filename} has shape {actual}; expected {expected}."
-            ).format(filename=self._response_path.name, actual=predictions.shape, expected=references.shape))
+            raise ValueError(
+                f"{self._response_path.name} has shape {predictions.shape}; expected {references.shape}."
+            )
         predictions = predictions / self.atoms_num_list[:, None]
         response = np.column_stack([predictions, references]).astype(get_storage_float_dtype())
         if self.cache_outputs_enabled():

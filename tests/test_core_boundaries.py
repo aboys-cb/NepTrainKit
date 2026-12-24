@@ -30,12 +30,11 @@ FORBIDDEN_IMPORT_PREFIXES = (
     "PySide6.QtWidgets",
 )
 
-# Frozen ratchet allowlist: only these two legacy files may still import
-# PySide6.QtCore. Adding a third file must fail CI immediately.
+# Frozen ratchet allowlist: only this single legacy file may still import
+# PySide6.QtCore. Adding another file must fail CI immediately.
 ALLOWED_CORE_QTCORE_FILES = frozenset(
     {
         "core/io/base.py",
-        "core/io/nep.py",
     }
 )
 

@@ -475,6 +475,61 @@ def render_phase_summary(
                         "Correlation compares neighboring spin directions; it is not a chemical-bond label."
                     ).format(pairs=pair_text)
                 )
+            if magnetic.shell_magnetic_pairs:
+                shell_mag_rows = "".join(
+                    "<tr>"
+                    f"<td style='padding:2px 10px 2px 0'><b>{item.shell}NN</b></td>"
+                    f"<td style='padding:2px 10px 2px 0'><b>{escape(item.element_a)}–{escape(item.element_b)}</b></td>"
+                    f"<td style='padding:2px 10px 2px 0'>{escape(owner._coupling_display_name(item.coupling_label))} ({item.correlation:+.2f})</td>"
+                    f"<td style='padding:2px 10px 2px 0'>{escape(_tr('parallel'))} {item.parallel_fraction:.0%} / {escape(_tr('antiparallel'))} {item.antiparallel_fraction:.0%}</td>"
+                    f"<td style='padding:2px 0'>{escape(_tr('chirality'))} {item.mean_chirality:.2f}</td>"
+                    "</tr>"
+                    for item in magnetic.shell_magnetic_pairs[:8]
+                )
+                sections.append(
+                    _tr(
+                        "<b>Shell-resolved magnetic SRO (1NN / 2NN)</b><br>{rows}"
+                    ).format(rows=f"<table cellspacing='0'>{shell_mag_rows}</table>")
+                )
+            hetero_chemical = tuple(
+                item for item in magnetic.shell_chemical_pairs
+                if item.element_a != item.element_b
+            )
+            if hetero_chemical:
+                shell_chem_rows = "".join(
+                    "<tr>"
+                    f"<td style='padding:2px 10px 2px 0'><b>{item.shell}NN</b></td>"
+                    f"<td style='padding:2px 10px 2px 0'><b>{escape(item.element_a)} → {escape(item.element_b)}</b></td>"
+                    f"<td style='padding:2px 10px 2px 0'>α = {item.alpha:+.3f}</td>"
+                    f"<td style='padding:2px 10px 2px 0'>P(B|A) {item.pair_probability:.2f} / c_B {item.concentration_b:.2f}</td>"
+                    f"<td style='padding:2px 0'>{item.mean_distance:.2f} Å</td>"
+                    "</tr>"
+                    for item in hetero_chemical[:8]
+                )
+                sections.append(
+                    _tr(
+                        "<b>Shell-resolved chemical SRO (Warren-Cowley α)</b><br>{rows}"
+                    ).format(rows=f"<table cellspacing='0'>{shell_chem_rows}</table>")
+                )
+            if magnetic.chem_mag_coupling and (
+                len(magnetic.element_summaries) > 1
+                or any(item.unlike_neighbor_count > 0 for item in magnetic.chem_mag_coupling)
+            ):
+                coupling_rows = "".join(
+                    "<tr>"
+                    f"<td style='padding:2px 10px 2px 0'><b>{escape(item.element)}</b></td>"
+                    f"<td style='padding:2px 10px 2px 0'>{escape(_tr('{count} unlike ({ligand})').format(count=item.unlike_neighbor_count, ligand=item.dominant_ligand) if item.dominant_ligand else _tr('{count} unlike').format(count=item.unlike_neighbor_count))}</td>"
+                    f"<td style='padding:2px 10px 2px 0'>{item.atom_count:,} {escape(_tr('atoms'))}</td>"
+                    f"<td style='padding:2px 10px 2px 0'>|m| = {item.mean_moment:.2f} ± {item.moment_std:.2f}</td>"
+                    f"<td style='padding:2px 0'>{escape(_tr('local corr.'))} {item.mean_local_correlation:+.2f}</td>"
+                    "</tr>"
+                    for item in magnetic.chem_mag_coupling[:8]
+                )
+                sections.append(
+                    _tr(
+                        "<b>1NN chemical-environment magnetic coupling</b><br>{rows}"
+                    ).format(rows=f"<table cellspacing='0'>{coupling_rows}</table>")
+                )
         else:
             sections.append(
                 _tr(
@@ -1169,7 +1224,302 @@ def magnetic_evidence_plots(owner: Any) -> list[dict[str, Any]]:
     )
     if overall is not None:
         plots.append(overall)
+
+    summary = summarize_magnetic_inventory(owner._result.magnetic_inventory)
+    if (
+        summary is not None
+        and len(summary.chem_mag_coupling) >= 2
+        and any(item.unlike_neighbor_count > 0 for item in summary.chem_mag_coupling)
+    ):
+        bin_indices: dict[tuple[str, int, str], list[int]] = {}
+        for structure in magnetic_structures:
+            for item in structure.chem_mag_coupling:
+                key = (item.element, item.unlike_neighbor_count, item.dominant_ligand)
+                bin_indices.setdefault(key, []).append(structure.source_index)
+        labels: list[str] = []
+        bar_ids: list[str] = []
+        counts: list[int] = []
+        groups: list[tuple[int, ...]] = []
+        for item in summary.chem_mag_coupling:
+            key = (item.element, item.unlike_neighbor_count, item.dominant_ligand)
+            matched = tuple(sorted(set(bin_indices.get(key, ()))))
+            if not matched:
+                continue
+            env_label = (
+                f"{item.element} · {item.unlike_neighbor_count} ({item.dominant_ligand})"
+                if item.dominant_ligand
+                else f"{item.element} · {item.unlike_neighbor_count}"
+            )
+            labels.append(env_label)
+            bar_ids.append(f"{item.element}:{item.unlike_neighbor_count}:{item.dominant_ligand}")
+            counts.append(int(item.atom_count))
+            groups.append(matched)
+        if len(counts) >= 2:
+            plots.append(
+                {
+                    "kind": "categorical_bars",
+                    "id": "magnetic_evidence:chem_mag_coupling",
+                    "title": _tr("1NN chemical-environment magnetic coupling (atom counts)"),
+                    "x_label": _tr("Chemical environment (element · unlike 1NN)"),
+                    "y_label": _tr("Atom environments"),
+                    "series": (
+                        {
+                            "id": "chem_mag_coupling",
+                            "labels": tuple(labels),
+                            "bar_ids": tuple(bar_ids),
+                            "counts": tuple(counts),
+                            "structure_indices": tuple(groups),
+                        },
+                    ),
+                }
+            )
     return plots
+
+
+def _magnetic_sro_modes(owner: Any) -> list[tuple[str, str]]:
+    _tr = resolve_tr(owner)
+    if owner._result is None or owner._result.magnetic_inventory is None:
+        return []
+    summary = summarize_magnetic_inventory(owner._result.magnetic_inventory)
+    if summary is None:
+        return []
+    modes: list[tuple[str, str]] = []
+    if summary.shell_magnetic_pairs:
+        modes.append(("magnetic_sro", _tr("Shell magnetic SRO (1NN / 2NN)")))
+    if any(item.element_a != item.element_b for item in summary.shell_chemical_pairs):
+        modes.append(("chemical_sro", _tr("Chemical SRO (Warren-Cowley α)")))
+    if summary.chem_mag_coupling and (
+        len(summary.element_summaries) > 1
+        or any(item.unlike_neighbor_count > 0 for item in summary.chem_mag_coupling)
+    ):
+        modes.append(("chem_mag_coupling", _tr("1NN chemical-magnetic coupling")))
+    return modes
+
+
+def update_magnetic_sro_panel(owner: Any, *, visible: bool) -> None:
+    """Sync visibility and mode selector for the magnetic-evidence SRO panel."""
+    if not hasattr(owner, "sro_evidence_panel"):
+        return
+    if not visible:
+        owner.sro_evidence_panel.hide()
+        return
+    modes = _magnetic_sro_modes(owner)
+    if not modes:
+        owner.sro_evidence_table.setRowCount(0)
+        owner.sro_evidence_panel.hide()
+        return
+    previous = owner.sro_mode_selector.currentData()
+    owner.sro_mode_selector.blockSignals(True)
+    owner.sro_mode_selector.clear()
+    for mode_id, label in modes:
+        owner.sro_mode_selector.addItem(label, userData=mode_id)
+    target = owner.sro_mode_selector.findData(previous)
+    owner.sro_mode_selector.setCurrentIndex(target if target >= 0 else 0)
+    owner.sro_mode_selector.blockSignals(False)
+    owner.sro_mode_selector.setVisible(len(modes) > 1)
+    owner.sro_evidence_panel.show()
+    refresh_magnetic_sro_table(owner)
+
+
+def refresh_magnetic_sro_table(owner: Any) -> None:
+    """Populate the active shell SRO or chem-mag coupling table with drilldown links."""
+    _tr = resolve_tr(owner)
+    if not hasattr(owner, "sro_evidence_table"):
+        return
+    table = owner.sro_evidence_table
+    if owner._result is None or owner._result.magnetic_inventory is None:
+        table.setRowCount(0)
+        return
+    inventory = owner._result.magnetic_inventory
+    summary = summarize_magnetic_inventory(inventory)
+    if summary is None:
+        table.setRowCount(0)
+        return
+    mode = owner.sro_mode_selector.currentData() or "magnetic_sro"
+    all_structures = tuple(
+        structure
+        for point in inventory.composition_points
+        for structure in point.structures
+    )
+    owner.sro_evidence_hint.setText(
+        _tr(
+            "Click a row to select matching structures; double-click to open them in Dataset Display."
+        )
+    )
+
+    table.blockSignals(True)
+    table.setUpdatesEnabled(False)
+    try:
+        if mode == "magnetic_sro":
+            indices_by_key: dict[tuple[int, str, str], list[int]] = {}
+            for structure in all_structures:
+                for pair in structure.shell_magnetic_pairs:
+                    indices_by_key.setdefault(
+                        (pair.shell, pair.element_a, pair.element_b), []
+                    ).append(structure.source_index)
+            headers = [
+                _tr("Shell"),
+                _tr("Element pair"),
+                _tr("Pairs"),
+                _tr("Correlation"),
+                _tr("Parallel"),
+                _tr("Antiparallel"),
+                _tr("Chirality"),
+                _tr("Coupling"),
+            ]
+            rows_data = [
+                (
+                    (
+                        f"{item.shell}NN",
+                        f"{item.element_a}–{item.element_b}",
+                        f"{item.pair_count:,}",
+                        f"{item.correlation:+.3f}",
+                        f"{item.parallel_fraction:.1%}",
+                        f"{item.antiparallel_fraction:.1%}",
+                        f"{item.mean_chirality:.3f}",
+                        owner._coupling_display_name(item.coupling_label),
+                    ),
+                    tuple(
+                        sorted(
+                            set(
+                                indices_by_key.get(
+                                    (item.shell, item.element_a, item.element_b), ()
+                                )
+                            )
+                        )
+                    ),
+                )
+                for item in summary.shell_magnetic_pairs
+            ]
+        elif mode == "chemical_sro":
+            indices_by_key_chem: dict[tuple[int, str, str], list[int]] = {}
+            for structure in all_structures:
+                for pair in structure.shell_chemical_pairs:
+                    if pair.element_a == pair.element_b:
+                        continue
+                    indices_by_key_chem.setdefault(
+                        (pair.shell, pair.element_a, pair.element_b), []
+                    ).append(structure.source_index)
+            headers = [
+                _tr("Shell"),
+                _tr("Center → Neighbor"),
+                _tr("Centers"),
+                _tr("Mean Z"),
+                "P(B|A)",
+                "c_B",
+                _tr("Warren-Cowley α"),
+                _tr("Mean d (Å)"),
+            ]
+            rows_data = [
+                (
+                    (
+                        f"{item.shell}NN",
+                        f"{item.element_a} → {item.element_b}",
+                        f"{item.center_count:,}",
+                        f"{item.mean_coordination:.2f}",
+                        f"{item.pair_probability:.3f}",
+                        f"{item.concentration_b:.3f}",
+                        f"{item.alpha:+.3f}",
+                        f"{item.mean_distance:.3f}",
+                    ),
+                    tuple(
+                        sorted(
+                            set(
+                                indices_by_key_chem.get(
+                                    (item.shell, item.element_a, item.element_b), ()
+                                )
+                            )
+                        )
+                    ),
+                )
+                for item in summary.shell_chemical_pairs
+                if item.element_a != item.element_b
+            ]
+        else:
+            indices_by_bin: dict[tuple[str, int, str], list[int]] = {}
+            for structure in all_structures:
+                for item in structure.chem_mag_coupling:
+                    indices_by_bin.setdefault(
+                        (item.element, item.unlike_neighbor_count, item.dominant_ligand), []
+                    ).append(structure.source_index)
+            headers = [
+                _tr("Element"),
+                _tr("Unlike 1NN"),
+                _tr("Dominant ligand"),
+                _tr("Atoms"),
+                _tr("Mean Z"),
+                _tr("Mean |m|"),
+                _tr("Moment σ"),
+                _tr("Local correlation"),
+            ]
+            rows_data = [
+                (
+                    (
+                        item.element,
+                        str(item.unlike_neighbor_count),
+                        item.dominant_ligand or "—",
+                        f"{item.atom_count:,}",
+                        f"{item.mean_coordination:.2f}",
+                        f"{item.mean_moment:.3f}",
+                        f"{item.moment_std:.3f}",
+                        f"{item.mean_local_correlation:+.3f}",
+                    ),
+                    tuple(
+                        sorted(
+                            set(
+                                indices_by_bin.get(
+                                    (item.element, item.unlike_neighbor_count, item.dominant_ligand),
+                                    (),
+                                )
+                            )
+                        )
+                    ),
+                )
+                for item in summary.chem_mag_coupling
+            ]
+
+        table.setColumnCount(len(headers))
+        table.setHorizontalHeaderLabels(headers)
+        table.setRowCount(len(rows_data))
+        for row_idx, (values, source_indices) in enumerate(rows_data):
+            for col_idx, text in enumerate(values):
+                cell = QTableWidgetItem(text)
+                if col_idx == 0:
+                    cell.setData(Qt.ItemDataRole.UserRole, source_indices)
+                table.setItem(row_idx, col_idx, cell)
+        table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.ResizeToContents
+        )
+        if len(headers) > 1:
+            table.horizontalHeader().setSectionResizeMode(
+                len(headers) - 1, QHeaderView.ResizeMode.Stretch
+            )
+    finally:
+        table.setUpdatesEnabled(True)
+        table.blockSignals(False)
+
+
+def on_magnetic_sro_row_selected(owner: Any) -> None:
+    """Select the structures matching the currently highlighted SRO table row."""
+    _tr = resolve_tr(owner)
+    if not hasattr(owner, "sro_evidence_table"):
+        return
+    row = owner.sro_evidence_table.currentRow()
+    item = owner.sro_evidence_table.item(row, 0) if row >= 0 else None
+    if item is None:
+        return
+    indices = item.data(Qt.ItemDataRole.UserRole) or ()
+    selected = [int(index) for index in indices]
+    owner._selected_chart_indices = selected
+    count = len(selected)
+    owner.chart_selection_label.setText(
+        _tr("SRO selection: {count} structures").format(count=count)
+    )
+    owner._set_fitted_button_text(
+        owner.chart_send_button,
+        _tr("Show {count} structures").format(count=count),
+    )
+    owner.chart_send_button.setEnabled(bool(selected))
 
 
 def sync_phase_dimension_item(owner: Any) -> None:

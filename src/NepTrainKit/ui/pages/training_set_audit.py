@@ -83,6 +83,7 @@ from NepTrainKit.ui.views.audit import (
     magnetic_display_name,
     magnetic_evidence_plots,
     magnetic_evidence_status_text,
+    on_magnetic_sro_row_selected,
     on_overview_element_set_selected,
     on_overview_matrix_cell_clicked,
     overview_label_counts,
@@ -102,6 +103,7 @@ from NepTrainKit.ui.views.audit import (
     populate_ward_table,
     refresh_composition_map,
     refresh_local_chemistry_analysis,
+    refresh_magnetic_sro_table,
     refresh_phase_drilldown,
     render_phase_summary,
     resize_overview_matrix,
@@ -116,6 +118,7 @@ from NepTrainKit.ui.views.audit import (
     update_dataset_facts,
     update_element_overview,
     update_label_availability,
+    update_magnetic_sro_panel,
     update_model_scope_summary,
     update_overview_selection_status,
     update_review_summary,
@@ -235,6 +238,10 @@ class TrainingSetAuditWidget(QWidget):
         self.chart_widget.clear()
         self.chart_selection_label.clear()
         self.chart_send_button.setEnabled(False)
+        if hasattr(self, "sro_evidence_table"):
+            self.sro_evidence_table.setRowCount(0)
+            self.sro_mode_selector.clear()
+            self.sro_evidence_panel.hide()
         self.composition_element_selector.clear()
         self.composition_view_selector.clear()
         self.composition_evidence_button.hide()
@@ -1399,6 +1406,15 @@ class TrainingSetAuditWidget(QWidget):
 
     def _magnetic_evidence_plots(self) -> list[dict[str, Any]]:
         return magnetic_evidence_plots(self)
+
+    def _update_magnetic_sro_panel(self, *, visible: bool) -> None:
+        update_magnetic_sro_panel(self, visible=visible)
+
+    def _refresh_magnetic_sro_table(self) -> None:
+        refresh_magnetic_sro_table(self)
+
+    def _on_magnetic_sro_row_selected(self) -> None:
+        on_magnetic_sro_row_selected(self)
 
     def _sync_phase_dimension_item(self) -> None:
         sync_phase_dimension_item(self)

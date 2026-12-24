@@ -363,6 +363,9 @@ def _magnetic_distribution_summary(audit_run: AuditRun) -> dict[str, Any]:
             "mean_q_peak_strength": None,
             "element_summaries": [],
             "element_pair_summaries": [],
+            "shell_magnetic_pairs": [],
+            "shell_chemical_pairs": [],
+            "chem_mag_coupling": [],
         }
 
     order_counts: Counter[str] = Counter()
@@ -399,6 +402,9 @@ def _magnetic_distribution_summary(audit_run: AuditRun) -> dict[str, Any]:
             "mean_q_peak_strength": None,
             "element_summaries": [],
             "element_pair_summaries": [],
+            "shell_magnetic_pairs": [],
+            "shell_chemical_pairs": [],
+            "chem_mag_coupling": [],
         }
 
     element_summaries = [
@@ -430,6 +436,46 @@ def _magnetic_distribution_summary(audit_run: AuditRun) -> dict[str, Any]:
         }
         for item in summary.element_pair_summaries
     ]
+    shell_magnetic_pairs = [
+        {
+            "shell": int(item.shell),
+            "pair": f"{item.element_a}-{item.element_b}",
+            "pair_count": int(item.pair_count),
+            "correlation": _round_float(item.correlation),
+            "parallel_fraction": _round_float(item.parallel_fraction),
+            "antiparallel_fraction": _round_float(item.antiparallel_fraction),
+            "mean_chirality": _round_float(item.mean_chirality),
+            "coupling_label": item.coupling_label,
+        }
+        for item in summary.shell_magnetic_pairs
+    ]
+    shell_chemical_pairs = [
+        {
+            "shell": int(item.shell),
+            "pair": f"{item.element_a}-{item.element_b}",
+            "center_count": int(item.center_count),
+            "mean_coordination": _round_float(item.mean_coordination),
+            "pair_probability": _round_float(item.pair_probability),
+            "concentration_b": _round_float(item.concentration_b),
+            "alpha": _round_float(item.alpha),
+            "mean_distance": _round_float(item.mean_distance),
+        }
+        for item in summary.shell_chemical_pairs
+        if item.element_a != item.element_b
+    ]
+    chem_mag_coupling = [
+        {
+            "element": item.element,
+            "unlike_neighbor_count": int(item.unlike_neighbor_count),
+            "dominant_ligand": item.dominant_ligand,
+            "atom_count": int(item.atom_count),
+            "mean_coordination": _round_float(item.mean_coordination),
+            "mean_moment": _round_float(item.mean_moment),
+            "moment_std": _round_float(item.moment_std),
+            "mean_local_correlation": _round_float(item.mean_local_correlation),
+        }
+        for item in summary.chem_mag_coupling
+    ]
 
     return {
         "status": str(meta.get("status", "complete")),
@@ -448,6 +494,9 @@ def _magnetic_distribution_summary(audit_run: AuditRun) -> dict[str, Any]:
         "mean_q_peak_strength": _round_float(summary.mean_q_peak_strength),
         "element_summaries": element_summaries,
         "element_pair_summaries": element_pair_summaries,
+        "shell_magnetic_pairs": shell_magnetic_pairs,
+        "shell_chemical_pairs": shell_chemical_pairs,
+        "chem_mag_coupling": chem_mag_coupling,
     }
 
 

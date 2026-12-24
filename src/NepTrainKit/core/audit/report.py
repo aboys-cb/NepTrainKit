@@ -483,6 +483,82 @@ def _render_magnetic_cross_evidence(result: AuditResult) -> str:
                 '<th>Element pair</th><th>Dominant coupling</th><th>Structures</th><th>Mean correlation</th>'
                 f'</tr></thead><tbody>{rows}</tbody></table></div>'
             )
+    if summary is not None and summary.shell_magnetic_pairs:
+        rows = "".join(
+            "<tr>"
+            f"<td>{item.shell}NN</td>"
+            f"<td><strong>{escape(item.element_a)}–{escape(item.element_b)}</strong></td>"
+            f"<td>{item.pair_count:,}</td>"
+            f"<td>{item.correlation:+.3f}</td>"
+            f"<td>{item.parallel_fraction:.1%}</td>"
+            f"<td>{item.antiparallel_fraction:.1%}</td>"
+            f"<td>{item.mean_chirality:.3f}</td>"
+            f"<td>{escape(_COUPLING_NAMES.get(item.coupling_label, item.coupling_label))}</td>"
+            "</tr>"
+            for item in summary.shell_magnetic_pairs
+        )
+        sections.append(
+            '<div class="phase-map-heading"><strong>Shell-resolved magnetic SRO (1NN / 2NN)</strong>'
+            '<span>Spin correlation, parallel/antiparallel share, and vector chirality per neighbor shell</span></div>'
+            '<div class="table-wrap"><table><thead><tr>'
+            '<th>Shell</th><th>Element pair</th><th>Pairs</th><th>Correlation</th>'
+            '<th>Parallel</th><th>Antiparallel</th><th>Chirality</th><th>Coupling</th>'
+            f'</tr></thead><tbody>{rows}</tbody></table></div>'
+        )
+    if summary is not None and summary.shell_chemical_pairs:
+        hetero_chemical = tuple(
+            item for item in summary.shell_chemical_pairs
+            if item.element_a != item.element_b
+        )
+        if hetero_chemical:
+            rows = "".join(
+                "<tr>"
+                f"<td>{item.shell}NN</td>"
+                f"<td><strong>{escape(item.element_a)} → {escape(item.element_b)}</strong></td>"
+                f"<td>{item.center_count:,}</td>"
+                f"<td>{item.mean_coordination:.2f}</td>"
+                f"<td>{item.pair_probability:.3f}</td>"
+                f"<td>{item.concentration_b:.3f}</td>"
+                f"<td>{item.alpha:+.3f}</td>"
+                f"<td>{item.mean_distance:.3f}</td>"
+                "</tr>"
+                for item in hetero_chemical
+            )
+            sections.append(
+                '<div class="phase-map-heading"><strong>Shell-resolved chemical SRO (Warren-Cowley α)</strong>'
+                '<span>α &lt; 0 indicates chemical ordering; α &gt; 0 indicates clustering</span></div>'
+                '<div class="table-wrap"><table><thead><tr>'
+                '<th>Shell</th><th>Center → Neighbor</th><th>Centers</th><th>Mean Z</th>'
+                '<th>P(B|A)</th><th>c_B</th><th>α</th><th>Mean d (Å)</th>'
+                f'</tr></thead><tbody>{rows}</tbody></table></div>'
+            )
+    if summary is not None and summary.chem_mag_coupling:
+        has_multi_env = (
+            len(summary.element_summaries) > 1
+            or any(item.unlike_neighbor_count > 0 for item in summary.chem_mag_coupling)
+        )
+        if has_multi_env:
+            rows = "".join(
+                "<tr>"
+                f"<td><strong>{escape(item.element)}</strong></td>"
+                f"<td>{item.unlike_neighbor_count}</td>"
+                f"<td>{escape(item.dominant_ligand or '—')}</td>"
+                f"<td>{item.atom_count:,}</td>"
+                f"<td>{item.mean_coordination:.2f}</td>"
+                f"<td>{item.mean_moment:.3f}</td>"
+                f"<td>{item.moment_std:.3f}</td>"
+                f"<td>{item.mean_local_correlation:+.3f}</td>"
+                "</tr>"
+                for item in summary.chem_mag_coupling
+            )
+            sections.append(
+                '<div class="phase-map-heading"><strong>1NN chemical-environment magnetic coupling</strong>'
+                '<span>Local magnetic moment and spin correlation binned by unlike 1NN chemical count</span></div>'
+                '<div class="table-wrap"><table><thead><tr>'
+                '<th>Element</th><th>Unlike 1NN</th><th>Dominant ligand</th><th>Atoms</th>'
+                '<th>Mean Z</th><th>Mean |m|</th><th>Moment σ</th><th>Local correlation</th>'
+                f'</tr></thead><tbody>{rows}</tbody></table></div>'
+            )
     if not sections:
         return ""
     return "".join(sections) + (

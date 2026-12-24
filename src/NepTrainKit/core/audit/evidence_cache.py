@@ -13,6 +13,7 @@ from loguru import logger
 
 from .result import (
     ChemMagCouplingBin,
+    ChemicalSroPair,
     CompositionMagneticEvidence,
     CompositionPhaseEvidence,
     ElementMagneticEvidence,
@@ -133,6 +134,21 @@ def _element_pair_summary(payload: dict[str, Any]) -> ElementPairMagneticSummary
     )
 
 
+def _chemical_sro_pair(payload: dict[str, Any]) -> ChemicalSroPair:
+    return ChemicalSroPair(
+        shell=int(payload["shell"]),
+        element_a=str(payload["element_a"]),
+        element_b=str(payload["element_b"]),
+        center_count=int(payload["center_count"]),
+        mean_coordination=float(payload["mean_coordination"]),
+        contact_count=int(payload["contact_count"]),
+        pair_probability=float(payload["pair_probability"]),
+        concentration_b=float(payload["concentration_b"]),
+        alpha=float(payload["alpha"]),
+        mean_distance=float(payload.get("mean_distance", 0.0)),
+    )
+
+
 def _magnetic_sro_pair(payload: dict[str, Any]) -> MagneticSroPair:
     return MagneticSroPair(
         shell=int(payload["shell"]),
@@ -187,6 +203,10 @@ def _magnetic_structure(payload: dict[str, Any]) -> StructureMagneticEvidence:
             for item in payload.get("element_pair_evidence", ())
         ),
         order_subtype=str(payload.get("order_subtype", "")),
+        shell_chemical_pairs=tuple(
+            _chemical_sro_pair(item)
+            for item in payload.get("shell_chemical_pairs", ())
+        ),
         shell_magnetic_pairs=tuple(
             _magnetic_sro_pair(item)
             for item in payload.get("shell_magnetic_pairs", ())
@@ -220,6 +240,10 @@ def _magnetic_point(
             for item in payload.get("element_pair_summaries", ())
         ),
         structures=structures,
+        shell_chemical_pairs=tuple(
+            _chemical_sro_pair(item)
+            for item in payload.get("shell_chemical_pairs", ())
+        ),
         shell_magnetic_pairs=tuple(
             _magnetic_sro_pair(item)
             for item in payload.get("shell_magnetic_pairs", ())

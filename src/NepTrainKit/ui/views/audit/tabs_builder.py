@@ -350,6 +350,58 @@ def _build_advanced_evidence_page(owner: Any) -> QWidget:
     chart_layout.addWidget(owner.ward_table, stretch=1)
     owner.ward_summary_label.hide()
     owner.ward_table.hide()
+
+    owner.sro_evidence_panel = QWidget(owner.analysis_tabs)
+    owner.sro_evidence_panel.setObjectName("auditSroEvidencePanel")
+    sro_layout = QVBoxLayout(owner.sro_evidence_panel)
+    sro_layout.setContentsMargins(0, 4, 0, 0)
+    sro_layout.setSpacing(6)
+    sro_header = QHBoxLayout()
+    sro_header.setContentsMargins(0, 0, 0, 0)
+    sro_header.setSpacing(8)
+    owner.sro_evidence_title = QLabel(
+        _tr("Short-range order & coupling"), owner.sro_evidence_panel
+    )
+    owner.sro_evidence_title.setObjectName("panelTitle")
+    owner.sro_mode_selector = ComboBox(owner.sro_evidence_panel)
+    owner.sro_mode_selector.setObjectName("auditSroModeSelector")
+    owner.sro_mode_selector.setMinimumWidth(220)
+    owner.sro_mode_selector.currentIndexChanged.connect(
+        owner._refresh_magnetic_sro_table
+    )
+    owner.sro_evidence_hint = QLabel("", owner.sro_evidence_panel)
+    owner.sro_evidence_hint.setObjectName("panelHint")
+    owner.sro_evidence_hint.setWordWrap(True)
+    sro_header.addWidget(owner.sro_evidence_title)
+    sro_header.addWidget(owner.sro_mode_selector)
+    sro_header.addWidget(owner.sro_evidence_hint, stretch=1)
+    sro_layout.addLayout(sro_header)
+    owner.sro_evidence_table = TableWidget(owner.sro_evidence_panel)
+    owner.sro_evidence_table.setObjectName("auditSroEvidenceTable")
+    owner.sro_evidence_table.verticalHeader().hide()
+    owner.sro_evidence_table.setEditTriggers(
+        QAbstractItemView.EditTrigger.NoEditTriggers
+    )
+    owner.sro_evidence_table.setSelectionBehavior(
+        QAbstractItemView.SelectionBehavior.SelectRows
+    )
+    owner.sro_evidence_table.setSelectionMode(
+        QAbstractItemView.SelectionMode.SingleSelection
+    )
+    owner.sro_evidence_table.setMinimumHeight(140)
+    owner.sro_evidence_table.horizontalHeader().setSectionResizeMode(
+        QHeaderView.ResizeMode.ResizeToContents
+    )
+    owner.sro_evidence_table.itemSelectionChanged.connect(
+        owner._on_magnetic_sro_row_selected
+    )
+    owner.sro_evidence_table.cellDoubleClicked.connect(
+        lambda *_: owner._emit_chart_structures()
+    )
+    sro_layout.addWidget(owner.sro_evidence_table, stretch=1)
+    chart_layout.addWidget(owner.sro_evidence_panel, stretch=1)
+    owner.sro_evidence_panel.hide()
+
     chart_action_layout = QHBoxLayout()
     owner.chart_selection_label = QLabel("", owner.analysis_tabs)
     owner.chart_selection_label.setObjectName("auditChartSelection")

@@ -31553,6 +31553,191 @@ Magnetic: {magnetic}</source>
         <source>Run Training Set Audit before generating an AI prompt pack.</source>
         <translation>请先运行训练集评估，再生成 AI 提示包。</translation>
     </message>
+    <message>
+        <location filename="../ui/views/audit/tabs_builder.py" line="363" />
+        <source>Short-range order &amp; coupling</source>
+        <translation>短程序与化学-磁矩耦合</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="484" />
+        <source>parallel</source>
+        <translation>平行</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="484" />
+        <source>antiparallel</source>
+        <translation>反平行</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="485" />
+        <source>chirality</source>
+        <translation>手性</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="490" />
+        <source>&lt;b&gt;Shell-resolved magnetic SRO (1NN / 2NN)&lt;/b&gt;&lt;br&gt;{rows}</source>
+        <translation>&lt;b&gt;壳层分辨磁短程序（1NN / 2NN）&lt;/b&gt;&lt;br&gt;{rows}</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="510" />
+        <source>&lt;b&gt;Shell-resolved chemical SRO (Warren-Cowley α)&lt;/b&gt;&lt;br&gt;{rows}</source>
+        <translation>&lt;b&gt;壳层分辨化学短程序（Warren-Cowley α）&lt;/b&gt;&lt;br&gt;{rows}</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="521" />
+        <source>{count} unlike ({ligand})</source>
+        <translation>{count} 个异种近邻（{ligand}）</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="521" />
+        <source>{count} unlike</source>
+        <translation>{count} 个异种近邻</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="522" />
+        <source>atoms</source>
+        <translation>原子</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="524" />
+        <source>local corr.</source>
+        <translation>局域相关</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="529" />
+        <source>&lt;b&gt;1NN chemical-environment magnetic coupling&lt;/b&gt;&lt;br&gt;{rows}</source>
+        <translation>&lt;b&gt;一近邻化学环境-磁矩耦合&lt;/b&gt;&lt;br&gt;{rows}</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1262" />
+        <source>1NN chemical-environment magnetic coupling (atom counts)</source>
+        <translation>一近邻化学环境-磁矩耦合（原子计数）</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1263" />
+        <source>Chemical environment (element · unlike 1NN)</source>
+        <translation>化学环境（元素 · 异种一近邻数）</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1264" />
+        <source>Atom environments</source>
+        <translation>原子环境数</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1288" />
+        <source>Shell magnetic SRO (1NN / 2NN)</source>
+        <translation>壳层磁短程序（1NN / 2NN）</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1290" />
+        <source>Chemical SRO (Warren-Cowley α)</source>
+        <translation>化学短程序（Warren-Cowley α）</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1295" />
+        <source>1NN chemical-magnetic coupling</source>
+        <translation>一近邻化学-磁矩耦合</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1345" />
+        <source>Click a row to select matching structures; double-click to open them in Dataset Display.</source>
+        <translation>单击行以选中匹配结构；双击可在数据集显示中打开。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1361" />
+        <source>Shell</source>
+        <translation>壳层</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1363" />
+        <source>Pairs</source>
+        <translation>近邻对数</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1364" />
+        <source>Correlation</source>
+        <translation>相关系数</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1365" />
+        <source>Parallel</source>
+        <translation>平行占比</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1366" />
+        <source>Antiparallel</source>
+        <translation>反平行占比</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1367" />
+        <source>Chirality</source>
+        <translation>手性</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1368" />
+        <source>Coupling</source>
+        <translation>耦合类型</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1405" />
+        <source>Center → Neighbor</source>
+        <translation>中心 → 近邻</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1406" />
+        <source>Centers</source>
+        <translation>中心原子数</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1407" />
+        <source>Mean Z</source>
+        <translation>平均配位数 Z</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1410" />
+        <source>Warren-Cowley α</source>
+        <translation>Warren-Cowley α</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1411" />
+        <source>Mean d (Å)</source>
+        <translation>平均距离 (Å)</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1447" />
+        <source>Unlike 1NN</source>
+        <translation>异种一近邻数</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1448" />
+        <source>Dominant ligand</source>
+        <translation>主要异种近邻</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1449" />
+        <source>Atoms</source>
+        <translation>原子数</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1451" />
+        <source>Mean |m|</source>
+        <translation>平均磁矩 |m|</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1452" />
+        <source>Moment σ</source>
+        <translation>磁矩标准差 σ</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1453" />
+        <source>Local correlation</source>
+        <translation>局域自旋相关</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1516" />
+        <source>SRO selection: {count} structures</source>
+        <translation>短程序选中：{count} 个结构</translation>
+    </message>
 </context>
 <context>
     <name>TrainingSetAuditWindow</name>

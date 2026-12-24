@@ -307,6 +307,7 @@ class StructureMagneticEvidence:
     element_evidence: tuple[ElementMagneticEvidence, ...] = ()
     element_pair_evidence: tuple[ElementPairMagneticEvidence, ...] = ()
     order_subtype: str = ""
+    shell_chemical_pairs: tuple[ChemicalSroPair, ...] = ()
     shell_magnetic_pairs: tuple[MagneticSroPair, ...] = ()
     chem_mag_coupling: tuple[ChemMagCouplingBin, ...] = ()
 
@@ -327,6 +328,7 @@ class CompositionMagneticEvidence:
     element_summaries: tuple[ElementMagneticSummary, ...] = ()
     element_pair_summaries: tuple[ElementPairMagneticSummary, ...] = ()
     structures: tuple[StructureMagneticEvidence, ...] = ()
+    shell_chemical_pairs: tuple[ChemicalSroPair, ...] = ()
     shell_magnetic_pairs: tuple[MagneticSroPair, ...] = ()
     chem_mag_coupling: tuple[ChemMagCouplingBin, ...] = ()
 
@@ -358,6 +360,7 @@ class MagneticEvidenceSummary:
     mean_q_peak_strength: float
     element_summaries: tuple[ElementMagneticSummary, ...] = ()
     element_pair_summaries: tuple[ElementPairMagneticSummary, ...] = ()
+    shell_chemical_pairs: tuple[ChemicalSroPair, ...] = ()
     shell_magnetic_pairs: tuple[MagneticSroPair, ...] = ()
     chem_mag_coupling: tuple[ChemMagCouplingBin, ...] = ()
 

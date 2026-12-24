@@ -24,6 +24,7 @@ from NepTrainKit.core.geometry_cache import (
 
 from .result import (
     ChemMagCouplingBin,
+    ChemicalSroPair,
     CompositionMagneticEvidence,
     CompositionPoint,
     DatasetInventory,
@@ -37,9 +38,11 @@ from .result import (
     StructureMagneticEvidence,
 )
 from .sro import (
+    _payload_to_chemical_pairs,
     _payload_to_coupling_bins,
     _payload_to_magnetic_pairs,
     aggregate_chem_mag_coupling,
+    aggregate_chemical_sro_pairs,
     aggregate_magnetic_sro_pairs,
 )
 
@@ -279,6 +282,7 @@ def _analyze_structure(
 ) -> StructureMagneticEvidence:
     numbers_i16 = np.ascontiguousarray(atomic_numbers, dtype=np.int16)
     shell_fn = getattr(native, "analyze_shell_sro_and_magnetism", None)
+    shell_chemical_pairs: tuple[ChemicalSroPair, ...] = ()
     shell_magnetic_pairs: tuple[MagneticSroPair, ...] = ()
     chem_mag_coupling: tuple[ChemMagCouplingBin, ...] = ()
     if callable(shell_fn):
@@ -295,6 +299,7 @@ def _analyze_structure(
         values = payload["global_magnetism"]
         element_rows = payload["element_magnetism"]
         pair_rows = payload["element_pair_magnetism"]
+        shell_chemical_pairs = _payload_to_chemical_pairs(payload["chemical_sro"])
         shell_magnetic_pairs = _payload_to_magnetic_pairs(payload["magnetic_sro"])
         chem_mag_coupling = _payload_to_coupling_bins(payload["chem_mag_coupling"])
     else:
@@ -362,6 +367,7 @@ def _analyze_structure(
         element_evidence=element_evidence,
         element_pair_evidence=pair_evidence,
         order_subtype=order_subtype,
+        shell_chemical_pairs=shell_chemical_pairs,
         shell_magnetic_pairs=shell_magnetic_pairs,
         chem_mag_coupling=chem_mag_coupling,
     )
@@ -472,6 +478,9 @@ def _analyze_composition_point(
         element_summaries=_summarize_elements(evidence),
         element_pair_summaries=_summarize_element_pairs(evidence),
         structures=tuple(evidence),
+        shell_chemical_pairs=aggregate_chemical_sro_pairs(
+            item.shell_chemical_pairs for item in evidence
+        ),
         shell_magnetic_pairs=aggregate_magnetic_sro_pairs(
             item.shell_magnetic_pairs for item in evidence
         ),
@@ -608,6 +617,9 @@ def summarize_magnetic_inventory(
         mean_q_peak_strength=weighted("mean_q_peak_strength"),
         element_summaries=_summarize_elements(all_structures),
         element_pair_summaries=_summarize_element_pairs(all_structures),
+        shell_chemical_pairs=aggregate_chemical_sro_pairs(
+            item.shell_chemical_pairs for item in all_structures
+        ),
         shell_magnetic_pairs=aggregate_magnetic_sro_pairs(
             item.shell_magnetic_pairs for item in all_structures
         ),

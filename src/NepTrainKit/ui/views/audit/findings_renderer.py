@@ -726,6 +726,8 @@ def update_analysis(owner: Any, dimension_id: str) -> None:
     owner.chart_selection_label.setVisible(has_plot)
     owner.chart_selection_label.clear()
     owner._show_selected_plot()
+    if hasattr(owner, "_update_magnetic_sro_panel"):
+        owner._update_magnetic_sro_panel(visible=is_magnetic_evidence)
 
 
 def configure_local_chemistry_selectors(owner: Any) -> None:

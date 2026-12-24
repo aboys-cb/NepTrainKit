@@ -285,23 +285,21 @@ class _ModelStrip(QScrollArea):
 class ValidationWorkspace(ModelLibraryWidget):
     """Navigation never mutates the independent set of checked run targets."""
 
+    _has_selector_controls = False
+
     def __init__(self, parent=None, service=None):
         self._workspace_ready = False
         self._color_rows = None
         super().__init__(parent, service)
-        self.checked_ids = set()
-        self.topic_id = "all"
         self._workspace_suite = None
         self._items = []
         self._topics = []
-        self._focused_reference = None
         self._detail_dirty = True
         self._curves_suspended = False
         self._curve_timer = QTimer(self)
         self._curve_timer.setSingleShot(True)
         self._curve_timer.timeout.connect(self._show_current_curve)
         self._rendering = False
-        self._search_filter = ""
 
         # Enable adaptive plot sizing and the right-hand multi-model quantitative inspector in the workspace
         self.detail.set_adaptive_layout(True)
@@ -625,20 +623,44 @@ class ValidationWorkspace(ModelLibraryWidget):
         self._update_header(None)
         self.show_page("items")
 
+    @property
+    def checked_ids(self) -> set[str]:
+        return self._state.checked_item_ids
+
+    @checked_ids.setter
+    def checked_ids(self, value) -> None:
+        self._state.checked_item_ids = set(value)
+
+    @property
+    def topic_id(self):
+        return self._state.topic_id
+
+    @topic_id.setter
+    def topic_id(self, value) -> None:
+        self._state.set_topic(value)
+
+    @property
+    def _focused_reference(self) -> str | None:
+        return self._state.focused_reference_id
+
+    @_focused_reference.setter
+    def _focused_reference(self, value: str | None) -> None:
+        self._state.set_focused_reference(value)
+
+    @property
+    def _search_filter(self) -> str:
+        return self._state.search_filter
+
+    @_search_filter.setter
+    def _search_filter(self, value: str) -> None:
+        self._state.set_search_filter(value)
+
     def _layout_model_controls(self, controls):
         controls.setContentsMargins(12, 5, 12, 5)
         controls.setSpacing(0)
         self._model_bar = QHBoxLayout()
         self._model_bar.setSpacing(8)
         controls.addLayout(self._model_bar)
-        # Shared run and scorecard methods still read these selectors.
-        selectors = QWidget(self.controls_panel)
-        selectors.hide()
-        for widget in (
-            self.model_combo, self.baseline_button, self.baseline_label,
-            self.tolerance_label, self.property_combo, self.scope_combo, self.scope_hint, self.curves_button,
-        ):
-            widget.setParent(selectors)
 
     def _update_header(self, baseline):
         suite_name = self.suite_combo.currentText() or self.tr("Model validation")
@@ -658,7 +680,7 @@ class ValidationWorkspace(ModelLibraryWidget):
                 failed.add(key)
         parts = [self.tr("Current model evaluated on {done} of {total} items").format(
             done=len(done), total=len(self._items)) if current else self.tr("No current model selected")]
-        if compared and baseline != self.model_combo.currentData():
+        if compared and baseline != self._state.current_model_id:
             parts.append(self.tr("{regressed} of {compared} comparable items regressed").format(
                 regressed=len(regressed), compared=len(compared)))
         if failed:
@@ -667,17 +689,18 @@ class ValidationWorkspace(ModelLibraryWidget):
         self.suite_combo.setToolTip(f"{suite_name}\n{summary}")
 
     def comparison_curve_ids(self):
-        current = self.model_combo.currentData()
-        base = next((row["model_id"] for row in self.model._rows if row["is_baseline"]), None)
-        active = list(dict.fromkeys(key for key in (current, base, *self.selected_model_ids()) if key is not None))
-        if (self._library_root, self.current_suite_id()) != self._card_context:
-            return active
-        retained = [key for key in self.cards if key in active]
-        return list(dict.fromkeys([*retained, *active]))
+        preferred = (
+            self.cards
+            if (self._library_root, self.current_suite_id()) == self._card_context
+            else ()
+        )
+        return self._state.active_curve_model_ids(
+            include_baseline=True, preferred_order=preferred
+        )
 
     def _update_cards(self, baseline):
         keys = self.comparison_curve_ids()
-        primary = self.model_combo.currentData()
+        primary = self._state.current_model_id
         state = (tuple(keys), primary, baseline, self.current_suite_id(), self._run_task is None)
         context = (self._library_root, self.current_suite_id())
         if self._card_context == context and self._card_rows is self.model._rows and self._card_state == state:
@@ -781,8 +804,8 @@ class ValidationWorkspace(ModelLibraryWidget):
             versions.sort(key=lambda version: position.get(version[0], len(order)))
             self.role_dialog.set_models(versions)
             self._picker_rows = rows
-        current = self.model_combo.currentData()
-        baseline = next((r["model_id"] for r in rows if r["is_baseline"]), None)
+        current = self._state.current_model_id
+        baseline = self._state.baseline_model_id
         eligible = {r["model_id"] for r in rows if not r["temporary"]} if self.current_suite_id() is not None else set()
         self.role_dialog.set_roles(current, baseline, self.comparison_ids(), eligible,
                                    running=self._run_task is not None)
@@ -814,7 +837,7 @@ class ValidationWorkspace(ModelLibraryWidget):
         return {
             "rows": rows,
             "columns": [dict(column, display_label=self.model.metric_label(column)) for column in columns],
-            "current_id": self.model_combo.currentData() if active else None,
+            "current_id": self._state.current_model_id if active else None,
             "comparison_ids": set(self.comparison_ids()) if active else set(),
             "baseline_id": next((row["model_id"] for row in rows if row["is_baseline"]), None),
         }
@@ -852,8 +875,8 @@ class ValidationWorkspace(ModelLibraryWidget):
         row = self.model.row(self.model.row_of_model(key))
         if row is None:
             return
-        current = self.model_combo.currentData()
-        base = next((r["model_id"] for r in self.model._rows if r["is_baseline"]), None)
+        current = self._state.current_model_id
+        base = self._state.baseline_model_id
         selected = self.selected_model_ids()
         if role == model_role(key, current, base, selected):
             return
@@ -895,9 +918,7 @@ class ValidationWorkspace(ModelLibraryWidget):
                 self.detail.set_current_series(current)
             self._load_scorecard(current, comparison_ids=selected, update_detail=not same_curves)
         else:
-            self.model_combo.blockSignals(True)
-            self.model_combo.setCurrentIndex(self.model.row_of_model(current))
-            self.model_combo.blockSignals(False)
+            self._set_current_model(current)
             self._update_comparison_ids(selected)
             self._load_groups(update_detail=False)
             self._on_selection_changed()
@@ -906,7 +927,7 @@ class ValidationWorkspace(ModelLibraryWidget):
         if self._run_task is not None:
             return
         selected = self.selected_model_ids()
-        current = self.model_combo.currentData()
+        current = self._state.current_model_id
         added = []
         for path in paths:
             try:
@@ -1101,7 +1122,7 @@ class ValidationWorkspace(ModelLibraryWidget):
 
     def _refresh_filtered_items(self):
         self._render_workspace()
-        if self._focused_reference and self.metrics_model.kind == "eos" and self.curves_button.isChecked():
+        if self._focused_reference and self.metrics_model.kind == "eos" and self._state.curves_expanded:
             self._update_detail()
         else:
             self._focus_first_visible()
@@ -1110,9 +1131,8 @@ class ValidationWorkspace(ModelLibraryWidget):
         row = self.model.row(self.model.row_of_model(requested))
         if row is not None:
             return None if row["is_baseline"] else requested
-        same_suite = self._displayed_suite_id == self.current_suite_id()
-        was_empty = self.model_combo.count() > 0 and self.model_combo.currentIndex() < 0
-        if requested is None and (comparison_ids is not None or (same_suite and was_empty)):
+        was_empty = self._state.was_current_model_explicitly_empty(self.current_suite_id())
+        if requested is None and (comparison_ids is not None or was_empty):
             return None
         return next((r["model_id"] for r in self.model._rows if not r["is_baseline"]), None)
 
@@ -1125,10 +1145,8 @@ class ValidationWorkspace(ModelLibraryWidget):
         suite_id = self.current_suite_id()
         context = (str(self.service().library.root), suite_id)
         if context != self._workspace_suite:
-            self.checked_ids.clear()
+            self._state.reset_for_suite_switch(suite_id)
             self.groups.set_candidates(None, [])
-            self.topic_id = "all"
-            self._focused_reference = None
             self._workspace_suite = context
             self._detail_dirty = True
         self._items = self.service().suite_items(suite_id) if suite_id is not None else []
@@ -1176,7 +1194,7 @@ class ValidationWorkspace(ModelLibraryWidget):
 
     def _focus_first_visible(self):
         if self.pages.currentWidget() is self.result_page and self.editor_scroll.isHidden():
-            if self._focused_reference and not self.curves_button.isChecked():
+            if self._focused_reference and not self._state.curves_expanded:
                 self.open_item(self._focused_reference)
             elif not self._focused_reference and self.visible_items():
                 self.open_item(self.visible_items()[0]["id"])
@@ -1249,7 +1267,7 @@ class ValidationWorkspace(ModelLibraryWidget):
         models = self.comparison_curve_ids()
         suite_id = self.current_suite_id()
         baseline = self.service().get_suite(suite_id).get("baseline_model_id") if suite_id is not None else None
-        current = self.model_combo.currentData()
+        current = self._state.current_model_id
         extra_models = [mid for mid in models if mid != current and mid is not None]
         base_headers = [
             self.tr(label)
@@ -1283,7 +1301,8 @@ class ValidationWorkspace(ModelLibraryWidget):
         self.check_column = 7 + len(extra_models)
         self.item_table.setColumnCount(self.check_column + 1)
         if current is not None:
-            base_headers[5] = self.model_combo.currentText().split(" / ")[-1]
+            current_label = self._state.model_labels.get(current, "")
+            base_headers[5] = current_label.split(" / ")[-1]
         self.item_table.setHorizontalHeaderLabels(base_headers + extra_headers + ["✓"])
         self.item_table.horizontalHeaderItem(self.check_column).setToolTip(self.tr("Evaluate checked items"))
         header = self.item_table.horizontalHeader()
@@ -1316,9 +1335,9 @@ class ValidationWorkspace(ModelLibraryWidget):
         self.table_metric.setVisible(len(choices) > 1)
         if self._focused_reference and not any(i["id"] == self._focused_reference for i in items):
             self._focused_reference = None
-            self.curves_button.setChecked(False)
+            self._set_curves_expanded(False)
             self._sync_comparison_groups(None)
-        if not self.curves_button.isChecked():
+        if not self._state.curves_expanded:
             self.curves_hint.setText(self.tr("Click a cell to see its details"))
             self.overview_label.setText(self.tr("Item details"))
         self.item_table.setRowCount(len(items))
@@ -1491,7 +1510,7 @@ class ValidationWorkspace(ModelLibraryWidget):
     def _show_current_curve(self):
         if self._curves_suspended or self.pages.currentWidget() is not self.result_page or not self.editor_scroll.isHidden():
             return
-        if self._focused_reference and self.curves_button.isChecked():
+        if self._focused_reference and self._state.curves_expanded:
             if self._detail_dirty:
                 self._update_detail()
         else:
@@ -1511,9 +1530,7 @@ class ValidationWorkspace(ModelLibraryWidget):
         self.editor_scroll.hide()
         self.diagnostic_editor.hide()
         self._focused_reference = set_id
-        self.property_combo.blockSignals(True)
-        self.property_combo.setCurrentIndex(self.property_combo.findData(items[index]["protocol"]))
-        self.property_combo.blockSignals(False)
+        self._set_property_kind(items[index]["protocol"], load_groups=False)
         self._load_groups(update_detail=False)
         self.sidebar_item_list.blockSignals(True)
         self.sidebar_item_list.setCurrentCell(index, 0)
@@ -1612,7 +1629,7 @@ class ValidationWorkspace(ModelLibraryWidget):
         self.eos_layout.setVisible(comparing)
 
     def _update_detail(self):
-        self.detail._current_key = self.model_combo.currentData()
+        self.detail._current_key = self._state.current_model_id
         if self._workspace_ready:
             self._curve_timer.stop()
             if self._curves_suspended or self.pages.currentWidget() is not self.result_page:
@@ -1621,7 +1638,7 @@ class ValidationWorkspace(ModelLibraryWidget):
             self._detail_dirty = False
         group_rows = None
         group_total = None
-        if self._workspace_ready and self.curves_button.isChecked():
+        if self._workspace_ready and self._state.curves_expanded:
             benchmarks = self.metrics_model.benchmarks
             row = next((i for i, item in enumerate(benchmarks) if item["id"] == self._focused_reference), None)
             if row is None:
@@ -1630,6 +1647,7 @@ class ValidationWorkspace(ModelLibraryWidget):
                 return
             with QSignalBlocker(self._group_selection):
                 self._select_group_row(row)
+            self._sync_selected_groups_state()
             self._sync_comparison_groups(benchmarks[row])
             if presentation_for(benchmarks[row]["protocol"]).source_group:
                 keys = self.groups.comparisons | {self._focused_reference}
@@ -1645,15 +1663,13 @@ class ValidationWorkspace(ModelLibraryWidget):
         super().open_scorecard(suite_id, model_id, draft=draft, expected_hash=expected_hash, show_curves=False)
         self.show_page("result", defer_curves=False)
 
-    def _on_model_changed(self, *_args):
+    def _select_model_from_proxy(self, model_id):
         if not self._workspace_ready:
-            return super()._on_model_changed(*_args)
-        primary = self.model_combo.currentData()
-        if primary is not None and self._card_state is not None:
-            self.model_combo.blockSignals(True)
-            self.model_combo.setCurrentIndex(self.model.row_of_model(self._card_state[1]))
-            self.model_combo.blockSignals(False)
-            self._choose_model_role(primary, "current")
+            return super()._select_model_from_proxy(model_id)
+        if model_id is not None and self._card_state is not None:
+            self._choose_model_role(model_id, "current")
+        else:
+            super()._select_model_from_proxy(model_id)
 
     def _on_selection_changed(self, *, update_detail=True):
         if self._color_rows is not self.model._rows:
@@ -1676,11 +1692,9 @@ class ValidationWorkspace(ModelLibraryWidget):
         super()._update_run_scope(*args)
         if not self._workspace_ready:
             return
-        self.run_selected_button.setToolTip(self.scope_hint.text() + "\n" + self.scope_hint.toolTip())
+        self.run_selected_button.setToolTip(self._scope_hint_text + "\n" + self._scope_hint_tooltip)
         if self._run_task is None:
             self.run_selected_button.setText(self.tr("Evaluate checked items"))
-        # Changing the view/next selection cannot change the frozen active job list.
-        self.model_combo.setEnabled(bool(self.model._rows))
         idle = self._run_task is None
         saved = self.current_suite_id() is not None and self.current_suite_id() > 0
         self.new_suite_button.setEnabled(idle)

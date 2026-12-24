@@ -4,7 +4,7 @@
 # @email    : 1747193328@qq.com
 import sqlite3
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QCoreApplication, Qt, Signal
 from PySide6.QtWidgets import QDialog, QLabel, QVBoxLayout, QWidget
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -66,16 +66,30 @@ class _ModelDropPage(QWidget):
         self.modelsDropped.emit(paths)
 
 
+def _library_open_error_message(error) -> str:
+    return QCoreApplication.translate(
+        "DataManagerWidget",
+        "Cannot open the model library. Check the library location in Settings.\n{error}",
+    ).format(error=translate_runtime_message(error))
+
+
 class ValidationPage(_ModelDropPage):
+    """Independent top-level validation workbench page."""
+
     toolbarActionsChanged = Signal()
     opening = Signal()
+    navigateRequested = Signal(QWidget)
+    scorecardChanged = Signal()
+    samplingWorkflowRequested = Signal(object)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, service: ValidationService | None = None):
         super().__init__(parent)
         self._parent = parent
         self.setObjectName("ValidationPage")
         self.setAcceptDrops(True)
-        self.library_widget = ValidationWorkspace(self)
+        self.library_widget = (
+            ValidationWorkspace(self) if service is None else ValidationWorkspace(self, service)
+        )
         self.library_widget.hide()
         self.modelsDropped.connect(self.library_widget.add_temporary_models, Qt.ConnectionType.QueuedConnection)
         layout = QVBoxLayout(self)
@@ -83,6 +97,8 @@ class ValidationPage(_ModelDropPage):
         layout.addWidget(self.library_widget)
         self.add_library_error_label()
         self.library_widget.toolbarContextChanged.connect(self.toolbarActionsChanged)
+        self.library_widget.scorecardChanged.connect(self.scorecardChanged)
+        self.library_widget.samplingWorkflowRequested.connect(self.samplingWorkflowRequested)
         for action in (
             self.library_widget.accuracy_action,
             self.library_widget.import_action,
@@ -97,6 +113,52 @@ class ValidationPage(_ModelDropPage):
             self.library_widget.save_plan_action,
         ):
             action.changed.connect(self.toolbarActionsChanged)
+
+    def open_library(self) -> bool:
+        """Verify the shared model library is readable before showing the workbench."""
+        try:
+            service = self.library_widget._service
+            library = service.library if service is not None else get_library()
+            _ = library.database
+            message = ""
+        except (OSError, RuntimeError, ValueError, sqlite3.Error, SQLAlchemyError) as error:
+            message = _library_open_error_message(error)
+        self.set_library_error(message, self.library_widget)
+        return not message
+
+    def open_scorecard(
+        self,
+        suite_id,
+        model_id=None,
+        *,
+        draft=None,
+        expected_hash=None,
+        navigate: bool = True,
+    ) -> None:
+        """Open the validation workbench with ``suite_id`` and ``model_id`` selected."""
+        if self.open_library():
+            self.library_widget.open_scorecard(
+                suite_id, model_id, draft=draft, expected_hash=expected_hash
+            )
+        if navigate:
+            self.navigateRequested.emit(self)
+
+    def refresh_registered_models(self, model_id=None) -> None:
+        """Reload registered models after edits in the Projects registry or viewer."""
+        if self.open_library():
+            self.library_widget.refresh_registered_models(model_id)
+
+    def apply_canvas_mode(self, mode) -> None:
+        self.library_widget.apply_canvas_mode(mode)
+
+    def running_model_ids(self, library_root):
+        return self.library_widget.running_model_ids(library_root)
+
+    def registry_scorecard(self, suite_id):
+        return self.library_widget.registry_scorecard(suite_id)
+
+    def select_registry_model(self, suite_id, model_id=None, role="open"):
+        return self.library_widget.select_registry_model(suite_id, model_id, role)
 
     def toolbar_actions(self):
         """Expose validation defaults only for the validation page."""
@@ -148,6 +210,7 @@ class ValidationPage(_ModelDropPage):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self.open_library()
         self.opening.emit()
         self._sync_toolbar_actions()
 
@@ -160,14 +223,18 @@ class DataManagerWidget(_ModelDropPage):
     """Project registry and model handoff to the independent validation page."""
 
     navigateRequested = Signal(QWidget)
+    modelRegistryChanged = Signal(object)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, validation_page: ValidationPage | None = None):
         """Initialise database services and connect child widgets.
 
         Parameters
         ----------
         parent : QWidget | None
             Optional owner widget that holds this page.
+        validation_page : ValidationPage | None
+            Peer validation page managed by the host window. When omitted, a
+            fallback page is created lazily on demand for standalone callers.
         """
         super().__init__(parent)
         self._parent = parent
@@ -175,14 +242,49 @@ class DataManagerWidget(_ModelDropPage):
         self.setAcceptDrops(True)
         self._db = None
         self._displayed_database = None
-        self.validation_page = ValidationPage(parent or self)
-        self.validation_page.hide()
-        self.library_widget = self.validation_page.library_widget
+        self._validation_page: ValidationPage | None = None
+        self._owns_validation_page = False
         # Finish the native drop before entering the modal import dialog.
         self.modelsDropped.connect(self._import_models, Qt.ConnectionType.QueuedConnection)
         self.init_ui()
         self.add_library_error_label()
-        self.validation_page.opening.connect(self.open_library)
+        if validation_page is not None:
+            self.bind_validation_page(validation_page)
+
+    def bind_validation_page(self, page: ValidationPage) -> None:
+        """Connect this registry to an independent peer ``ValidationPage``."""
+        if self._validation_page is page:
+            return
+        if self._validation_page is not None:
+            try:
+                self.modelRegistryChanged.disconnect(self._validation_page.refresh_registered_models)
+            except (RuntimeError, TypeError):
+                pass
+            try:
+                self._validation_page.scorecardChanged.disconnect(self._active_scorecard_changed)
+            except (RuntimeError, TypeError):
+                pass
+        self._validation_page = page
+        self.modelRegistryChanged.connect(page.refresh_registered_models)
+        page.scorecardChanged.connect(
+            self._active_scorecard_changed, Qt.ConnectionType.QueuedConnection
+        )
+
+    def _ensure_validation_page(self) -> ValidationPage:
+        if self._validation_page is None:
+            fallback = ValidationPage(self._parent or self)
+            fallback.hide()
+            self._owns_validation_page = True
+            self.bind_validation_page(fallback)
+        return self._validation_page
+
+    @property
+    def validation_page(self) -> ValidationPage:
+        return self._ensure_validation_page()
+
+    @property
+    def library_widget(self) -> ValidationWorkspace:
+        return self.validation_page.library_widget
 
     def import_model_path(self, path):
         paths = find_model_files(path)
@@ -252,12 +354,9 @@ class DataManagerWidget(_ModelDropPage):
                 self.data_item_widget.project = None
             message = ""
         except (OSError, RuntimeError, ValueError, sqlite3.Error, SQLAlchemyError) as error:
-            message = self.tr("Cannot open the model library. Check the library location in Settings.\n{error}").format(
-                error=translate_runtime_message(error)
-            )
+            message = _library_open_error_message(error)
             self.project_dialog.hide()
         self.set_library_error(message, self.data_item_widget)
-        self.validation_page.set_library_error(message, self.library_widget)
         return not message
 
     def _refresh_projects(self):
@@ -314,38 +413,48 @@ class DataManagerWidget(_ModelDropPage):
         view.load_models_by_project(project)
 
     def _update_suite_summary(self, *_):
-        view, library = self.data_item_widget, self.library_widget
+        view = self.data_item_widget
         suite_id = view.suite_filter.currentData()
-        card = library.registry_scorecard(suite_id)
+        card = self.validation_page.registry_scorecard(suite_id)
         view.baseline_id = card["baseline_id"]
         view.current_id = card["current_id"]
         view.comparison_ids = card["comparison_ids"]
         view.set_suite_results(card["rows"], card["columns"])
 
     def _active_scorecard_changed(self):
-        if self.data_item_widget.isVisible() and self.library_widget.current_suite_id() == self.data_item_widget.suite_filter.currentData():
+        if (
+            self._validation_page is not None
+            and self.data_item_widget.isVisible()
+            and self._validation_page.library_widget.current_suite_id()
+            == self.data_item_widget.suite_filter.currentData()
+        ):
             self._update_suite_summary()
 
     def _open_registry_suite(self):
         suite = self.data_item_widget.suite_filter.currentData()
-        if self.library_widget.select_registry_model(suite):
-            self.navigateRequested.emit(self.validation_page)
+        page = self.validation_page
+        if page.select_registry_model(suite):
+            self.navigateRequested.emit(page)
 
     def _set_registry_role(self, key, role):
         suite = self.data_item_widget.suite_filter.currentData()
-        if not self.library_widget.select_registry_model(suite, key, role):
+        page = self.validation_page
+        if not page.select_registry_model(suite, key, role):
             return False
         if role == "open":
-            self.navigateRequested.emit(self.validation_page)
+            self.navigateRequested.emit(page)
         else:
             self._update_suite_summary()
         return True
 
     def open_scorecard(self, suite_id, model_id=None, *, draft=None, expected_hash=None):
         """Open the validation page with ``suite_id`` and ``model_id`` selected."""
-        if self.open_library():
-            self.library_widget.open_scorecard(suite_id, model_id, draft=draft, expected_hash=expected_hash)
-        self.navigateRequested.emit(self.validation_page)
+        self.open_library()
+        page = self.validation_page
+        page.open_scorecard(
+            suite_id, model_id, draft=draft, expected_hash=expected_hash, navigate=False
+        )
+        self.navigateRequested.emit(page)
 
     def validate_registered_model(self, model_id: int) -> None:
         """Open the selected registered model directly as the Current Model in the validation workbench."""
@@ -359,7 +468,7 @@ class DataManagerWidget(_ModelDropPage):
         """Keep the project counts and validation selectors in sync after edits."""
         if not self.open_library():
             return
-        self.library_widget.refresh_registered_models(model_id)
+        self.modelRegistryChanged.emit(model_id)
         self._refresh_projects()
 
     def init_ui(self):
@@ -371,8 +480,11 @@ class DataManagerWidget(_ModelDropPage):
         self.project_dialog = QDialog(self)
         self.project_dialog.setWindowTitle(self.tr("Manage projects"))
         self.project_dialog.resize(520, 360)
+
         def running_model_ids():
-            return self.library_widget.running_model_ids(self._db.path.parent)
+            if self._validation_page is None or self._db is None:
+                return frozenset()
+            return self._validation_page.running_model_ids(self._db.path.parent)
 
         self.project_widget = ProjectWidget(self.project_dialog, running_model_ids=running_model_ids)
         dialog_layout = QVBoxLayout(self.project_dialog)
@@ -389,7 +501,6 @@ class DataManagerWidget(_ModelDropPage):
         view.manageProjectsRequested.connect(self.project_dialog.show)
         view.open_validation.clicked.connect(self._open_registry_suite)
         view.roleRequested.connect(self._set_registry_role)
-        self.library_widget.scorecardChanged.connect(self._active_scorecard_changed, Qt.ConnectionType.QueuedConnection)
         self.project_widget.projectChangedSignal.connect(self._select_project)
         self.data_item_widget.importRequested.connect(self.import_model_path)
         self.data_item_widget.validateModelRequested.connect(self.validate_registered_model)

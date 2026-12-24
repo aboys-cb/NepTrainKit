@@ -30,6 +30,12 @@ from qfluentwidgets import FluentIcon, HyperlinkLabel, BodyLabel, SubtitleLabel
 from NepTrainKit.ui.messages import translate_runtime_error
 from NepTrainKit.core.io.atomic import atomic_text_output
 from NepTrainKit.core import MessageManager, CardManager
+from NepTrainKit.core.workflow import (
+    CARD_REGISTRY,
+    CONTAINER_CARDS,
+    SUPPORTED_WORKFLOW_SCHEMAS,
+    validate_workflow,
+)
 from NepTrainKit.core.workflow_library import WorkflowEntry, WorkflowLibrary
 from NepTrainKit.core.config_type import append_config_tag
 from NepTrainKit.config import Config
@@ -496,8 +502,9 @@ class MakeDataWidget(QWidget):
         if self.workspace_card_widget.cards or self.dataset:
             raise ValueError("Sampling drafts must be opened in a fresh workflow tab.")
         cards = self._normalise_card_config_payload(payload["workflow"])
+        if not self._add_card_configs(cards, notify=False, _already_validated=True):
+            raise ValueError("Failed to load sampling draft workflow cards.")
         self.dataset = [atoms.copy() for atoms in payload["structures"]]
-        self._add_card_configs(cards, notify=False)
         title = self.tr("mEOS sampling · {name}") if payload.get("kind") == "mEOS" else self.tr("EOS sampling · {name}")
         self._set_active_workflow(None, dirty=True,
                                   display_name=title.format(name=payload["name"]))
@@ -626,8 +633,8 @@ class MakeDataWidget(QWidget):
 
     def _load_library_entry(self, entry: WorkflowEntry) -> None:
         cards = self._normalise_card_config_payload(entry.workflow)
-        self.workspace_card_widget.clear_cards()
-        self._add_card_configs(cards, notify=False)
+        if not self._add_card_configs(cards, replace=True, notify=False, _already_validated=True):
+            return
         if entry.kind == "template":
             template_name = localized_workflow_entry_name(entry)
             self._set_active_workflow(
@@ -1288,8 +1295,8 @@ class MakeDataWidget(QWidget):
         Returns
         -------
         None
-            Creates cards when the clipboard contains one card, a card list, or
-            an exported workflow object with a ``cards`` field.
+            Creates cards atomically when the clipboard contains one card, a
+            card list, a workflow library record, or an exported workflow.
         """
         text = QApplication.clipboard().text().strip()
         if not text:
@@ -1299,13 +1306,13 @@ class MakeDataWidget(QWidget):
             payload = json.loads(text)
             cards = self._normalise_card_config_payload(payload)
         except ValueError as exc:
-            MessageManager.send_warning_message(str(exc))
+            MessageManager.send_warning_message(translate_runtime_error(exc))
             return
 
-        self._add_card_configs(cards)
+        self._add_card_configs(cards, _already_validated=True)
 
-    def parse_card_config(self,path):
-        """Populate the workspace from a saved card configuration.
+    def parse_card_config(self, path):
+        """Populate the workspace from a saved card configuration atomically.
 
         Parameters
         ----------
@@ -1315,71 +1322,299 @@ class MakeDataWidget(QWidget):
         Returns
         -------
         None
-            Rebuilds the workspace cards when parsing succeeds.
+            Rebuilds the workspace cards only after every card validates and
+            deserialises cleanly; existing cards stay untouched on failure.
         """
         try:
-            with open(path, "r",encoding="utf-8") as file:
+            with open(path, "r", encoding="utf-8") as file:
                 config = json.load(file)
             cards = self._normalise_card_config_payload(config)
         except Exception as exc:
             MessageManager.send_warning_message(
-                self.tr("Invalid card configuration file: {error}").format(error=translate_runtime_error(exc))
+                self.tr("Invalid card configuration file: {error}").format(
+                    error=translate_runtime_error(exc)
+                )
             )
             return
-        self.workspace_card_widget.clear_cards()
-        self._add_card_configs(cards)
+        if not self._add_card_configs(cards, replace=True, _already_validated=True):
+            return
         self._set_active_workflow(None, dirty=True)
 
+    @staticmethod
+    def _format_headless_validation_error(report) -> str:
+        """Render the first headless validation issue as a clear user message."""
+        if not report.errors:
+            return "Invalid workflow configuration."
+        issue = report.errors[0]
+        if issue.card and not issue.message.startswith(f"{issue.card}:"):
+            return f"{issue.card}: {issue.message}"
+        return issue.message
+
+    @classmethod
+    def _all_headless_registered(cls, cards) -> bool:
+        """Return whether every card (recursively) is registered in core.workflow."""
+        headless_names = CARD_REGISTRY.keys() | CONTAINER_CARDS
+        for card in cards:
+            if not isinstance(card, dict):
+                return False
+            name = card.get("class")
+            if name not in headless_names:
+                return False
+            if name == "CardGroup":
+                children = card.get("card_list", [])
+                if not isinstance(children, list) or not cls._all_headless_registered(children):
+                    return False
+                filter_card = card.get("filter_card")
+                if filter_card is not None and not cls._all_headless_registered([filter_card]):
+                    return False
+            elif name == "WorkflowFork":
+                branches = card.get("branches", [])
+                if not isinstance(branches, list):
+                    return False
+                for branch in branches:
+                    if not isinstance(branch, dict):
+                        return False
+                    branch_cards = branch.get("cards", [])
+                    if not isinstance(branch_cards, list) or not cls._all_headless_registered(branch_cards):
+                        return False
+        return True
+
+    @classmethod
+    def _normalise_single_card_tree(
+        cls,
+        card,
+        *,
+        schema: int,
+        validate_leaf_cards: bool = True,
+    ) -> dict:
+        """Recursively validate card classes, strict booleans, and defaults."""
+        if not isinstance(card, dict):
+            raise ValueError("Each card JSON entry must be an object.")
+        name = card.get("class")
+        if not isinstance(name, str) or not name:
+            raise ValueError("Each card JSON entry must contain a class name.")
+        if name not in CardManager.card_info_dict:
+            raise ValueError(f"Unknown card class: {name}")
+
+        card_data = dict(card)
+        has_check_state = "check_state" in card_data
+        has_enabled = "enabled" in card_data
+        if has_check_state and not isinstance(card_data["check_state"], bool):
+            raise ValueError(
+                f"{name}: 'check_state' must be a boolean, got {type(card_data['check_state']).__name__}"
+            )
+        if has_enabled and not isinstance(card_data["enabled"], bool):
+            raise ValueError(
+                f"{name}: 'enabled' must be a boolean, got {type(card_data['enabled']).__name__}"
+            )
+        if has_check_state and has_enabled and card_data["check_state"] != card_data["enabled"]:
+            raise ValueError(f"{name}: 'check_state' and 'enabled' have conflicting values")
+        if not has_check_state:
+            card_data["check_state"] = card_data["enabled"] if has_enabled else True
+
+        if name == "CardGroup":
+            raw_children = card_data.get("card_list", [])
+            if not isinstance(raw_children, list):
+                raise ValueError("CardGroup: child card list must be an array")
+            card_data["card_list"] = [
+                cls._normalise_single_card_tree(
+                    child,
+                    schema=schema,
+                    validate_leaf_cards=validate_leaf_cards,
+                )
+                for child in raw_children
+            ]
+            filter_card = card_data.get("filter_card")
+            if filter_card is not None:
+                if not isinstance(filter_card, dict):
+                    raise ValueError(
+                        f"CardGroup: 'filter_card' must be an object or null, got {type(filter_card).__name__}"
+                    )
+                card_data["filter_card"] = cls._normalise_single_card_tree(
+                    filter_card,
+                    schema=schema,
+                    validate_leaf_cards=validate_leaf_cards,
+                )
+        elif name == "WorkflowFork":
+            if "merge" in card_data and not isinstance(card_data["merge"], bool):
+                raise ValueError(
+                    f"WorkflowFork: 'merge' must be a boolean, got {type(card_data['merge']).__name__}"
+                )
+            if "merge_enabled" in card_data and not isinstance(card_data["merge_enabled"], bool):
+                raise ValueError(
+                    f"WorkflowFork: 'merge_enabled' must be a boolean, got {type(card_data['merge_enabled']).__name__}"
+                )
+            if (
+                "merge" in card_data
+                and "merge_enabled" in card_data
+                and card_data["merge"] != card_data["merge_enabled"]
+            ):
+                raise ValueError("WorkflowFork: 'merge' and 'merge_enabled' have conflicting values")
+            if "merge" not in card_data and "merge_enabled" in card_data:
+                card_data["merge"] = card_data["merge_enabled"]
+            raw_branches = card_data.get("branches", [])
+            if not isinstance(raw_branches, list):
+                raise ValueError(
+                    f"WorkflowFork: 'branches' must be an array, got {type(raw_branches).__name__}"
+                )
+            normalised_branches = []
+            for branch in raw_branches:
+                if not isinstance(branch, dict):
+                    raise ValueError(
+                        f"WorkflowFork: each fork branch must be an object, got {type(branch).__name__}"
+                    )
+                branch_data = dict(branch)
+                if "enabled" in branch_data and not isinstance(branch_data["enabled"], bool):
+                    raise ValueError(
+                        f"WorkflowFork: 'enabled' must be a boolean, got {type(branch_data['enabled']).__name__}"
+                    )
+                raw_branch_cards = branch_data.get("cards", [])
+                if not isinstance(raw_branch_cards, list):
+                    raise ValueError("WorkflowFork: child card list must be an array")
+                branch_data["cards"] = [
+                    cls._normalise_single_card_tree(
+                        child,
+                        schema=schema,
+                        validate_leaf_cards=validate_leaf_cards,
+                    )
+                    for child in raw_branch_cards
+                ]
+                normalised_branches.append(branch_data)
+            card_data["branches"] = normalised_branches
+        elif validate_leaf_cards and name in CARD_REGISTRY:
+            report = validate_workflow({"workflow_schema": schema, "cards": [card_data]})
+            if not report.valid:
+                raise ValueError(cls._format_headless_validation_error(report))
+
+        return card_data
+
     def _normalise_card_config_payload(self, payload):
-        """Return a validated list of card dictionaries from supported JSON shapes."""
-        if isinstance(payload, dict) and "cards" in payload:
+        """Return a strictly pre-validated list of card dicts from supported JSON shapes."""
+        validation_doc = None
+        schema = 2
+
+        if isinstance(payload, dict) and "workflow" in payload and "cards" not in payload:
+            workflow_obj = payload.get("workflow")
+            if not isinstance(workflow_obj, dict):
+                raise ValueError("Workflow JSON does not contain a workflow object.")
+            validation_doc = payload
+            cards = workflow_obj.get("cards")
+            raw_schema = workflow_obj.get("workflow_schema", 2)
+        elif isinstance(payload, dict) and "cards" in payload:
+            validation_doc = payload
             cards = payload.get("cards")
+            raw_schema = payload.get("workflow_schema", 2)
         elif isinstance(payload, list):
             cards = payload
+            raw_schema = 2
+            validation_doc = {"workflow_schema": 2, "cards": payload}
         elif isinstance(payload, dict):
             cards = [payload]
+            raw_schema = 2
+            validation_doc = {"workflow_schema": 2, "cards": [payload]}
         else:
             raise ValueError("Card JSON must be an object, a list, or an exported workflow.")
+
+        if isinstance(raw_schema, bool) or not isinstance(raw_schema, int):
+            raise ValueError(
+                f"workflow_schema must be an integer, got {type(raw_schema).__name__}"
+            )
+        if raw_schema not in SUPPORTED_WORKFLOW_SCHEMAS:
+            supported = ", ".join(str(v) for v in sorted(SUPPORTED_WORKFLOW_SCHEMAS))
+            raise ValueError(
+                f"unsupported workflow_schema {raw_schema}; supported versions are {supported}"
+            )
+        schema = raw_schema
 
         if not isinstance(cards, list) or not cards:
             raise ValueError("Card JSON does not contain any cards.")
 
-        normalised_cards = []
-        for card in cards:
-            if not isinstance(card, dict):
-                raise ValueError("Each card JSON entry must be an object.")
-            name = card.get("class")
-            if not isinstance(name, str) or not name:
-                raise ValueError("Each card JSON entry must contain a class name.")
-            if name not in CardManager.card_info_dict:
-                raise ValueError(f"Unknown card class: {name}")
-            card_data = dict(card)
-            card_data.setdefault("check_state", True)
-            normalised_cards.append(card_data)
-        return normalised_cards
+        validated_headless = False
+        if self._all_headless_registered(cards):
+            report = validate_workflow(validation_doc)
+            if not report.valid:
+                raise ValueError(self._format_headless_validation_error(report))
+            validated_headless = True
 
-    def _add_card_configs(self, cards, *, notify: bool = True):
-        """Create cards from validated card configuration dictionaries."""
-        added_count = 0
-        for card in cards:
-            name=card.get("class")
-            card_widget = self.add_card(name, at_workflow_root=True)
-            if card_widget is not None:
-                try:
-                    card_widget.from_dict(card)
-                except Exception as exc:
-                    card_widget.close()
-                    MessageManager.send_error_message(
-                        self.tr("Failed to load {name}: {error}").format(name=name, error=translate_runtime_error(exc))
-                    )
-                    continue
-                self._track_card_parameter_changes(card_widget)
-                self._connect_card_output_actions(card_widget)
-                added_count += 1
-        if added_count and notify:
-            MessageManager.send_success_message(
-                self.tr("Added {count} card configuration(s).").format(count=added_count)
+        return [
+            self._normalise_single_card_tree(
+                card,
+                schema=schema,
+                validate_leaf_cards=not validated_headless,
             )
+            for card in cards
+        ]
+
+    def _add_card_configs(
+        self,
+        cards,
+        *,
+        replace: bool = False,
+        notify: bool = True,
+        _already_validated: bool = False,
+    ) -> bool:
+        """Atomically validate, stage, and commit cards into the workspace.
+
+        All cards are validated and deserialised off-canvas before modifying the
+        workspace. If any card fails, all staged widgets are discarded and the
+        existing workspace remains completely unchanged.
+        """
+        if not isinstance(cards, list) or not cards:
+            return False
+
+        if _already_validated:
+            validated_cards = cards
+        else:
+            try:
+                validated_cards = self._normalise_card_config_payload(cards)
+            except ValueError as exc:
+                MessageManager.send_error_message(
+                    self.tr("Failed to load {name}: {error}").format(
+                        name="workflow",
+                        error=translate_runtime_error(exc),
+                    )
+                )
+                return False
+
+        staged_widgets = []
+        failed_name = "workflow"
+        try:
+            for card in validated_cards:
+                name = card["class"]
+                failed_name = name
+                card_cls = CardManager.card_info_dict.get(name)
+                if card_cls is None:
+                    raise ValueError(f"Unknown card class: {name}")
+                card_widget = card_cls(self)
+                staged_widgets.append((name, card_widget))
+                card_widget.from_dict(card)
+        except Exception as exc:
+            for _name, widget in staged_widgets:
+                widget.setParent(None)
+                widget.close()
+                widget.deleteLater()
+            MessageManager.send_error_message(
+                self.tr("Failed to load {name}: {error}").format(
+                    name=failed_name,
+                    error=translate_runtime_error(exc),
+                )
+            )
+            return False
+
+        if replace:
+            self.workspace_card_widget.clear_cards()
+
+        for _name, card_widget in staged_widgets:
+            self._connect_card_output_actions(card_widget)
+            self.workspace_card_widget.add_root_card(card_widget)
+            self._track_card_parameter_changes(card_widget)
+            self._mark_workflow_dirty()
+
+        if staged_widgets and notify:
+            MessageManager.send_success_message(
+                self.tr("Added {count} card configuration(s).").format(count=len(staged_widgets))
+            )
+        return True
 
 
 if __name__ == "__main__":

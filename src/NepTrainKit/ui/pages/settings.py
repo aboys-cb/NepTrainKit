@@ -30,6 +30,7 @@ from NepTrainKit.logging_config import (
 from NepTrainKit.runtime_package import MANAGED_RUNTIME_SPEC
 from NepTrainKit.ui.canvas.canvas_factory import normalize_canvas_type
 from NepTrainKit.ui.messages import MessageManager
+from NepTrainKit.ui.threads import run_in_thread
 from NepTrainKit.ui.widgets import MyComboBoxSettingCard, DoubleSpinBoxSettingCard, LineEditSettingCard
 from NepTrainKit.ui.widgets import ColorSettingCard
 from NepTrainKit.core.types import (
@@ -79,6 +80,10 @@ class SettingsWidget(ScrollArea):
 
         super().__init__(parent)
         self.setObjectName('SettingsWidget')
+        self._library_usage_token = None
+        self._library_usage_thread = None
+        self._library_usage_scan_root = None
+        self._cached_library_usage = None
         self.scrollWidget = QWidget()
 
         self.expand_layout = ExpandLayout(self.scrollWidget)
@@ -630,25 +635,123 @@ class SettingsWidget(ScrollArea):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self.refresh_library_usage()
+        self.refresh_library_usage(async_scan=True)
 
-    def refresh_library_usage(self) -> None:
+    def closeEvent(self, event):
+        self._library_usage_token = None
+        thread = self._library_usage_thread
+        if thread is not None and getattr(self.window(), "_thread_shutdown", None) is None:
+            try:
+                if thread.isRunning():
+                    thread.quit()
+                    thread.wait(2000)
+            except RuntimeError:
+                pass
+        super().closeEvent(event)
+
+    def _apply_library_usage_content(self, headline: str, *, env_override: bool) -> None:
+        if env_override:
+            footer = self.tr("Overridden by the NEPTRAINKIT_LIBRARY environment variable")
+        else:
+            footer = self.tr(
+                "Choose a library for models and validation results. Existing files stay in their original library."
+            )
+        text = f"{headline}\n{footer}" if headline else footer
+        self.library_location_card.button.setEnabled(not env_override)
+        self.library_location_card.setContent(text)
+
+    def refresh_library_usage(self, async_scan: bool = False) -> None:
         """Show the library folder and how much disk space it uses."""
-        from NepTrainKit.core.validation.library import ENV_VAR, get_library
+        from NepTrainKit.core.validation.library import ENV_VAR, get_library, resolve_library_root
+
+        env_override = bool(os.environ.get(ENV_VAR))
+        if not async_scan:
+            self._library_usage_token = object()
+            self._library_usage_scan_root = None
+            try:
+                library = get_library()
+                total_bytes = sum(library.usage().values())
+                self._cached_library_usage = (library.root, total_bytes)
+                headline = self.tr("{path} · {size} used").format(
+                    path=library.root, size=_format_bytes(total_bytes)
+                )
+            except Exception as error:  # noqa: BLE001 - show the problem instead of failing the page
+                self._cached_library_usage = None
+                headline = self.tr("Library unavailable: {error}").format(error=error)
+            self._apply_library_usage_content(headline, env_override=env_override)
+            return
+
+        if getattr(getattr(self.window(), "_thread_shutdown", None), "closing", False):
+            return
 
         try:
-            library = get_library()
-            text = self.tr("{path} · {size} used").format(
-                path=library.root, size=_format_bytes(sum(library.usage().values()))
+            root = resolve_library_root().resolve()
+        except Exception:  # noqa: BLE001
+            root = None
+
+        cached = self._cached_library_usage
+        if cached is not None and root is not None and cached[0] == root:
+            headline = self.tr("{path} · {size} used").format(
+                path=cached[0], size=_format_bytes(cached[1])
             )
-        except Exception as error:  # noqa: BLE001 - show the problem instead of failing the page
-            text = self.tr("Library unavailable: {error}").format(error=error)
-        if os.environ.get(ENV_VAR):
-            text += "\n" + self.tr("Overridden by the NEPTRAINKIT_LIBRARY environment variable")
         else:
-            text += "\n" + self.tr("Choose a library for models and validation results. Existing files stay in their original library.")
-        self.library_location_card.button.setEnabled(not bool(os.environ.get(ENV_VAR)))
-        self.library_location_card.setContent(text)
+            headline = str(root) if root is not None else ""
+        self._apply_library_usage_content(headline, env_override=env_override)
+
+        thread = self._library_usage_thread
+        try:
+            scan_running = thread is not None and thread.isRunning()
+        except RuntimeError:
+            self._library_usage_thread = None
+            scan_running = False
+        if scan_running and self._library_usage_scan_root == root:
+            return
+
+        token = object()
+        self._library_usage_token = token
+        self._library_usage_scan_root = root
+
+        def _scan_usage():
+            library = get_library()
+            return library.root, sum(library.usage().values())
+
+        def _apply_result(result) -> None:
+            if self._library_usage_token is not token:
+                return
+            self._library_usage_thread = None
+            self._library_usage_scan_root = None
+            library_root, total_bytes = result
+            self._cached_library_usage = (library_root, total_bytes)
+            try:
+                headline_text = self.tr("{path} · {size} used").format(
+                    path=library_root, size=_format_bytes(total_bytes)
+                )
+                self._apply_library_usage_content(
+                    headline_text, env_override=bool(os.environ.get(ENV_VAR))
+                )
+            except RuntimeError:
+                pass
+
+        def _apply_error(message: str) -> None:
+            if self._library_usage_token is not token:
+                return
+            self._library_usage_thread = None
+            self._library_usage_scan_root = None
+            self._cached_library_usage = None
+            try:
+                headline_text = self.tr("Library unavailable: {error}").format(error=message)
+                self._apply_library_usage_content(
+                    headline_text, env_override=bool(os.environ.get(ENV_VAR))
+                )
+            except RuntimeError:
+                pass
+
+        self._library_usage_thread = run_in_thread(
+            self,
+            _scan_usage,
+            on_finished=_apply_result,
+            on_error=_apply_error,
+        )
 
     def choose_library_location(self) -> None:
         """Store ``validation/library_path``; the library is created there if needed."""

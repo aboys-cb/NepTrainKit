@@ -325,6 +325,7 @@ class ValidationWorkspace(QWidget):
         self._detail_dirty = True
         self._curves_suspended = False
         self._rendering = False
+        self._loading_scorecard = False
 
         self._state = ValidationWorkspaceState()
         self._controller = ValidationController(self, self._state, service=service)
@@ -1400,12 +1401,16 @@ class ValidationWorkspace(QWidget):
         return next((r["model_id"] for r in self.model._rows if not r["is_baseline"]), None)
 
     def _load_scorecard(self, model_id=None, *, comparison_ids=None, update_detail=True, expected_hash=None):
-        self._controller.load_scorecard(
-            model_id,
-            comparison_ids=comparison_ids,
-            update_detail=update_detail,
-            expected_hash=expected_hash,
-        )
+        self._loading_scorecard = True
+        try:
+            self._controller.load_scorecard(
+                model_id,
+                comparison_ids=comparison_ids,
+                update_detail=update_detail,
+                expected_hash=expected_hash,
+            )
+        finally:
+            self._loading_scorecard = False
         if self._workspace_ready:
             self._reload_workspace()
 
@@ -1532,188 +1537,193 @@ class ValidationWorkspace(QWidget):
         if not self._workspace_ready or self._rendering:
             return
         self._rendering = True
-        models = self.comparison_curve_ids()
-        suite_id = self.current_suite_id()
-        baseline = self.service().get_suite(suite_id).get("baseline_model_id") if suite_id is not None else None
-        current = self._state.current_model_id
-        extra_models = [mid for mid in models if mid != current and mid is not None]
-        base_headers = [
-            self.tr(label)
-            for label in (
-                "Validation item",
-                "Topic",
-                "Analysis",
-                "Role",
-                "Frames",
-                "Current model metric",
-                "Status",
-            )
-        ]
-        extra_headers = []
-        for mid in extra_models:
-            idx = self.model.row_of_model(mid)
-            m_row = self.model.row(idx)
-            m_name = m_row["name"] if m_row else self.service().get_model(mid)["name"]
-            if mid == baseline:
-                m_name = self.tr("{name} (Baseline)").format(name=m_name)
-            extra_headers.append(m_name)
-
-        self.item_table.blockSignals(True)
-        focused = {
-            self.item_table.item(i.row(), 0).data(Qt.ItemDataRole.UserRole)
-            for i in self.item_table.selectionModel().selectedRows()
-            if self.item_table.item(i.row(), 0) is not None
-        }
-        self.item_table.clearSelection()
-        self.item_table.clearContents()
-        self.check_column = 7 + len(extra_models)
-        self.item_table.setColumnCount(self.check_column + 1)
-        if current is not None:
-            current_label = self._state.model_labels.get(current, "")
-            base_headers[5] = current_label.split(" / ")[-1]
-        self.item_table.setHorizontalHeaderLabels(base_headers + extra_headers + ["✓"])
-        self.item_table.horizontalHeaderItem(self.check_column).setToolTip(self.tr("Evaluate checked items"))
-        header = self.item_table.horizontalHeader()
-        # Keep model values adjacent, with run checkboxes separate from navigation.
-        model_columns = {key: column for column, key in enumerate(extra_models, 7)}
-        model_columns[current] = 5
-        ordered_columns = [model_columns[key] for key in models] or [5]
-        for position, column in enumerate([self.check_column, 0, 2, *ordered_columns, 6]):
-            header.moveSection(header.visualIndex(column), position)
-        for column in (1, 3, 4):
-            self.item_table.setColumnHidden(column, True)
-        for column in (5, 6):
-            self.item_table.setColumnHidden(column, current is None and bool(extra_models))
-        self.item_table.setColumnHidden(self.check_column, False)
-        self.item_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.item_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-
-        items = self.visible_items()
-        kinds = {item["protocol"] for item in items}
-        choices = ()
-        if len(kinds) == 1 and presentation_for(items[0]["protocol"]).choose_table_metric:
-            choices = tuple(dict.fromkeys(metric for item in items for metric in headline_metrics_for_set(item)))
-        if [self.table_metric.itemData(i) for i in range(self.table_metric.count())] != [m.key for m in choices]:
-            self.table_metric.blockSignals(True)
-            self.table_metric.clear()
-            for metric in choices:
-                label = QCoreApplication.translate("ScorecardTableModel", metric.label)
-                self.table_metric.addItem(f"{label} ({metric.unit})", userData=metric.key)
-            self.table_metric.blockSignals(False)
-        self.table_metric.setVisible(len(choices) > 1)
-        if self._focused_reference and not any(i["id"] == self._focused_reference for i in items):
-            self._focused_reference = None
-            self._set_curves_expanded(False)
-            self._sync_comparison_groups(None)
-        if not self._state.curves_expanded:
-            self.curves_hint.setText(self.tr("Click a cell to see its details"))
-            self.overview_label.setText(self.tr("Item details"))
-        self.item_table.setRowCount(len(items))
-        roles = {
-            "training": self.tr("Training regression"),
-            "development": self.tr("Development validation"),
-            "validation": self.tr("Validation (declared)"),
-            "unknown": self.tr("Not declared"),
-        }
-
-        self.sidebar_item_list.blockSignals(True)
-        self.sidebar_item_list.setRowCount(len(items))
-
-        for row, item in enumerate(items):
-            view = presentation_for(item["protocol"])
-            name = QTableWidgetItem(view.item_title(item))
-            marker = self.groups.markers.get(item["id"])
-            if marker:
-                name.setIcon(group_marker_icon(marker))
-            name.setData(Qt.ItemDataRole.UserRole, item["id"])
-            name.setToolTip(item["name"])
-            check = QTableWidgetItem()
-            check.setData(Qt.ItemDataRole.UserRole, item["id"])
-            check.setToolTip(self.tr("Evaluate checked items"))
-            check.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
-            check.setCheckState(Qt.CheckState.Checked if item["id"] in self.checked_ids else Qt.CheckState.Unchecked)
-            self.item_table.setItem(row, self.check_column, check)
-            self.item_table.setItem(row, 0, name)
-            protocol = protocol_for_set(item)
-            summary = item["summary"] or {}
-            analysis = (summary.get("analysis") or {}).get("mode")
-            mode_labels = {
-                "scan": self.tr("Reference scan"),
-                "difference": self.tr("State differences"),
-                "four_state": self.tr("Four-state response"),
-                "cross": self.tr("Cross response"),
-                "combination": self.tr("Signed combination"),
-                "slices": self.tr("Accuracy by group"),
-            }
-            role = (summary.get("analysis") or {}).get("role", item.get("provenance", {}).get("role", "unknown"))
-            metric = protocol.metric(self.table_metric.currentData()) if choices else headline_metrics_for_set(item)[0]
-            display, cur_cell = self._headline_display_for_model(current, item, metric)
-            state = self._cell_status(current, item["id"])
-            status_label = self.tr("Update needed") if state.get("previous_version") else self._status_text(state["status"])
-            values = [
-                item.get("group_name") or self.tr("Ungrouped"),
-                QCoreApplication.translate("ScorecardTableModel", metric.label) if view.choose_table_metric else mode_labels.get(analysis, protocol.title),
-                roles.get(role, role),
-                str(summary.get("frames", len(summary.get("volumes", [])))),
-                display,
-                status_label,
-            ]
-            for c, value in enumerate(values, 1):
-                entry = QTableWidgetItem(str(value))
-                entry.setData(Qt.ItemDataRole.UserRole, item["id"])
-                entry.setToolTip(str(value))
-                if c == 5 and value == "—" and cur_cell and cur_cell["status"] == "succeeded":
-                    entry.setToolTip("\n".join(translate_runtime_message(w) for w in summary.get("warnings", [])) or str(value))
-                if c == 5 and cur_cell and cur_cell.get("verdict") in ("better", "worse"):
-                    entry.setForeground(QColor(palette.PLOT_SHOW if cur_cell["verdict"] == "better" else palette.PLOT_REJECT))
-                self.item_table.setItem(row, c, entry)
-
-            for extra_idx, mid in enumerate(extra_models):
-                extra_display, extra_cell = self._headline_display_for_model(mid, item, metric)
-                extra_item = QTableWidgetItem(str(extra_display))
-                extra_item.setData(Qt.ItemDataRole.UserRole, item["id"])
-                extra_item.setToolTip(str(extra_display))
-                if extra_cell and extra_cell.get("verdict") in ("better", "worse"):
-                    extra_item.setForeground(QColor(palette.PLOT_SHOW if extra_cell["verdict"] == "better" else palette.PLOT_REJECT))
-                self.item_table.setItem(row, 7 + extra_idx, extra_item)
-
-            if item["id"] in focused:
-                self.item_table.selectionModel().select(
-                    self.item_table.model().index(row, 0),
-                    QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
+        self.item_table.setUpdatesEnabled(False)
+        self.sidebar_item_list.setUpdatesEnabled(False)
+        try:
+            models = self.comparison_curve_ids()
+            baseline = self._state.baseline_model_id
+            current = self._state.current_model_id
+            extra_models = [mid for mid in models if mid != current and mid is not None]
+            base_headers = [
+                self.tr(label)
+                for label in (
+                    "Validation item",
+                    "Topic",
+                    "Analysis",
+                    "Role",
+                    "Frames",
+                    "Current model metric",
+                    "Status",
                 )
+            ]
+            extra_headers = []
+            for mid in extra_models:
+                idx = self.model.row_of_model(mid)
+                m_row = self.model.row(idx)
+                m_name = m_row["name"] if m_row else self.service().get_model(mid)["name"]
+                if mid == baseline:
+                    m_name = self.tr("{name} (Baseline)").format(name=m_name)
+                extra_headers.append(m_name)
 
-            nav_item = QTableWidgetItem(name.text() if view.source_group else item["name"].removeprefix(values[0] + " / "))
-            if marker:
-                nav_item.setIcon(name.icon())
-            status = status_label if current is not None else ""
-            ink, fill = palette.TEXT_SECONDARY, palette.SURFACE_SUBTLE
-            if state["status"] == "succeeded":
-                ink, fill = palette.SUCCESS, palette.SUCCESS_SOFT
-            elif state["status"] == "failed":
-                ink, fill = palette.DANGER, palette.DANGER_SOFT
-            elif state["status"] == "unsupported":
-                ink, fill = palette.WARNING_STRONG, palette.WARNING_SOFT
-            count_label = self.tr("{count} frames").format(count=values[3])
-            if protocol.kind == "diagnostic":
-                count_label = self.tr("{count} scan points").format(count=len(summary.get("coordinates", [])))
-            subtitle = f"{values[0]} · {count_label}"
-            badge = view.item_badge(item)
-            nav_item.setData(Qt.ItemDataRole.UserRole + 1, (subtitle, badge, status, ink, fill))
-            nav_item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, f"{subtitle} · {badge} · {status}")
-            nav_item.setData(Qt.ItemDataRole.UserRole, item["id"])
-            nav_item.setToolTip(f"{item['name']}\n{subtitle} · {self.tr('Current model')}: {status}" if status else item["name"])
-            nav_item.setToolTip(nav_item.toolTip() + "\n" + self.tr("Double-click to evaluate missing or failed models for this item."))
-            self.sidebar_item_list.setItem(row, 0, nav_item)
-            # A native clone leaves a live PySide wrapper after Qt replaces the item.
-            self.sidebar_item_list.setItem(row, 1, QTableWidgetItem(check))
-            if item["id"] == self._focused_reference:
-                self.sidebar_item_list.setCurrentCell(row, 0)
+            self.item_table.blockSignals(True)
+            focused = {
+                self.item_table.item(i.row(), 0).data(Qt.ItemDataRole.UserRole)
+                for i in self.item_table.selectionModel().selectedRows()
+                if self.item_table.item(i.row(), 0) is not None
+            }
+            self.item_table.clearSelection()
+            self.item_table.clearContents()
+            self.check_column = 7 + len(extra_models)
+            self.item_table.setColumnCount(self.check_column + 1)
+            if current is not None:
+                current_label = self._state.model_labels.get(current, "")
+                base_headers[5] = current_label.split(" / ")[-1]
+            self.item_table.setHorizontalHeaderLabels(base_headers + extra_headers + ["✓"])
+            self.item_table.horizontalHeaderItem(self.check_column).setToolTip(self.tr("Evaluate checked items"))
+            header = self.item_table.horizontalHeader()
+            # Keep model values adjacent, with run checkboxes separate from navigation.
+            model_columns = {key: column for column, key in enumerate(extra_models, 7)}
+            model_columns[current] = 5
+            ordered_columns = [model_columns[key] for key in models] or [5]
+            for position, column in enumerate([self.check_column, 0, 2, *ordered_columns, 6]):
+                header.moveSection(header.visualIndex(column), position)
+            for column in (1, 3, 4):
+                self.item_table.setColumnHidden(column, True)
+            for column in (5, 6):
+                self.item_table.setColumnHidden(column, current is None and bool(extra_models))
+            self.item_table.setColumnHidden(self.check_column, False)
+            self.item_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+            self.item_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
 
-        self.empty_items.setText(self.tr("No matching items") if self._items else self.tr("No validation items"))
-        self.sidebar_item_list.blockSignals(False)
-        self.item_table.blockSignals(False)
-        self._rendering = False
+            items = self.visible_items()
+            kinds = {item["protocol"] for item in items}
+            choices = ()
+            if len(kinds) == 1 and presentation_for(items[0]["protocol"]).choose_table_metric:
+                choices = tuple(dict.fromkeys(metric for item in items for metric in headline_metrics_for_set(item)))
+            if [self.table_metric.itemData(i) for i in range(self.table_metric.count())] != [m.key for m in choices]:
+                self.table_metric.blockSignals(True)
+                self.table_metric.clear()
+                for metric in choices:
+                    label = QCoreApplication.translate("ScorecardTableModel", metric.label)
+                    self.table_metric.addItem(f"{label} ({metric.unit})", userData=metric.key)
+                self.table_metric.blockSignals(False)
+            self.table_metric.setVisible(len(choices) > 1)
+            if self._focused_reference and not any(i["id"] == self._focused_reference for i in items):
+                self._focused_reference = None
+                self._set_curves_expanded(False)
+                self._sync_comparison_groups(None)
+            if not self._state.curves_expanded:
+                self.curves_hint.setText(self.tr("Click a cell to see its details"))
+                self.overview_label.setText(self.tr("Item details"))
+            self.item_table.setRowCount(len(items))
+            roles = {
+                "training": self.tr("Training regression"),
+                "development": self.tr("Development validation"),
+                "validation": self.tr("Validation (declared)"),
+                "unknown": self.tr("Not declared"),
+            }
+
+            self.sidebar_item_list.blockSignals(True)
+            self.sidebar_item_list.setRowCount(len(items))
+
+            for row, item in enumerate(items):
+                view = presentation_for(item["protocol"])
+                name = QTableWidgetItem(view.item_title(item))
+                marker = self.groups.markers.get(item["id"])
+                if marker:
+                    name.setIcon(group_marker_icon(marker))
+                name.setData(Qt.ItemDataRole.UserRole, item["id"])
+                name.setToolTip(item["name"])
+                check = QTableWidgetItem()
+                check.setData(Qt.ItemDataRole.UserRole, item["id"])
+                check.setToolTip(self.tr("Evaluate checked items"))
+                check.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
+                check.setCheckState(Qt.CheckState.Checked if item["id"] in self.checked_ids else Qt.CheckState.Unchecked)
+                self.item_table.setItem(row, self.check_column, check)
+                self.item_table.setItem(row, 0, name)
+                protocol = protocol_for_set(item)
+                summary = item["summary"] or {}
+                analysis = (summary.get("analysis") or {}).get("mode")
+                mode_labels = {
+                    "scan": self.tr("Reference scan"),
+                    "difference": self.tr("State differences"),
+                    "four_state": self.tr("Four-state response"),
+                    "cross": self.tr("Cross response"),
+                    "combination": self.tr("Signed combination"),
+                    "slices": self.tr("Accuracy by group"),
+                }
+                role = (summary.get("analysis") or {}).get("role", item.get("provenance", {}).get("role", "unknown"))
+                metric = protocol.metric(self.table_metric.currentData()) if choices else headline_metrics_for_set(item)[0]
+                display, cur_cell = self._headline_display_for_model(current, item, metric)
+                state = self._cell_status(current, item["id"])
+                status_label = self.tr("Update needed") if state.get("previous_version") else self._status_text(state["status"])
+                values = [
+                    item.get("group_name") or self.tr("Ungrouped"),
+                    QCoreApplication.translate("ScorecardTableModel", metric.label) if view.choose_table_metric else mode_labels.get(analysis, protocol.title),
+                    roles.get(role, role),
+                    str(summary.get("frames", len(summary.get("volumes", [])))),
+                    display,
+                    status_label,
+                ]
+                for c, value in enumerate(values, 1):
+                    entry = QTableWidgetItem(str(value))
+                    entry.setData(Qt.ItemDataRole.UserRole, item["id"])
+                    entry.setToolTip(str(value))
+                    if c == 5 and value == "—" and cur_cell and cur_cell["status"] == "succeeded":
+                        entry.setToolTip("\n".join(translate_runtime_message(w) for w in summary.get("warnings", [])) or str(value))
+                    if c == 5 and cur_cell and cur_cell.get("verdict") in ("better", "worse"):
+                        entry.setForeground(QColor(palette.PLOT_SHOW if cur_cell["verdict"] == "better" else palette.PLOT_REJECT))
+                    self.item_table.setItem(row, c, entry)
+
+                for extra_idx, mid in enumerate(extra_models):
+                    extra_display, extra_cell = self._headline_display_for_model(mid, item, metric)
+                    extra_item = QTableWidgetItem(str(extra_display))
+                    extra_item.setData(Qt.ItemDataRole.UserRole, item["id"])
+                    extra_item.setToolTip(str(extra_display))
+                    if extra_cell and extra_cell.get("verdict") in ("better", "worse"):
+                        extra_item.setForeground(QColor(palette.PLOT_SHOW if extra_cell["verdict"] == "better" else palette.PLOT_REJECT))
+                    self.item_table.setItem(row, 7 + extra_idx, extra_item)
+
+                if item["id"] in focused:
+                    self.item_table.selectionModel().select(
+                        self.item_table.model().index(row, 0),
+                        QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
+                    )
+
+                nav_item = QTableWidgetItem(name.text() if view.source_group else item["name"].removeprefix(values[0] + " / "))
+                if marker:
+                    nav_item.setIcon(name.icon())
+                status = status_label if current is not None else ""
+                ink, fill = palette.TEXT_SECONDARY, palette.SURFACE_SUBTLE
+                if state["status"] == "succeeded":
+                    ink, fill = palette.SUCCESS, palette.SUCCESS_SOFT
+                elif state["status"] == "failed":
+                    ink, fill = palette.DANGER, palette.DANGER_SOFT
+                elif state["status"] == "unsupported":
+                    ink, fill = palette.WARNING_STRONG, palette.WARNING_SOFT
+                count_label = self.tr("{count} frames").format(count=values[3])
+                if protocol.kind == "diagnostic":
+                    count_label = self.tr("{count} scan points").format(count=len(summary.get("coordinates", [])))
+                subtitle = f"{values[0]} · {count_label}"
+                badge = view.item_badge(item)
+                nav_item.setData(Qt.ItemDataRole.UserRole + 1, (subtitle, badge, status, ink, fill))
+                nav_item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, f"{subtitle} · {badge} · {status}")
+                nav_item.setData(Qt.ItemDataRole.UserRole, item["id"])
+                nav_item.setToolTip(f"{item['name']}\n{subtitle} · {self.tr('Current model')}: {status}" if status else item["name"])
+                nav_item.setToolTip(nav_item.toolTip() + "\n" + self.tr("Double-click to evaluate missing or failed models for this item."))
+                self.sidebar_item_list.setItem(row, 0, nav_item)
+                # A native clone leaves a live PySide wrapper after Qt replaces the item.
+                self.sidebar_item_list.setItem(row, 1, QTableWidgetItem(check))
+                if item["id"] == self._focused_reference:
+                    self.sidebar_item_list.setCurrentCell(row, 0)
+
+            self.empty_items.setText(self.tr("No matching items") if self._items else self.tr("No validation items"))
+        finally:
+            self.sidebar_item_list.blockSignals(False)
+            self.item_table.blockSignals(False)
+            self.item_table.setUpdatesEnabled(True)
+            self.sidebar_item_list.setUpdatesEnabled(True)
+            self._rendering = False
         self.matrix_title.setText(self.tr("Overview") + f"  ·  {len(items)}")
         self._update_header(baseline)
         if self.role_dialog is not None and self.role_dialog.isVisible():
@@ -1955,8 +1965,8 @@ class ValidationWorkspace(QWidget):
         self._controller.sync_common_actions(update_detail=update_detail)
         if self._workspace_ready:
             self.gallery.invalidate()
-            self._render_workspace()
-            self._present_workspace()
+            if not self._loading_scorecard:
+                self._render_workspace()
 
     def _update_run_scope(self, *args):
         self._controller.update_run_scope()

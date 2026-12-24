@@ -67,7 +67,7 @@ def build_package(service, suite_id: int, model_ids=()) -> PackagePreview:
     baseline = None
     for row in service.suite_items(suite_id):
         if row["protocol"] == "diagnostic":
-            raise ValueError("无参考诊断方案暂不支持 v1 分享包，请先保存到本地；旧参考验证方案仍可分享。")
+            raise ValueError("Reference-free diagnostic plans are not supported in v1 sharing packages yet; save the plan locally instead. Reference validation suites can still be shared.")
         data = service.library.open_object(row["object_hash"]).read_bytes()
         group = row["source_ref"].get("eos_group")
         if group:
@@ -166,7 +166,7 @@ def _inspect_checked(data):
         for row in refs:
             _text(row["name"], "reference name")
             if row["protocol"] == "diagnostic":
-                raise ValueError("v1 分享包不支持无参考诊断协议。")
+                raise ValueError("v1 sharing packages do not support the reference-free diagnostic protocol.")
             protocol = get_protocol(row["protocol"], analysis=row.get("analysis"))
             # Packages contain reference inputs, which are checked again with the current protocol.
             if type(row["protocol_version"]) is not int or not 1 <= row["protocol_version"] <= protocol.version:

@@ -158,11 +158,11 @@ def test_unsupported_inputs_and_no_fake_labels(seed):
     p=AnalyticPredictor();p.is_spin_model=False
     with pytest.raises(UnsupportedDiagnostic):
         DiagnosticProtocol().evaluate(p,frames(seed,'spin_angle'))
-    with pytest.raises(ValueError,match='三维磁矩'):
+    with pytest.raises(ValueError,match='3D magnetic moments'):
         encode_experiment(Atoms('Fe',cell=[3]*3),s)
     with pytest.raises(ValueError):
         encode_experiment(seed,replace(s,axis=(0,0,0)))
-    with pytest.raises(UnsupportedDiagnostic,match='幅值'):
+    with pytest.raises(UnsupportedDiagnostic,match='magnitude'):
         DiagnosticProtocol().evaluate(AnalyticPredictor(),read_frames(encode_experiment(seed,replace(s,kind='spin_magnitude',low=.8,high=1.2,variable_moments=False))))
 
 
@@ -204,7 +204,7 @@ def test_temporary_plan_save_roundtrip_and_cache_identity(service,seed):
     assert reopened.get_suite(saved['id'])['baseline_model_id'] is None
     assert reopened.run_details(reopened.latest_run(model['id'],saved_set['id']))==service.run_details(run)
     assert experiment(reopened.set_frames(saved_set['id']))[1]==experiment(service.set_frames(benchmark['id']))[1]
-    with pytest.raises(ValueError,match='同名'):
+    with pytest.raises(ValueError,match='already exists'):
         service.save_diagnostic_plan(suite['id'],'Fe saved')
     assert counts(service)==(1,1,1)
     service.backend='other'
@@ -360,7 +360,7 @@ def test_editor_replacement_clears_stale_preview(seed,monkeypatch):
     assert widget.use_button.isEnabled()  # tilted, not exactly collinear
     straight=seed.copy();set_initial_magmoms_safe(straight,[[0,0,2],[0,0,2]])
     widget.set_seeds([straight])
-    assert not widget.use_button.isEnabled() and '平行' in widget.preview.text()
+    assert not widget.use_button.isEnabled() and 'parallel' in widget.preview.text()
     widget.close()
 
 
@@ -459,7 +459,7 @@ def test_global_response_mode_preserves_hidden_curves_and_evidence(service,seed,
     panel.diagnostic_mode.setCurrentIndex(1)
     panel.eos_cards[0].findChild(TransparentPushButton,'diagnosticEvidenceButton').click()
     evidence=panel.eos_cards[0].findChild(QTextBrowser,'diagnosticEvidence')
-    assert evidence.isVisible() and '解析导数' in evidence.toPlainText() and '差分步长' in evidence.toPlainText()
+    assert evidence.isVisible() and 'Analytic derivative' in evidence.toPlainText() and 'Derivative step' in evidence.toPlainText()
     widget.detail.groupFocused.emit("G2")
     assert panel.diagnostic_mode.currentData()=='derivative'
     assert not panel._curves[model['id']][0].isVisible()
@@ -509,7 +509,7 @@ def test_editor_selection_preserves_parameters_and_keeps_creation_visible(seed):
         widget.rows[kind][0].setChecked(True)
     assert not widget.magnetic_panel.isHidden()
     assert not widget.variable.isChecked()  # Never infer a model's magnitude support.
-    assert '跳过' in widget.preview.text()
+    assert 'skipped' in widget.preview.text()
     widget.variable.setChecked(True)
     widget.advanced_button.setChecked(True)
     QApplication.processEvents()
@@ -524,7 +524,7 @@ def test_editor_selection_preserves_parameters_and_keeps_creation_visible(seed):
     plain.arrays.pop('initial_magmoms', None)
     widget.set_seeds([plain])
     assert not widget.use_button.isEnabled()
-    assert '未提供矢量磁矩' in widget.seed_hint.text()
+    assert 'no vector magnetic moments' in widget.seed_hint.text()
     for kind in ('spin_angle', 'spin_magnitude'):
         widget.rows[kind][0].setChecked(False)
     assert widget.use_button.isEnabled()
@@ -569,7 +569,7 @@ def test_editor_imports_abacus_identity_cif_without_altering_source(tmp_path, mo
         np.testing.assert_allclose(atoms.get_scaled_positions(), [[0,0,0],[.51,.51,.51]], atol=1e-12)
         assert existing_moment_vectors(atoms, lift_scalar=False) is None
         widget.rows['spin_angle'][0].setChecked(True)
-        assert not widget.use_button.isEnabled() and '三维磁矩' in widget.preview.text()
+        assert not widget.use_button.isEnabled() and '3D magnetic moments' in widget.preview.text()
         assert path.read_bytes() == before
     finally:
         widget.close()
@@ -582,7 +582,7 @@ def test_identity_cif_fallback_keeps_other_blocks_and_rejects_ambiguous_symmetry
     path.write_text(standard + '\n' + _ABACUS_CIF)
     assert [len(a) for a in read_seed_structures(path)] == [2, 2]
     path.write_text(_ABACUS_CIF.replace("'x,y,z'", "'x,y,z'\n'-x,-y,-z'"))
-    with pytest.raises(ValueError, match='CIF 空间群'):
+    with pytest.raises(ValueError, match='CIF space-group'):
         read_seed_structures(path)
     from ase.spacegroup.spacegroup import SpacegroupNotFoundError
     path.write_text(_ABACUS_CIF.replace('data_none', 'data_none\n_space_group_name_H-M_alt invalid'))
@@ -671,7 +671,7 @@ def test_creation_save_failure_keeps_editor_and_other_trials_intact(service, see
     editor = widget.diagnostic_editor
     editor.name.setText('Original')
     editor.use_button.click()
-    assert editor.isVisible() and '同名' in editor.preview.text()
+    assert editor.isVisible() and 'already exists' in editor.preview.text()
     assert counts(service) == (1, 1, 0)
     assert list(service._temporary_suites) == [trial['id']]
     assert service.suite_sets(original['id']) == original_sets
@@ -743,7 +743,7 @@ def test_editor_structure_change_rechecks_atom_moments_and_conditions(seed):
     assert widget.atom_hint.text().startswith('Ni')
     assert not any(box.isChecked() for box in (widget.variable, widget.zero_field, widget.no_soc))
     assert widget._parameter_values() == expected
-    assert not widget.use_button.isEnabled() and '不能为零' in widget.preview.text()
+    assert not widget.use_button.isEnabled() and 'cannot be zero' in widget.preview.text()
     widget.seed_combo.setCurrentIndex(0)
     assert widget.use_button.isEnabled() and not widget.variable.isChecked()
     for box in (widget.variable, widget.zero_field, widget.no_soc):
@@ -754,7 +754,7 @@ def test_editor_structure_change_rechecks_atom_moments_and_conditions(seed):
     assert widget.atom.value() == 1 and widget.atom_hint.text() == 'Co'
     assert not any(box.isChecked() for box in (widget.variable, widget.zero_field, widget.no_soc))
     assert not widget.use_button.isEnabled() and not widget.temporary_button.isEnabled()
-    assert '未提供矢量磁矩' in widget.seed_hint.text()
+    assert 'no vector magnetic moments' in widget.seed_hint.text()
     widget.rows['spin_angle'][0].setChecked(False)
     widget.rows['spin_magnitude'][0].setChecked(False)
     assert widget.use_button.isEnabled()
@@ -830,3 +830,96 @@ def test_diagnostic_subplots_also_default_to_wheel_scrolling(service, seed):
     np.testing.assert_allclose(plot.viewRange(), before)
     assert scroll.value() > 50
     panel.close(); panel.deleteLater()
+
+
+def test_diagnostic_ui_and_reports_have_zero_chinese_in_english_and_localize_in_chinese(service, seed):
+    import re
+    from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QTextBrowser
+    from NepTrainKit import i18n
+    from NepTrainKit.ui.views.model_library import ModelLibraryWidget
+    from NepTrainKit.ui.widgets.diagnostic_editor import DiagnosticEditor
+
+    han = re.compile(r"[\u4e00-\u9fff]")
+    app = QApplication.instance() or QApplication([])
+    model = service.capture_model(ModelDraft(b"nep4_spin3 1 Fe\n", "/test/nep.txt"), temporary=True)
+    suite = service.create_diagnostic_plan(
+        "Fe",
+        [(seed, DiagnosticSpec()), (seed, DiagnosticSpec(kind="displacement", low=-0.1, high=0.1, derivative_step=0.01))],
+        temporary=True,
+    )
+    service.run_suite(model["id"], suite["id"])
+
+    try:
+        # English UI: zero Chinese residue across editor, workbench, and diagnostic evidence.
+        i18n.install_translator(app, "en_US")
+        editor = DiagnosticEditor()
+        editor.set_seeds([seed])
+        texts = [
+            editor.use_button.text(),
+            editor.temporary_button.text(),
+            editor.load_button.text(),
+            editor.reset_button.text(),
+            editor.seed_hint.text(),
+            editor.atom_hint.text(),
+            editor.preview.text(),
+            *(lbl.text() for lbl in editor.findChildren(QLabel)),
+            *(btn.text() for btn in editor.findChildren(QPushButton)),
+        ]
+        assert not any(han.search(t) for t in texts), [t for t in texts if han.search(t)]
+        editor.close()
+
+        widget = ModelLibraryWidget(service=service)
+        widget.open_scorecard(suite["id"], model["id"])
+        en_texts = [
+            widget.suite_combo.currentText(),
+            widget.diagnostic_action.text(),
+            widget.edit_diagnostic_action.text(),
+            widget.save_plan_action.text(),
+            widget.save_action.text(),
+            widget.run_selected_button.text(),
+            widget.run_current_action.text(),
+            widget.run_all_action.text(),
+            widget.curves_button.text(),
+            widget.retry_button.text(),
+            widget.detail.verdict_heading.text(),
+            widget.detail.inspector_sample_button.text(),
+            *(widget.scope_combo.itemText(i) for i in range(widget.scope_combo.count())),
+            *(widget.property_combo.itemText(i) for i in range(widget.property_combo.count())),
+            widget.detail.title_label.text(),
+            widget.detail.info_label.text(),
+            *(ev.toPlainText() for ev in widget.detail.findChildren(QTextBrowser, "diagnosticEvidence")),
+        ]
+        assert not any(han.search(t) for t in en_texts), [t for t in en_texts if han.search(t)]
+        assert widget.suite_combo.currentText() == "Fe · Temporary"
+        widget.close()
+
+        # Chinese UI: natural Chinese translations across editor, workbench, and evidence.
+        i18n.install_translator(app, "zh_CN")
+        zh_editor = DiagnosticEditor()
+        zh_editor.set_seeds([seed])
+        assert zh_editor.use_button.text() == "创建并保存"
+        assert zh_editor.temporary_button.text() == "仅临时试用"
+        assert "体积响应" in [row[0].text() for row in zh_editor.rows.values()]
+        assert "含矢量磁矩" in zh_editor.seed_hint.text()
+        straight = seed.copy()
+        set_initial_magmoms_safe(straight, [[0, 0, 2], [0, 0, 2]])
+        zh_editor.rows["spin_angle"][0].setChecked(True)
+        zh_editor.axis.setCurrentIndex(2)
+        zh_editor.set_seeds([straight])
+        assert "旋转轴与目标磁矩平行" in zh_editor.preview.text()
+        zh_editor.close()
+
+        zh_widget = ModelLibraryWidget(service=service)
+        zh_widget.open_scorecard(suite["id"], model["id"])
+        assert zh_widget.suite_combo.currentText() == "Fe · 临时"
+        assert zh_widget.diagnostic_action.text() == "新建无参考诊断…"
+        assert zh_widget.run_selected_button.text() == "验证所选势"
+        assert zh_widget.detail.verdict_heading.text() == "分层诊断与比较结论"
+        assert zh_widget.detail.inspector_sample_button.text() == "送入卡片工作流补采样"
+        ev_text = zh_widget.detail.findChildren(QTextBrowser, "diagnosticEvidence")[0].toPlainText()
+        assert "能量—广义力一致性" in ev_text
+        assert "解析导数" in ev_text
+        assert "通过" in ev_text
+        zh_widget.close()
+    finally:
+        i18n.install_translator(app, "en_US")

@@ -126,6 +126,8 @@ class ScorecardTableModel(QAbstractTableModel):
             "virial_rmse": self.tr("Virial RMSE"),
             "response_rmse": self.tr("Response RMSE"),
             "max_response_error": self.tr("Max response error"),
+            "energy_span": self.tr("Response energy span"),
+            "check_failures": self.tr("Consistency check failures"),
         }
         return labels.get(column.get("metric"), column["label"])
 
@@ -240,9 +242,9 @@ class GroupMetricsTableModel(QAbstractTableModel):
         if orientation != Qt.Orientation.Horizontal or role != Qt.ItemDataRole.DisplayRole:
             return None
         if section == 0:
-            return "诊断实验" if self.kind == "diagnostic" else self.tr("Reference group")
+            return self.tr("Diagnostic experiment") if self.kind == "diagnostic" else self.tr("Reference group")
         if section == len(self._metrics) + 1:
-            return "运行状态" if self.kind == "diagnostic" else self.tr("Status")
+            return self.tr("Run status") if self.kind == "diagnostic" else self.tr("Status")
         if not 1 <= section <= len(self._metrics):
             return None
         metric = self._metrics[section - 1]
@@ -256,6 +258,14 @@ class GroupMetricsTableModel(QAbstractTableModel):
         if index.column() == 0:
             if role == Qt.ItemDataRole.DisplayRole:
                 name = presentation_for(benchmark["protocol"]).item_title(benchmark)
+                if benchmark["protocol"] == "diagnostic":
+                    kind = (benchmark.get("summary") or {}).get("kind")
+                    name = {
+                        "volume": self.tr("Volume response"),
+                        "displacement": self.tr("Local displacement"),
+                        "spin_angle": self.tr("Local spin rotation"),
+                        "spin_magnitude": self.tr("Local spin magnitude"),
+                    }.get(kind, name)
                 return f"G{index.row() + 1} · {name}"
             if role == Qt.ItemDataRole.ToolTipRole:
                 return benchmark["name"]
@@ -490,7 +500,7 @@ class RunDetailPanel(QWidget):
         verdict_layout = QVBoxLayout(self.verdict_card)
         verdict_layout.setContentsMargins(10, 8, 10, 8)
         verdict_layout.setSpacing(4)
-        self.verdict_heading = BodyLabel("分层诊断与比较结论", self.verdict_card)
+        self.verdict_heading = BodyLabel(self.tr("Layered diagnosis and comparison verdict"), self.verdict_card)
         v_font = self.verdict_heading.font()
         v_font.setBold(True)
         self.verdict_heading.setFont(v_font)
@@ -503,7 +513,7 @@ class RunDetailPanel(QWidget):
         verdict_actions = QHBoxLayout()
         verdict_actions.setSpacing(6)
         self.inspector_sample_button = PushButton(
-            QIcon(":/images/src/images/make.svg"), "送入卡片工作流补采样", self.verdict_card
+            QIcon(":/images/src/images/make.svg"), self.tr("Send to card workflow for sampling"), self.verdict_card
         )
         self.inspector_sample_button.setToolTip(self.tr("Create sampling workflow"))
         self.inspector_sample_button.clicked.connect(self._emit_active_sampling)
@@ -775,13 +785,17 @@ class RunDetailPanel(QWidget):
         header_view.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
         self.multi_model_table.setColumnWidth(0, 170)
         rows_data = []
+        diagnostic_labels = {
+            "energy_span": self.tr("Response energy span"),
+            "check_failures": self.tr("Consistency check failures"),
+        }
         for metric in protocol.metrics:
             values = []
             for _, _, run, _ in entries:
                 value = (run.get("metrics") or {}).get(metric.key) if run and run["status"] == "succeeded" else None
                 values.append(format_metric(value, metric.better) if value is not None else "—")
             if metric.headline or any(v != "—" for v in values):
-                label = self.tr(metric.label) + (f" ({metric.unit})" if metric.unit else "")
+                label = diagnostic_labels.get(metric.key, self.tr(metric.label)) + (f" ({metric.unit})" if metric.unit else "")
                 rows_data.append((label, values))
         if protocol_kind == "eos":
             for key, label in (("v0", "V₀ (Å³/atom)"), ("b0_gpa", "B₀ (GPa)")):
@@ -1169,12 +1183,12 @@ class ModelLibraryWidget(QWidget):
         self.refresh_button.setToolTip(self.tr("Refresh"))
         self.refresh_button.setAccessibleName(self.tr("Refresh"))
         self.refresh_button.clicked.connect(lambda: self.refresh())
-        self.diagnostic_action = Action(FluentIcon.ADD.icon(color=palette.ACCENT), "新建无参考诊断…", self)
+        self.diagnostic_action = Action(FluentIcon.ADD.icon(color=palette.ACCENT), self.tr("New reference-free diagnostic…"), self)
         self.edit_diagnostic_action = Action(
-            FluentIcon.EDIT.icon(color=palette.ACCENT), "编辑所选诊断实验的副本…", self
+            FluentIcon.EDIT.icon(color=palette.ACCENT), self.tr("Edit copy of selected diagnostic…"), self
         )
         self.edit_diagnostic_action.triggered.connect(self.edit_diagnostic_plan)
-        self.save_plan_action = Action(FluentIcon.SAVE.icon(color=palette.ACCENT), "保存诊断方案…", self)
+        self.save_plan_action = Action(FluentIcon.SAVE.icon(color=palette.ACCENT), self.tr("Save diagnostic plan…"), self)
         self.diagnostic_action.triggered.connect(self.show_diagnostic_editor)
         self.save_plan_action.triggered.connect(self.save_diagnostic_plan)
         self.import_action = Action(
@@ -1203,7 +1217,7 @@ class ModelLibraryWidget(QWidget):
         self.export_package_action.triggered.connect(lambda: self.export_validation_package())
         self.star_action = Action(FluentIcon.HEART.icon(color=palette.PLOT_SELECTED), self.tr("Star"), self)
         self.star_action.setCheckable(True)
-        self.save_action = Action(QIcon(":/images/src/images/save.svg"), "保存势版本到项目…", self)
+        self.save_action = Action(QIcon(":/images/src/images/save.svg"), self.tr("Save model version to project…"), self)
         self.save_action.setToolTip(
             self.tr("Saves the model version to the project; the diagnostic plan is not saved")
         )
@@ -1216,14 +1230,14 @@ class ModelLibraryWidget(QWidget):
             + self.tr("Set a saved version to compare model improvements and regressions.")
         )
         self.baseline_button.setAccessibleName(self.tr("Set baseline model"))
-        self.run_selected_button = PrimarySplitPushButton(FluentIcon.PLAY, "验证所选势", self)
+        self.run_selected_button = PrimarySplitPushButton(FluentIcon.PLAY, self.tr("Validate selected models"), self)
         self.run_selected_button.setToolTip(
             self.tr("Runs the current model and the ticked comparison models; hiding a curve does not untick it.")
         )
         self.run_selected_button.clicked.connect(self._on_run_clicked)
         self.run_menu = QMenu(self)
-        self.run_current_action = Action(FluentIcon.PLAY, "仅验证当前势", self)
-        self.run_all_action = Action(FluentIcon.PLAY, "验证全库兼容势（含其他项目）", self)
+        self.run_current_action = Action(FluentIcon.PLAY, self.tr("Validate current model only"), self)
+        self.run_all_action = Action(FluentIcon.PLAY, self.tr("Validate all compatible models in library (all projects)"), self)
         self.run_current_action.triggered.connect(self.run_current)
         self.run_all_action.triggered.connect(self.run_all)
         self.run_menu.addAction(self.run_current_action)
@@ -1249,12 +1263,12 @@ class ModelLibraryWidget(QWidget):
         self.run_selected_button.setFlyout(self.run_menu)
         self.scope_combo = ComboBox(self)
         for label, scope in (
-            ("当前性质 · 全部组", "property"),
-            ("当前性质 · 选中组", "selection"),
-            ("整个方案 · 所有性质", "suite"),
+            (self.tr("Current property · All groups"), "property"),
+            (self.tr("Current property · Selected groups"), "selection"),
+            (self.tr("Entire plan · All properties"), "suite"),
         ):
             self.scope_combo.addItem(label, userData=scope)
-        self.scope_combo.setAccessibleName("验证范围")
+        self.scope_combo.setAccessibleName(self.tr("Validation scope"))
         self.scope_combo.setToolTip(
             self.tr(
                 "This scope applies to the selected, current, and library-wide runs alike. Focus a group by enlarging its chart or by selecting rows in the detail table."
@@ -1278,13 +1292,13 @@ class ModelLibraryWidget(QWidget):
         self.tolerance_label.setWordWrap(True)
         self.tolerance_label.setStyleSheet(f"color:{palette.TEXT_SECONDARY};")
         self.tolerance_label.hide()
-        self.curves_button = PushButton(FluentIcon.VIEW, "查看曲线", self)
+        self.curves_button = PushButton(FluentIcon.VIEW, self.tr("Show curves"), self)
         self.curves_button.setCheckable(True)
         self.curves_button.toggled.connect(self._toggle_curves)
 
         self.property_combo = ComboBox(self)
         self.property_combo.currentIndexChanged.connect(lambda *_: self._load_groups())
-        self.property_combo.setAccessibleName("验证性质")
+        self.property_combo.setAccessibleName(self.tr("Validation property"))
         self._layout_model_controls(controls)
         self.all_groups_button = TransparentPushButton(self.tr("Show all groups"), self)
         self.all_groups_button.clicked.connect(self._select_all_groups)
@@ -1318,7 +1332,7 @@ class ModelLibraryWidget(QWidget):
         self.run_summary = CaptionLabel(self)
         self.run_summary.setWordWrap(True)
         self.run_summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.retry_button = TransparentPushButton(FluentIcon.SYNC, "重试失败项", self)
+        self.retry_button = TransparentPushButton(FluentIcon.SYNC, self.tr("Retry failed"), self)
         self.retry_button.clicked.connect(self.retry_failed)
         self.retry_button.hide()
         status_row.addWidget(self.run_summary, 1)
@@ -1345,12 +1359,12 @@ class ModelLibraryWidget(QWidget):
         self.curves_placeholder = QWidget(self)
         placeholder = QVBoxLayout(self.curves_placeholder)
         placeholder.addStretch()
-        self.overview_label = BodyLabel("选择方案与势版本", self.curves_placeholder)
+        self.overview_label = BodyLabel(self.tr("Select a plan and model version"), self.curves_placeholder)
         self.overview_label.setWordWrap(True)
         self.overview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         placeholder.addWidget(self.overview_label)
         hint = CaptionLabel(
-            "选择方案和势版本后，点击“查看曲线”读取已有结果；验证计算需手动运行。",
+            self.tr('Select a plan and model version, then click "Show curves" to load existing results; validation runs must be started manually.'),
             self.curves_placeholder,
         )
         hint.setWordWrap(True)
@@ -1393,7 +1407,7 @@ class ModelLibraryWidget(QWidget):
     def _sync_curve_visibility(self):
         expanded = self.curves_button.isChecked()
         editing = not self.editor_scroll.isHidden()
-        self.curves_button.setText("收起曲线" if expanded else "查看曲线")
+        self.curves_button.setText(self.tr("Hide curves") if expanded else self.tr("Show curves"))
         self.detail.setVisible(expanded and not editing)
         self.curves_placeholder.setVisible(not expanded and not editing)
 
@@ -1481,7 +1495,12 @@ class ModelLibraryWidget(QWidget):
         self.suite_combo.blockSignals(True)
         self.suite_combo.clear()
         for suite in suites:
-            self.suite_combo.addItem(suite["name"], userData=suite["id"])
+            label = (
+                self.tr("{name} · Temporary").format(name=suite["name"].removesuffix(" · Temporary"))
+                if suite.get("temporary")
+                else suite["name"]
+            )
+            self.suite_combo.addItem(label, userData=suite["id"])
         ids = [suite["id"] for suite in suites]
         if ids:
             self.suite_combo.setCurrentIndex(ids.index(suite_id) if suite_id in ids else 0)
@@ -1508,7 +1527,7 @@ class ModelLibraryWidget(QWidget):
             self.property_combo.addItem(
                 {
                     "eos": "EOS",
-                    "diagnostic": "无参考诊断",
+                    "diagnostic": self.tr("Reference-free diagnostic"),
                     "response": self.tr("Reference response analysis"),
                 }.get(kind, self.tr("Energy / force / virial")),
                 userData=kind,
@@ -1601,7 +1620,9 @@ class ModelLibraryWidget(QWidget):
     ) -> None:
         """Show ``suite_id`` (``None``: the last used suite) with ``model_id`` selected."""
         if self._run_task is not None:
-            MessageManager.send_info_message("验证正在运行，请完成或停止后再切换方案与势版本。")
+            MessageManager.send_info_message(
+                self.tr("Validation is running; finish or stop it before switching plans or model versions.")
+            )
             return
         if self._library_root is not None and self._library_root != self.service().library.root:
             self.refresh()
@@ -1657,7 +1678,7 @@ class ModelLibraryWidget(QWidget):
         if hidden:
             return self.tr("No compatible model · {count} hidden").format(count=hidden)
         return (
-            "选择势版本后运行"
+            self.tr("Select a model version to run")
             if any(b["protocol"] == "diagnostic" for b in self._benchmarks)
             else self.tr("Reference preview only")
         )
@@ -1665,7 +1686,7 @@ class ModelLibraryWidget(QWidget):
     def _model_combo_hint(self) -> str:
         hidden = self._hidden_model_count()
         if hidden:
-            elements = "、".join("/".join(item["elements"]) for item in self._benchmarks if item["elements"])
+            elements = self.tr(", ").join("/".join(item["elements"]) for item in self._benchmarks if item["elements"])
             return self.tr(
                 "{count} model(s) were left out because their elements do not cover this plan ({elements}). "
                 "Switch plan, or validate them against a plan covering their elements."
@@ -1790,7 +1811,7 @@ class ModelLibraryWidget(QWidget):
             has_suite and not diagnostic and bool(self.metrics_model.benchmarks) and self._run_task is None
         )
         self.export_package_action.setToolTip(
-            "无参考诊断分享将在下一阶段支持；当前可保存本地方案。"
+            self.tr("Sharing reference-free diagnostics will be supported in a future release; save the plan locally for now.")
             if diagnostic
             else self.export_package_action.text()
         )
@@ -1919,7 +1940,9 @@ class ModelLibraryWidget(QWidget):
         ready = self.diagnostic_editor.use_button.isEnabled() if editing else temporary
         self.save_plan_action.setEnabled(ready and self._run_task is None)
         self.save_plan_action.setToolTip(
-            "保存当前编辑的诊断方案（结构与参数）" if editing else "保存临时诊断方案及已有结果"
+            self.tr("Save the diagnostic plan currently being edited (structure and parameters)")
+            if editing
+            else self.tr("Save the temporary diagnostic plan and existing results")
         )
         self.toolbarContextChanged.emit()
 
@@ -1939,7 +1962,7 @@ class ModelLibraryWidget(QWidget):
                 if item["protocol"] == "diagnostic"
             ]
             if not experiments:
-                raise ValueError("请先选择或放大一项无参考诊断实验。")
+                raise ValueError("Select or focus a reference-free diagnostic experiment first.")
             self.diagnostic_editor.load_experiments(self.suite_combo.currentText(), experiments)
             self.show_diagnostic_editor()
         except ValueError as exc:
@@ -1957,9 +1980,11 @@ class ModelLibraryWidget(QWidget):
             self._expand_curves()
             self.refresh(suite["id"])
             if not temporary:
-                MessageManager.send_success_message("诊断方案已保存，重启后可继续使用；运行结果将自动保存。")
+                MessageManager.send_success_message(
+                    self.tr("Diagnostic plan saved. It will remain available after restart, and run results are saved automatically.")
+                )
         except Exception as exc:
-            self.diagnostic_editor.preview.setText(str(exc))
+            self.diagnostic_editor.preview.setText(translate_runtime_message(exc))
             MessageManager.send_error_message(str(exc))
 
     def save_diagnostic_plan(self):
@@ -1969,15 +1994,23 @@ class ModelLibraryWidget(QWidget):
             return
         if self._run_task is not None or self.current_suite_id() is None or self.current_suite_id() >= 0:
             return
-        box = GetStrMessageBox(self.window(), "保存为新的诊断方案；不会覆盖已有方案或基准势。")
-        box.lineEdit.setText(self.suite_combo.currentText().removesuffix(" · 临时"))
+        box = GetStrMessageBox(
+            self.window(),
+            self.tr("Save as a new diagnostic plan; existing plans and baseline models will not be overwritten."),
+        )
+        base_name = (
+            self.suite_combo.currentText()
+            .removesuffix(self.tr("{name} · Temporary").format(name=""))
+            .removesuffix(" · Temporary")
+        )
+        box.lineEdit.setText(base_name)
         if not box.exec():
             return
         try:
             suite = self.service().save_diagnostic_plan(self.current_suite_id(), box.lineEdit.text())
             Config.set("validation", CONFIG_SUITE, suite["id"])
             self.refresh(suite["id"])
-            MessageManager.send_success_message("诊断方案及已有运行结果已保存。")
+            MessageManager.send_success_message(self.tr("Diagnostic plan and existing run results saved."))
         except Exception as exc:
             MessageManager.send_error_message(str(exc))
 
@@ -2391,8 +2424,10 @@ class ModelLibraryWidget(QWidget):
         self._failed_jobs = []
         self._failed_context = (self._library_root, self.current_suite_id())
         self._run_total = len(jobs)
-        self._run_label = (
-            f"{self.suite_combo.currentText()} · {len({m for m, _ in jobs})} 个势 × {len({s for _, s in jobs})} 项实验"
+        self._run_label = self.tr("{suite} · {models} models × {experiments} experiments").format(
+            suite=self.suite_combo.currentText(),
+            models=len({m for m, _ in jobs}),
+            experiments=len({s for _, s in jobs}),
         )
 
         def evaluate_all():
@@ -2449,10 +2484,18 @@ class ModelLibraryWidget(QWidget):
             for status in ("succeeded", "failed", "unsupported")
         }
         self._failed_jobs = [job for job, run in self._run_records if run["status"] == "failed" and run.get("retryable", True)]
-        heading = "已停止" if task and task.outcome == "canceled" else "运行结束"
-        summary = (
-            f"{heading} · {self._run_label} · 完成 {len(self._run_records)}/{self._run_total} · "
-            f"计算成功 {counts['succeeded']} / 失败 {counts['failed']} / 不支持 {counts['unsupported']}"
+        heading = self.tr("Stopped") if task and task.outcome == "canceled" else self.tr("Finished")
+        summary = self.tr(
+            "{heading} · {label} · Completed {done}/{total} · "
+            "Succeeded {succeeded} / Failed {failed} / Unsupported {unsupported}"
+        ).format(
+            heading=heading,
+            label=self._run_label,
+            done=len(self._run_records),
+            total=self._run_total,
+            succeeded=counts["succeeded"],
+            failed=counts["failed"],
+            unsupported=counts["unsupported"],
         )
         errors = [
             f"{self._run_names[job]}: {translate_runtime_message(run['error'])}"
@@ -2461,7 +2504,12 @@ class ModelLibraryWidget(QWidget):
         ]
         if task and task.outcome == "failed":
             errors.append(task.error_message)
-        self.run_summary.setText(summary + ("\n" + errors[0] if errors else " · 计算成功不代表诊断通过"))
+        if errors:
+            self.run_summary.setText(f"{summary}\n{errors[0]}")
+        else:
+            self.run_summary.setText(
+                self.tr("{summary} · Succeeded does not mean diagnostic passed").format(summary=summary)
+            )
         self.run_summary.setToolTip("\n".join(errors))
         self.diagnostic_editor.setEnabled(True)
         self.suite_combo.setEnabled(True)

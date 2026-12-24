@@ -445,6 +445,136 @@ def _runtime_message_catalog() -> None:
         "RuntimeMessage",
         "CellStrain output-count preview disagrees with generation.",
     )
+    # Reference-free diagnostic, validation package, and validation service errors.
+    QCoreApplication.translate("RuntimeMessage", "Choose a supported diagnostic type.")
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Parameters and direction must be finite numbers, and the direction cannot be zero.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "The scan range must include the initial state, with the lower bound smaller than the upper bound.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "The number of sample points must be between 3 and 101.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "The derivative step and absolute tolerance must be positive, and the relative tolerance must be within [0, 1].",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "The input structure is empty or contains non-finite coordinates.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Periodic structures require a nonsingular cell.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "The target atom index is out of range.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Volume scans require a valid cell and a positive volume scale factor.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Magnetic diagnostics require explicit 3D magnetic moments, and the target atom moment cannot be zero.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "The rotation axis is parallel to the target magnetic moment; choose another rotation axis.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Moment magnitude scaling must be non-negative, and the derivative step must be less than 1.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "CIF space-group information is incomplete or invalid and cannot be completed safely; provide a space-group number or name.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Each diagnostic experiment must have exactly one fixed initial structure.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Diagnostic parameters are missing. Create the experiment via New reference-free diagnostic.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "The model returned an unexpected number of energies or non-finite values.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "This model does not support magnetic inputs and cannot run spin-response diagnostics.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Magnetic models require explicit 3D magnetic moments; default moments are never filled in automatically.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Variable magnetic moment magnitude support has not been declared for this model; the magnitude experiment was skipped.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "The model returned non-finite forces, virials, or magnetic forces.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "The finite-difference derivative is not finite; adjust the step size or narrow the scan range.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Reference-free diagnostic plans are not supported in v1 sharing packages yet; save the plan locally instead. Reference validation suites can still be shared.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "v1 sharing packages do not support the reference-free diagnostic protocol.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Validation currently supports NEP models only.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Provide a local NEP file or a directory containing nep.txt.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Enter a plan name and select at least one experiment.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Select a temporary diagnostic plan and enter a new name.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "A plan with this name already exists; choose a different name.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Selected experiments have different initial structures or shared conditions; focus one experiment before editing a copy.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "This experiment uses a custom direction; the editor currently supports +X, +Y, and +Z directions only.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Enter a plan name and choose an initial structure.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Select at least one experiment.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Select or focus a reference-free diagnostic experiment first.",
+    )
 
 
 def _card_operation_error_catalog() -> None:

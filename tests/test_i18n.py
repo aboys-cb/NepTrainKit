@@ -968,15 +968,13 @@ def test_dynamic_card_validation_errors_use_complete_templates(language):
 
 
 def test_distribution_plot_labels_use_chinese_catalog():
-    from NepTrainKit.ui.canvas.pyqtgraph.distribution import _tr as pg_tr
-    from NepTrainKit.ui.canvas.vispy.distribution import _tr as vispy_tr
+    from NepTrainKit.ui.canvas.qpainter.distribution import _tr as qpainter_tr
 
     app = QApplication.instance() or QApplication([])
     i18n.install_translator(app, "zh_CN")
-    for translate in (pg_tr, vispy_tr):
-        assert translate("Count") == "数量"
-        assert translate("value") == "数值"
-        assert translate("Groups: {count}").format(count=3) == "组数：3"
+    assert qpainter_tr("Count") == "数量"
+    assert qpainter_tr("value") == "数值"
+    assert qpainter_tr("Groups: {count}").format(count=3) == "组数：3"
 
 
 @pytest.mark.parametrize("language", ["en_US", "zh_CN"])

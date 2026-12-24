@@ -16171,6 +16171,16 @@ Baseline model: {baseline}</source>
         <source>{count} structures repeat the reference. Adjust the range or point count and run again.</source>
         <translation>有 {count} 个结构与参考数据重复，请调整范围或点数后重新运行。</translation>
     </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="283" />
+        <source>AI Assistant (L1)</source>
+        <translation>AI 助手（L1）</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="287" />
+        <source>Generate a prompt pack or validate and import an AI workflow reply</source>
+        <translation>生成提示包，或校验并导入 AI 返回的工作流</translation>
+    </message>
 </context>
 <context>
     <name>MakeDataWorkspace</name>
@@ -31518,6 +31528,21 @@ Magnetic: {magnetic}</source>
         <source>Ward (μeV/atom): {valid}/{total} calculable. Small residuals at weak A and P give limited evidence about SOC response.</source>
         <translation>Ward（μeV/atom）：{total} 帧中 {valid} 帧可计算。A 和 P 都很小时，小残差对 SOC 响应的判别力有限。</translation>
     </message>
+    <message>
+        <location filename="../ui/pages/training_set_audit.py" line="266" />
+        <source>AI Workflow Prompt</source>
+        <translation>AI 工作流提示包</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/training_set_audit.py" line="270" />
+        <source>Generate a privacy-redacted AI prompt pack from this audit summary</source>
+        <translation>基于当前评估摘要生成脱敏的 AI 提示包</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/training_set_audit.py" line="5003" />
+        <source>Run Training Set Audit before generating an AI prompt pack.</source>
+        <translation>请先运行训练集评估，再生成 AI 提示包。</translation>
+    </message>
 </context>
 <context>
     <name>TrainingSetAuditWindow</name>
@@ -34963,6 +34988,234 @@ Validation records to delete: {runs}</source>
     <message>
         <source>Check results will appear after running.</source>
         <translation>运行后显示检查结果。</translation>
+    </message>
+</context>
+<context>
+    <name>AIPromptPackDialog</name>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="88" />
+        <source>AI Workflow Assistant (L1)</source>
+        <translation>AI 工作流助手（L1）</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="104" />
+        <source>AI Workflow Assistant (Zero-Config L1)</source>
+        <translation>AI 工作流助手（零配置 L1）</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="106" />
+        <source>Generate a privacy-redacted prompt pack for any web AI chat, then validate and preview the returned workflow before importing.</source>
+        <translation>生成脱敏提示包粘贴到任意网页 AI 对话，再将返回的工作流校验并预览后安全导入。</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="121" />
+        <source>Generate Prompt Pack</source>
+        <translation>生成提示包</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="122" />
+        <source>Validate &amp; Import AI Reply</source>
+        <translation>校验并导入 AI 回复</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="129" />
+        <source>Close</source>
+        <translation>关闭</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="155" />
+        <source>Workflow goal (optional)</source>
+        <translation>工作流目标（可选）</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="159" />
+        <source>Describe target chemistry, defects, spin states, or dataset gaps...</source>
+        <translation>描述目标化学体系、缺陷、自旋态或训练集缺口……</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="165" />
+        <source>Structure budget (optional)</source>
+        <translation>结构数量预算（可选）</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="168" />
+        <source>Auto</source>
+        <translation>自动</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="173" />
+        <source>Seed hint (optional)</source>
+        <translation>初始结构提示（可选）</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="177" />
+        <source>e.g. 2-atom Si diamond cell or FeNi FCC cell</source>
+        <translation>例如：2 原子 Si 金刚石原胞或 FeNi FCC 晶胞</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="181" />
+        <source>Prompt language</source>
+        <translation>提示词语言</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="183" />
+        <source>Chinese</source>
+        <translation>中文</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="184" />
+        <source>English</source>
+        <translation>英文</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="203" />
+        <source>Card focus areas</source>
+        <translation>卡片方向筛选</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="209" />
+        <source>Lattice</source>
+        <translation>晶格</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="210" />
+        <source>Defect</source>
+        <translation>缺陷</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="211" />
+        <source>Alloy</source>
+        <translation>合金</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="212" />
+        <source>Magnetism</source>
+        <translation>磁性</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="213" />
+        <source>Solvation</source>
+        <translation>溶剂化</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="214" />
+        <source>Filter</source>
+        <translation>筛选</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="235" />
+        <source>Copy and paste this prompt into any web AI chat, then switch to the next tab to validate and import the reply.</source>
+        <translation>复制此提示词粘贴到任意网页 AI 对话工具，再切换到下一页校验并导入回复。</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="243" />
+        <source>Copy Prompt</source>
+        <translation>复制提示词</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="262" />
+        <source>Paste the full AI reply (Markdown prose and JSON code blocks are supported)</source>
+        <translation>粘贴完整的 AI 回复（支持包含 Markdown 说明与 JSON 代码块）</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="267" />
+        <source>Paste from Clipboard</source>
+        <translation>从剪贴板粘贴</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="272" />
+        <source>Clear</source>
+        <translation>清空</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="286" />
+        <source>Paste the AI response containing a workflow_schema: 2 JSON block here...</source>
+        <translation>在此粘贴包含 workflow_schema: 2 JSON 代码块的 AI 回复……</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="296" />
+        <source>Validate &amp; Preview</source>
+        <translation>校验并预览</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="301" />
+        <source>Estimated input structures</source>
+        <translation>预计输入结构数</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="307" />
+        <source>Not validated yet</source>
+        <translation>尚未校验</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="322" />
+        <source>Validation status, planned stages, estimated output scale, and safety warnings will appear here.</source>
+        <translation>校验状态、计划阶段、预计输出规模与安全告警将显示在此处。</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="331" />
+        <source>Replace existing workspace cards</source>
+        <translation>替换当前工作区卡片</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="338" />
+        <source>Copy the validated workflow JSON and paste it in Make Dataset (Ctrl+V) or import it via AI Assistant (L1).</source>
+        <translation>复制已校验的工作流 JSON，在 Make Dataset 中按 Ctrl+V 粘贴或通过 AI 助手（L1）导入。</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="348" />
+        <source>Copy Validated Workflow JSON</source>
+        <translation>复制已校验的工作流 JSON</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="356" />
+        <source>Import to Make Dataset</source>
+        <translation>导入到 Make Dataset</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="430" />
+        <source>Privacy redacted: paths, project names, and coordinates stripped · Audit summary attached ({count} structures, elements: {elements})</source>
+        <translation>已隐私脱敏：已剥离路径、项目名与坐标 · 已附带审计摘要（{count} 个结构，元素：{elements}）</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="436" />
+        <source>Privacy redacted: local paths, project names, and atomic coordinates are never included · No Audit summary attached</source>
+        <translation>已隐私脱敏：绝不包含本机路径、项目名与原子坐标 · 未附带审计摘要</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="442" />
+        <source>Selected cards ({count}): {cards}</source>
+        <translation>已选卡片（{count}）：{cards}</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="455" />
+        <source>Prompt pack copied to clipboard.</source>
+        <translation>提示包已复制到剪贴板。</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="463" />
+        <source>Clipboard is empty.</source>
+        <translation>剪贴板为空。</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="498" />
+        <source>Validation failed ({count} error(s))</source>
+        <translation>校验失败（{count} 项错误）</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="516" />
+        <source>Valid with scale alert · Risk: {risk} · Peak: {peak:,} · Final: {scale}</source>
+        <translation>校验通过但存在规模风险 · 风险：{risk} · 峰值：{peak:,} · 最终：{scale}</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="523" />
+        <source>Validation passed · Risk: {risk} · Est. outputs: {scale}</source>
+        <translation>校验通过 · 风险：{risk} · 预计输出：{scale}</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="546" />
+        <source>Validated workflow JSON copied to clipboard.</source>
+        <translation>已校验的工作流 JSON 已复制到剪贴板。</translation>
     </message>
 </context>
 </TS>

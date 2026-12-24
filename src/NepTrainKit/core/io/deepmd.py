@@ -39,7 +39,8 @@ class DeepmdResultData(ResultData):
     """
     _energy_dataset:DPPlotData
     _force_dataset:DPPlotData
-    _spin_dataset:DPPlotData
+    _mforce_dataset:DPPlotData | None
+    _spin_dataset:DPPlotData | None
     _virial_dataset:DPPlotData
     def __init__(self, nep_txt_path: Path|str,
                  data_xyz_path: Path|str,
@@ -67,7 +68,9 @@ class DeepmdResultData(ResultData):
         descriptor_path : Path or str
             Path to the descriptor metadata produced by DeepMD.
         spin_out_path : Path or str, optional
-            Optional file storing spin-related outputs.
+            Optional DeepMD magnetic-force (``*.fm.out``) comparison file.
+            The parameter retains its legacy ``spin_out_path`` name for
+            backward compatibility; its values populate :attr:`mforce`.
         """
         super().__init__(nep_txt_path, data_xyz_path, descriptor_path)
         self.energy_out_path = Path(energy_out_path)
@@ -209,13 +212,19 @@ class DeepmdResultData(ResultData):
         """Return the per-atom force dataset."""
         return self._force_dataset
     @property
-    def spin(self):
-        """Return the per-atom spin dataset."""
-        return self._spin_dataset
-    @property
     def mforce(self):
-        """Return the magnetic force dataset."""
+        """Return the primary magnetic-force (``*.fm.out``) dataset."""
         return self._mforce_dataset
+
+    @property
+    def spin(self):
+        """Backward-compatible alias for :attr:`mforce`.
+
+        DeepMD ``*.fm.out`` files store per-atom magnetic forces (``mforce``),
+        not atomic magnetic moments (``spin:R:3``). New callers should use
+        :attr:`mforce`; this alias remains for legacy consumers.
+        """
+        return self.mforce
     @property
     def virial(self):
         """Return the per-atom virial dataset."""
@@ -476,9 +485,12 @@ class DeepmdResultData(ResultData):
         self._virial_dataset = DPPlotData(virial_array, title="virial")
     def _mforce_group_list(self, row_count: int) -> npt.NDArray[np.int64] | None:
         """Resolve magnetic-force rows to structures."""
-        spin_counts = np.array([s.spin_num for s in self.structure.now_data], dtype=np.int64)
-        if spin_counts.size != 0 and int(np.sum(spin_counts)) == int(row_count):
-            return spin_counts
+        mforce_counts = np.array(
+            [getattr(s, "mforce_atom_count", s.spin_num) for s in self.structure.now_data],
+            dtype=np.int64,
+        )
+        if mforce_counts.size != 0 and int(np.sum(mforce_counts)) == int(row_count):
+            return mforce_counts
         atom_counts = np.asarray(self.atoms_num_list, dtype=np.int64)
         if atom_counts.size != 0 and int(np.sum(atom_counts)) == int(row_count):
             return atom_counts

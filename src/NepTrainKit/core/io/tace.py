@@ -26,6 +26,7 @@ import numpy.typing as npt
 from loguru import logger
 
 from NepTrainKit.config import Config
+from NepTrainKit.core.precision import get_storage_float_dtype
 from NepTrainKit.core.structure import Structure
 from NepTrainKit.core.types import ForcesMode, parse_forces_mode
 from NepTrainKit.core.utils import aggregate_per_atom_to_structure, concat_nep_dft_array
@@ -194,21 +195,22 @@ class TaceResultData(ResultData):
             return np.array([], dtype=np.float32)
 
     @staticmethod
-    def _extract_dft_mforce(structure: Structure) -> npt.NDArray[np.float32] | None:
+    def _extract_dft_mforce(structure: Structure) -> npt.NDArray[np.floating] | None:
         """Return DFT magnetic force array from either ``force_mag`` or ``mforce``."""
         props = getattr(structure, "atomic_properties", {}) or {}
+        storage_dtype = get_storage_float_dtype()
         if "force_mag" in props:
-            return np.asarray(props["force_mag"], dtype=np.float32).reshape(-1, 3)
+            return np.asarray(props["force_mag"], dtype=storage_dtype).reshape(-1, 3)
         if "mforce" in props:
-            return np.asarray(props["mforce"], dtype=np.float32).reshape(-1, 3)
+            return np.asarray(props["mforce"], dtype=storage_dtype).reshape(-1, 3)
         return None
 
     @staticmethod
-    def _extract_tace_mforce(structure: Structure) -> npt.NDArray[np.float32] | None:
+    def _extract_tace_mforce(structure: Structure) -> npt.NDArray[np.floating] | None:
         props = getattr(structure, "atomic_properties", {}) or {}
         key = "TACE_noncollinear_magnetic_forces"
         if key in props:
-            return np.asarray(props[key], dtype=np.float32).reshape(-1, 3)
+            return np.asarray(props[key], dtype=get_storage_float_dtype()).reshape(-1, 3)
         return None
 
     def _load_dataset(self) -> None:
@@ -305,8 +307,9 @@ class TaceResultData(ResultData):
             return
 
         try:
-            ref_mf = np.vstack([self._extract_dft_mforce(s) for s in structures], dtype=np.float32)  # type: ignore[arg-type]
-            pred_mf = np.vstack([self._extract_tace_mforce(s) for s in structures], dtype=np.float32)  # type: ignore[arg-type]
+            storage_dtype = get_storage_float_dtype()
+            ref_mf = np.vstack([self._extract_dft_mforce(s) for s in structures], dtype=storage_dtype)  # type: ignore[arg-type]
+            pred_mf = np.vstack([self._extract_tace_mforce(s) for s in structures], dtype=storage_dtype)  # type: ignore[arg-type]
             mforce_array = concat_nep_dft_array(pred_mf, ref_mf)
             self._mforce_vector_dataset = NepPlotData(mforce_array, group_list=self.atoms_num_list, title="mforce")
             if mforce_array.size != 0 and default_forces == ForcesMode.Norm:

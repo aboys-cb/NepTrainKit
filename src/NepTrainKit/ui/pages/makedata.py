@@ -30,6 +30,7 @@ from qfluentwidgets import FluentIcon, HyperlinkLabel, BodyLabel, SubtitleLabel
 from NepTrainKit.ui.messages import translate_runtime_error
 from NepTrainKit.core.io.atomic import atomic_text_output
 from NepTrainKit.core import MessageManager, CardManager
+from NepTrainKit.core.structure import sanitize_ase_atoms_info
 from NepTrainKit.core.workflow import (
     CARD_REGISTRY,
     CONTAINER_CARDS,
@@ -800,6 +801,8 @@ class MakeDataWidget(QWidget):
             for atom in atoms:
                 if isinstance(atom, Atom):
                     continue
+
+                sanitize_ase_atoms_info(atom)
 
                 if 'config_type' in atom.info:
                     atom.info["Config_type"]=atom.info["config_type"]

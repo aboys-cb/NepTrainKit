@@ -19,7 +19,7 @@ import traceback
 from collections import Counter
 from functools import cached_property, partial
 from pathlib import Path
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import numpy as np
 from PySide6.QtCore import QObject, QThread, Signal, Slot
 from loguru import logger
@@ -58,6 +58,7 @@ from NepTrainKit.core.types import (
     DistributionSelectMode,
     DistributionCurveStyle,
 )
+from NepTrainKit.core import query_expr
 from NepTrainKit.core.energy_shift import shift_dataset_energy
 from NepTrainKit.core.calculator import   NepCalculator
 
@@ -1076,463 +1077,67 @@ class ResultData(DistributionAnalysisMixin, QObject):
         return dict(getattr(self, "_expression_completer_cache", None) or {})
     @staticmethod
     def _expression_alias(text: str) -> str:
-        alias = re.sub(r"[^0-9A-Za-z_]+", "_", str(text or "").strip().lower()).strip("_")
-        return alias
+        return query_expr.expression_alias(text)
     @staticmethod
     def _expression_component_aliases(components: Sequence[str]) -> tuple[str, ...]:
-        seen: set[str] = set()
-        result: list[str] = []
-        for comp in components:
-            comp_text = str(comp or "").strip()
-            if not comp_text:
-                continue
-            key = comp_text.lower()
-            if key in seen:
-                continue
-            seen.add(key)
-            result.append(comp_text)
-        return tuple(result)
+        return query_expr.expression_component_aliases(components)
     @staticmethod
     def _normalise_expression_text(expr: str) -> str:
-        text = str(expr or "").strip()
-        text = re.sub(r"\bAND\b", " and ", text, flags=re.IGNORECASE)
-        text = re.sub(r"\bOR\b", " or ", text, flags=re.IGNORECASE)
-        text = re.sub(r"\bNOT\b", " not ", text, flags=re.IGNORECASE)
-        text = text.replace("&&", " and ")
-        text = text.replace("||", " or ")
-        text = re.sub(r"(?<![<>=!])!(?!=)", " not ", text)
-        return text.strip()
+        return query_expr.normalise_expression_text(expr)
     @staticmethod
     def _contains_numeric_component_reference(expr: str) -> bool:
-        pattern = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\.\d+\b")
-        return bool(pattern.search(str(expr or "")))
+        return query_expr.contains_numeric_component_reference(expr)
     @staticmethod
     def _expression_ast_chain(node: ast.AST) -> tuple[str, ...] | None:
-        if isinstance(node, ast.Name):
-            return (node.id,)
-        if isinstance(node, ast.Attribute):
-            base = ResultData._expression_ast_chain(node.value)
-            if base is None:
-                return None
-            return (*base, node.attr)
-        return None
+        return query_expr.expression_ast_chain(node)
     @staticmethod
     def _expression_reference_chains(node: ast.AST) -> set[tuple[str, ...]]:
         """Return expression field references without counting nested attributes twice."""
-        chain = ResultData._expression_ast_chain(node)
-        if chain is not None:
-            return {chain}
-        refs: set[tuple[str, ...]] = set()
-        children = node.args if isinstance(node, ast.Call) else ast.iter_child_nodes(node)
-        for child in children:
-            refs.update(ResultData._expression_reference_chains(child))
-        return refs
+        return query_expr.expression_reference_chains(node)
     @staticmethod
     def _validate_expression_element_usage(node: ast.AST, in_quantifier: bool = False) -> None:
         """Keep the element field categorical and scoped to atom predicates."""
-        chain = ResultData._expression_ast_chain(node)
-        if chain is not None:
-            if tuple(part.lower() for part in chain[:2]) == ("atomic", "element"):
-                raise ValueError("atomic.element requires == or != with a quoted element symbol inside any/all.")
-            return
-        if isinstance(node, ast.Compare):
-            operands = [node.left, *node.comparators]
-            is_element = [
-                tuple(part.lower() for part in (ResultData._expression_ast_chain(value) or ()))
-                == ("atomic", "element")
-                for value in operands
-            ]
-            for index, op in enumerate(node.ops):
-                if not (is_element[index] or is_element[index + 1]):
-                    continue
-                if not in_quantifier or not isinstance(op, (ast.Eq, ast.NotEq)):
-                    raise ValueError("atomic.element requires == or != with a quoted element symbol inside any/all.")
-                for position in (index, index + 1):
-                    if is_element[position]:
-                        continue
-                    value = operands[position]
-                    if not isinstance(value, ast.Constant) or not isinstance(value.value, str):
-                        raise ValueError("atomic.element must be compared with a quoted element symbol, for example 'Fe'.")
-                    if value.value not in atomic_numbers:
-                        raise ValueError(f"Unknown element symbol: {value.value}. Use standard capitalization, for example 'Fe'.")
-            for value, categorical in zip(operands, is_element):
-                if not categorical:
-                    ResultData._validate_expression_element_usage(value, in_quantifier)
-            return
-        children = node.args if isinstance(node, ast.Call) else ast.iter_child_nodes(node)
-        for child in children:
-            ResultData._validate_expression_element_usage(child, in_quantifier or isinstance(node, ast.Call))
+        query_expr.validate_expression_element_usage(node, in_quantifier=in_quantifier)
     @staticmethod
     def _is_allowed_expression_node(node: ast.AST) -> bool:
-        chain = ResultData._expression_ast_chain(node)
-        if chain is not None:
-            return True
-        if isinstance(node, ast.Call):
-            return (
-                isinstance(node.func, ast.Name)
-                and node.func.id in {"any", "all"}
-                and len(node.args) == 1
-                and not node.keywords
-                and not any(isinstance(child, ast.Call) for child in ast.walk(node.args[0]))
-                and ResultData._is_expression_predicate(node.args[0])
-                and ResultData._is_allowed_expression_node(node.args[0])
-            )
-        allowed_nodes = (
-            ast.Expression,
-            ast.BoolOp,
-            ast.Compare,
-            ast.Load,
-            ast.Constant,
-            ast.UnaryOp,
-            ast.BinOp,
-            ast.And,
-            ast.Or,
-            ast.Not,
-            ast.Add,
-            ast.Sub,
-            ast.Mult,
-            ast.Div,
-            ast.Eq,
-            ast.NotEq,
-            ast.Lt,
-            ast.LtE,
-            ast.Gt,
-            ast.GtE,
-            ast.UAdd,
-            ast.USub,
-        )
-        if not isinstance(node, allowed_nodes):
-            return False
-        if isinstance(node, ast.BoolOp) and not isinstance(node.op, (ast.And, ast.Or)):
-            return False
-        if isinstance(node, ast.UnaryOp) and not isinstance(node.op, (ast.UAdd, ast.USub, ast.Not)):
-            return False
-        if isinstance(node, ast.BinOp) and not isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
-            return False
-        if isinstance(node, ast.Compare):
-            if not all(isinstance(op, (ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE)) for op in node.ops):
-                return False
-        return all(ResultData._is_allowed_expression_node(child) for child in ast.iter_child_nodes(node))
+        return query_expr.is_allowed_expression_node(node)
     @staticmethod
     def _is_expression_predicate(node: ast.AST) -> bool:
         """Return whether an expression node has explicit boolean semantics."""
-        chain = ResultData._expression_ast_chain(node)
-        if chain is not None:
-            root = chain[0].lower()
-            return root in {"has_energy", "has_forces", "has_virial", "has_bec"} or (
-                root == "has" and len(chain) == 2
-            )
-        if isinstance(node, ast.Call):
-            return ResultData._is_allowed_expression_node(node)
-        if isinstance(node, ast.Compare):
-            return True
-        if isinstance(node, ast.BoolOp):
-            return all(ResultData._is_expression_predicate(value) for value in node.values)
-        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
-            return ResultData._is_expression_predicate(node.operand)
-        return False
+        return query_expr.is_expression_predicate(node)
     def _discover_expression_fields(
         self,
         structure_indices: npt.NDArray[np.int64],
     ) -> tuple[dict[str, tuple[FieldSpec, Any]], dict[str, tuple[FieldSpec, str]]]:
-        dataset_specs, dataset_lookup = self._discover_dataset_field_specs()
-        dataset_fields: dict[str, tuple[FieldSpec, Any]] = {}
-        for spec in dataset_specs:
-            alias = self._expression_alias(spec.label or spec.key.split(":", 1)[-1])
-            dataset = dataset_lookup.get(spec.key)
-            if alias and dataset is not None and alias not in dataset_fields:
-                dataset_fields[alias] = (spec, dataset)
-        atomic_fields: dict[str, tuple[FieldSpec, str]] = {}
-        for spec in self._discover_atomic_property_specs(structure_indices):
-            prop_name = spec.key.split(":", 1)[-1]
-            alias = self._expression_alias(prop_name)
-            if alias and alias not in atomic_fields:
-                atomic_fields[alias] = (spec, prop_name)
-        return dataset_fields, atomic_fields
+        return query_expr.discover_expression_fields(self, structure_indices)
     def _build_expression_completer_cache(self, max_items: int = 50000) -> dict[str, int]:
-        active_indices = self._normalize_structure_indices(None)
-        if active_indices.size == 0:
-            return {}
-        structures = [self.structure.all_data[int(i)] for i in active_indices.tolist()]
-        dataset_fields, atomic_fields = self._discover_expression_fields(active_indices)
-        cache: dict[str, int] = {}
-
-        def add_candidate(token: str, weight: int) -> None:
-            key = str(token or "").strip()
-            if not key:
-                return
-            cache[key] = int(weight)
-
-        active_count = int(active_indices.shape[0])
-
-        builtin_tokens = (
-            "natoms",
-            "n_atoms",
-            "volume",
-            "a",
-            "b",
-            "c",
-            "alpha",
-            "beta",
-            "gamma",
-            "spin_natoms",
-            "energy",
-            "energy_per_atom",
-            "has_energy",
-            "has_forces",
-            "has_virial",
-            "has_bec",
-        )
-        always_available_tokens = {"natoms", "n_atoms", "volume", "a", "b", "c", "alpha", "beta", "gamma", "spin_natoms"}
-        builtin_values, element_values = self._build_expression_builtin_values(active_indices)
-        for token in builtin_tokens:
-            values = np.asarray(builtin_values.get(token, np.array([], dtype=np.float64)))
-            if values.dtype == np.bool_:
-                count = int(np.count_nonzero(values))
-            else:
-                count = int(np.count_nonzero(np.isfinite(values)))
-            if token in always_available_tokens:
-                count = active_count
-            add_candidate(token, count)
-
-        for elem, values in element_values.get("count", {}).items():
-            count = int(np.count_nonzero(np.asarray(values, dtype=np.float64) > 0))
-            add_candidate(f"count.{elem}", count)
-            add_candidate(f"frac.{elem}", count)
-            add_candidate(f"has.{elem}", count)
-
-        for alias, (spec, _dataset) in dataset_fields.items():
-            value_count = 0
-            try:
-                row_sids = np.asarray(_dataset.group_array.now_data, dtype=np.int64).reshape(-1)
-                if row_sids.size > 0:
-                    value_count = int(np.unique(row_sids[np.isin(row_sids, active_indices)]).shape[0])
-            except Exception:
-                value_count = 0
-            if value_count <= 0:
-                value_count = active_count
-            components = list(spec.components)
-            if not components:
-                components = list(self._component_names(1))
-            if len(components) == 1:
-                add_candidate(alias, value_count)
-            views = ("ref", "pred", "err") if bool(spec.has_prediction_pair) else ("ref",)
-            for view in views:
-                if len(components) == 1:
-                    add_candidate(f"{alias}.{view}", value_count)
-                    continue
-                for comp in self._expression_component_aliases(components):
-                    add_candidate(f"{alias}.{view}.{comp}", value_count)
-                add_candidate(f"{alias}.{view}.norm", value_count)
-            if len(components) > 1:
-                for comp in self._expression_component_aliases(components):
-                    add_candidate(f"{alias}.{comp}", value_count)
-                add_candidate(f"{alias}.norm", value_count)
-
-        for alias, (spec, _prop_name) in atomic_fields.items():
-            value_count = 0
-            for structure in structures:
-                props = getattr(structure, "atomic_properties", {}) or {}
-                if _prop_name in props:
-                    value_count += 1
-            if value_count <= 0:
-                value_count = active_count
-            components = list(spec.components)
-            if not components:
-                components = list(self._component_names(1))
-            add_candidate(f"atomic.{alias}", value_count)
-            if len(components) == 1:
-                continue
-            for comp in self._expression_component_aliases(components):
-                add_candidate(f"atomic.{alias}.{comp}", value_count)
-            add_candidate(f"atomic.{alias}.norm", value_count)
-
-        add_candidate("atomic.element", active_count)
-        return dict(StructureData._truncate_counter(cache, max_items)[0])
+        return query_expr.build_expression_completer_cache(self, max_items=max_items)
     def _build_expression_builtin_values(
         self,
         active_indices: npt.NDArray[np.int64],
         references: set[tuple[str, ...]] | None = None,
     ) -> tuple[dict[str, npt.NDArray[Any]], dict[str, dict[str, npt.NDArray[Any]]]]:
-        builtin_tokens = {
-            "natoms",
-            "n_atoms",
-            "volume",
-            "a",
-            "b",
-            "c",
-            "alpha",
-            "beta",
-            "gamma",
-            "spin_natoms",
-            "energy",
-            "energy_per_atom",
-            "has_energy",
-            "has_forces",
-            "has_virial",
-            "has_bec",
-        }
-        if references is None:
-            requested_builtins = set(builtin_tokens)
-            requested_elements: set[str] | None = None
-        else:
-            requested_builtins = {chain[0].lower() for chain in references if chain and chain[0].lower() in builtin_tokens}
-            requested_elements = {
-                StructureData._normalise_element_symbol(chain[1])
-                for chain in references
-                if len(chain) == 2 and chain[0].lower() in {"count", "frac", "has"}
-            }
-        needs_structures = references is None or bool(
-            requested_builtins.intersection(
-                {"volume", "spin_natoms", "energy", "energy_per_atom", "has_energy", "has_forces", "has_virial", "has_bec"}
-            )
-            or requested_elements
-        )
-        structures = [self.structure.all_data[int(i)] for i in active_indices.tolist()] if needs_structures else []
-        if {"natoms", "n_atoms"}.intersection(requested_builtins) or requested_elements:
-            try:
-                natoms = np.asarray(self.atoms_num_list[active_indices], dtype=np.float64)
-            except Exception:
-                source = structures or [self.structure.all_data[int(i)] for i in active_indices.tolist()]
-                natoms = np.array([int(len(s)) for s in source], dtype=np.float64)
-        else:
-            natoms = np.array([], dtype=np.float64)
-        abcs = (
-            np.asarray(self.abcs[active_indices], dtype=np.float64)
-            if active_indices.size and {"a", "b", "c"}.intersection(requested_builtins)
-            else np.empty((0, 3), dtype=np.float64)
-        )
-        angles = (
-            np.asarray(self.angles[active_indices], dtype=np.float64)
-            if active_indices.size and {"alpha", "beta", "gamma"}.intersection(requested_builtins)
-            else np.empty((0, 3), dtype=np.float64)
-        )
-
-        def safe_scalar(getter: Callable[[Structure], float]) -> npt.NDArray[np.float64]:
-            values: list[float] = []
-            for structure in structures:
-                try:
-                    values.append(float(getter(structure)))
-                except Exception:
-                    values.append(float("nan"))
-            return np.asarray(values, dtype=np.float64)
-
-        builtin_values: dict[str, npt.NDArray[Any]] = {}
-        if "natoms" in requested_builtins:
-            builtin_values["natoms"] = natoms
-        if "n_atoms" in requested_builtins:
-            builtin_values["n_atoms"] = natoms
-        if "volume" in requested_builtins:
-            builtin_values["volume"] = np.array([float(getattr(s, "volume", np.nan)) for s in structures], dtype=np.float64)
-        if "a" in requested_builtins:
-            builtin_values["a"] = abcs[:, 0] if abcs.size else np.array([], dtype=np.float64)
-        if "b" in requested_builtins:
-            builtin_values["b"] = abcs[:, 1] if abcs.size else np.array([], dtype=np.float64)
-        if "c" in requested_builtins:
-            builtin_values["c"] = abcs[:, 2] if abcs.size else np.array([], dtype=np.float64)
-        if "alpha" in requested_builtins:
-            builtin_values["alpha"] = angles[:, 0] if angles.size else np.array([], dtype=np.float64)
-        if "beta" in requested_builtins:
-            builtin_values["beta"] = angles[:, 1] if angles.size else np.array([], dtype=np.float64)
-        if "gamma" in requested_builtins:
-            builtin_values["gamma"] = angles[:, 2] if angles.size else np.array([], dtype=np.float64)
-        if "spin_natoms" in requested_builtins:
-            builtin_values["spin_natoms"] = np.array([int(getattr(s, "spin_num", 0) or 0) for s in structures], dtype=np.float64)
-        if "energy" in requested_builtins:
-            builtin_values["energy"] = safe_scalar(lambda s: s.energy)
-        if "energy_per_atom" in requested_builtins:
-            builtin_values["energy_per_atom"] = safe_scalar(lambda s: s.per_atom_energy)
-        if "has_energy" in requested_builtins:
-            builtin_values["has_energy"] = np.array([bool(getattr(s, "has_energy", False)) for s in structures], dtype=bool)
-        if "has_forces" in requested_builtins:
-            builtin_values["has_forces"] = np.array([bool(getattr(s, "has_forces", False)) for s in structures], dtype=bool)
-        if "has_virial" in requested_builtins:
-            builtin_values["has_virial"] = np.array([bool(getattr(s, "has_virial", False)) for s in structures], dtype=bool)
-        if "has_bec" in requested_builtins:
-            builtin_values["has_bec"] = np.array([bool(getattr(s, "has_bec", False)) for s in structures], dtype=bool)
-        count_values: dict[str, npt.NDArray[np.float64]] = {}
-        frac_values: dict[str, npt.NDArray[np.float64]] = {}
-        has_values: dict[str, npt.NDArray[np.bool_]] = {}
-        element_set: set[str] = set()
-        counters: list[Counter[str]] = []
-        cached_element_counts: dict[str, npt.NDArray[np.int32]] | None = None
-        if requested_elements is not None and requested_elements:
-            try:
-                active_now = np.asarray(self.structure.group_array.now_data, dtype=np.int64).reshape(-1)
-                if active_now.shape == active_indices.shape and np.array_equal(active_now, active_indices):
-                    cached_element_counts = self.structure.get_element_count_cache(requested_elements)
-            except Exception:
-                cached_element_counts = None
-        if cached_element_counts is not None:
-            element_set = {e for e in requested_elements if e}
-        elif requested_elements is None or requested_elements:
-            for structure in structures:
-                try:
-                    cnt = Counter(StructureData._normalise_element_symbol(str(elem)) for elem in structure.elements)
-                except Exception:
-                    cnt = Counter()
-                counters.append(cnt)
-                element_set.update(StructureData._normalise_element_symbol(e) for e in cnt.keys())
-        if requested_elements is not None:
-            element_set = {e for e in requested_elements if e}
-        for elem in sorted(e for e in element_set if e):
-            if cached_element_counts is not None:
-                counts = np.asarray(cached_element_counts.get(elem, np.zeros(active_indices.shape[0], dtype=np.int32)), dtype=np.float64)
-            else:
-                counts = np.asarray([float(counter.get(elem, 0)) for counter in counters], dtype=np.float64)
-            count_values[elem] = counts
-            with np.errstate(divide="ignore", invalid="ignore"):
-                frac_values[elem] = np.divide(
-                    counts,
-                    natoms,
-                    out=np.zeros_like(counts, dtype=np.float64),
-                    where=natoms > 0,
-                )
-            has_values[elem] = counts > 0
-        return builtin_values, {"count": count_values, "frac": frac_values, "has": has_values}
+        return query_expr.build_expression_builtin_values(self, active_indices, references=references)
     @staticmethod
     def _resolve_expression_component(
         token: str | None,
         components: Sequence[str],
         label: str,
     ) -> tuple[str, int | None]:
-        if token is None:
-            if len(components) == 1:
-                return "value", 0
-            raise ValueError(f"Field '{label}' requires an explicit component or '.norm'.")
-        norm_token = token.lower()
-        if norm_token == "norm":
-            return "norm", None
-        if norm_token.isdigit():
-            raise ValueError(f"Numeric component suffixes are not supported for field '{label}'.")
-        for idx, comp in enumerate(components):
-            if norm_token == str(comp).lower():
-                return "component", idx
-        raise ValueError(f"Unknown component '{token}' for field '{label}'.")
+        return query_expr.resolve_expression_component(token, components, label)
     @staticmethod
     def _expression_component_values(
         matrix: npt.NDArray[np.float64],
         selector: tuple[str, int | None],
     ) -> npt.NDArray[np.float64]:
-        mode, comp_index = selector
-        if mode == "norm":
-            return np.linalg.norm(matrix, axis=1)
-        assert comp_index is not None
-        return matrix[:, comp_index]
+        return query_expr.expression_component_values(matrix, selector)
     @staticmethod
     def _apply_expression_reduction(
         matrix: npt.NDArray[np.float64],
         selector: tuple[str, int | None],
         aggregate_atomwise: bool,
     ) -> float:
-        if matrix.size == 0:
-            return float("nan")
-        values = ResultData._expression_component_values(matrix, selector)
-        if values.size == 0:
-            return float("nan")
-        if aggregate_atomwise:
-            return float(np.max(np.abs(values)))
-        return float(values[0])
+        return query_expr.apply_expression_reduction(matrix, selector, aggregate_atomwise)
     def _dataset_expression_values(
         self,
         dataset: Any,
@@ -1542,59 +1147,14 @@ class ResultData(DistributionAnalysisMixin, QObject):
         active_indices: npt.NDArray[np.int64],
         atomwise: bool = False,
     ) -> npt.NDArray[np.float64] | dict[int, npt.NDArray[np.float64]]:
-        try:
-            rows = np.asarray(dataset.now_data)
-            row_sids = np.asarray(dataset.group_array.now_data, dtype=np.int64).reshape(-1)
-        except Exception as exc:
-            raise ValueError(f"Failed to read dataset '{spec.label or spec.key}'.") from exc
-        if rows.size == 0 or row_sids.size == 0:
-            return {} if atomwise and spec.domain == FieldDomain.ATOM else np.full(active_indices.shape[0], np.nan, dtype=np.float64)
-        if rows.ndim == 1:
-            rows = rows.reshape(-1, 1)
-        limit = min(rows.shape[0], row_sids.shape[0])
-        rows = rows[:limit]
-        row_sids = row_sids[:limit]
-        scope_mask = np.isin(row_sids, active_indices)
-        if not np.any(scope_mask):
-            return {} if atomwise and spec.domain == FieldDomain.ATOM else np.full(active_indices.shape[0], np.nan, dtype=np.float64)
-        rows = rows[scope_mask]
-        row_sids = row_sids[scope_mask]
-        cols = int(getattr(dataset, "cols", 0) or 0)
-        if cols > 0:
-            ref = np.asarray(rows[:, dataset.x_cols], dtype=np.float64)
-            pred = np.asarray(rows[:, dataset.y_cols], dtype=np.float64)
-            if ref.ndim == 1:
-                ref = ref.reshape(-1, 1)
-            if pred.ndim == 1:
-                pred = pred.reshape(-1, 1)
-            if view == "pred":
-                values = pred
-            elif view == "err":
-                values = pred - ref
-            else:
-                values = ref
-        else:
-            if view != "ref":
-                raise ValueError(f"Field '{spec.label or spec.key}' does not support '.{view}'.")
-            values = np.asarray(rows, dtype=np.float64).reshape(rows.shape[0], -1)
-        components = list(spec.components) or list(self._component_names(int(values.shape[1]) if values.ndim == 2 else 1))
-        selector = self._resolve_expression_component(component_token, components, spec.label or spec.key)
-        sid_to_pos = {int(sid): pos for pos, sid in enumerate(active_indices.tolist())}
-        grouped: dict[int, list[int]] = {}
-        for ridx, sid_raw in enumerate(row_sids.tolist()):
-            sid = int(sid_raw)
-            if sid in sid_to_pos:
-                grouped.setdefault(sid, []).append(ridx)
-        if atomwise and spec.domain == FieldDomain.ATOM:
-            return {
-                sid: self._expression_component_values(values[indices], selector)
-                for sid, indices in grouped.items()
-            }
-        out = np.full(active_indices.shape[0], np.nan, dtype=np.float64)
-        aggregate_atomwise = spec.domain == FieldDomain.ATOM
-        for sid, indices in grouped.items():
-            out[sid_to_pos[sid]] = self._apply_expression_reduction(values[indices], selector, aggregate_atomwise)
-        return out
+        return query_expr.dataset_expression_values(
+            dataset,
+            spec,
+            component_token,
+            view,
+            active_indices,
+            atomwise=atomwise,
+        )
     def _atomic_expression_values(
         self,
         prop_name: str,
@@ -1603,26 +1163,14 @@ class ResultData(DistributionAnalysisMixin, QObject):
         active_indices: npt.NDArray[np.int64],
         atomwise: bool = False,
     ) -> npt.NDArray[np.float64] | dict[int, npt.NDArray[np.float64]]:
-        components = list(spec.components)
-        selector = self._resolve_expression_component(component_token, components, f"atomic.{prop_name}")
-        out = {} if atomwise else np.full(active_indices.shape[0], np.nan, dtype=np.float64)
-        for pos, sid in enumerate(active_indices.tolist()):
-            structure = self.structure.all_data[int(sid)]
-            props = getattr(structure, "atomic_properties", {}) or {}
-            if prop_name not in props:
-                continue
-            try:
-                arr = np.asarray(props[prop_name], dtype=np.float64)
-            except Exception:
-                continue
-            if arr.size == 0:
-                continue
-            matrix = arr.reshape(arr.shape[0], -1)
-            if atomwise:
-                out[int(sid)] = self._expression_component_values(matrix, selector)
-            else:
-                out[pos] = self._apply_expression_reduction(matrix, selector, True)
-        return out
+        return query_expr.atomic_expression_values(
+            self,
+            prop_name,
+            spec,
+            component_token,
+            active_indices,
+            atomwise=atomwise,
+        )
     def _resolve_expression_reference(
         self,
         chain: tuple[str, ...],
@@ -1633,66 +1181,16 @@ class ResultData(DistributionAnalysisMixin, QObject):
         active_indices: npt.NDArray[np.int64],
         atomwise: bool = False,
     ) -> npt.NDArray[Any] | dict[int, npt.NDArray[Any]]:
-        if not chain:
-            raise ValueError("Empty expression reference.")
-        parts = [str(raw) for raw in chain]
-        base = parts[0].lower()
-        if base in {"count", "frac", "has"}:
-            if len(parts) != 2:
-                raise ValueError(f"'{base}' expects an element symbol like '{base}.Fe'.")
-            symbol = StructureData._normalise_element_symbol(parts[1])
-            values = element_values.get(base, {}).get(symbol)
-            if values is None:
-                raise ValueError(f"Unknown element symbol in expression: {parts[1]}")
-            return values
-        if base == "atomic":
-            if len(parts) < 2:
-                raise ValueError("Atomic expression fields must use 'atomic.<name>'.")
-            alias = self._expression_alias(parts[1])
-            if alias == "element":
-                if not atomwise or len(parts) != 2:
-                    raise ValueError("atomic.element is only available inside any/all and does not support suffixes.")
-                return {
-                    int(sid): np.asarray(self.structure.all_data[int(sid)].elements, dtype=str).reshape(-1)
-                    for sid in active_indices
-                }
-            entry = atomic_fields.get(alias)
-            if entry is None:
-                raise ValueError(f"Unknown atomic field: {parts[1]}")
-            spec, prop_name = entry
-            tail = parts[2:]
-            if tail and tail[0].lower() in {"ref", "pred", "err"}:
-                raise ValueError(f"Atomic field 'atomic.{alias}' does not support value views.")
-            component_token = tail[0] if tail else None
-            if len(tail) > 1:
-                raise ValueError(f"Unsupported suffix for atomic field 'atomic.{alias}'.")
-            return self._atomic_expression_values(prop_name, spec, component_token, active_indices, atomwise)
-        if base in builtin_values:
-            if len(parts) == 1:
-                return builtin_values[base]
-            if base in dataset_fields and parts[1].lower() in {"ref", "pred", "err"}:
-                spec, dataset = dataset_fields[base]
-                tail = parts[2:]
-                component_token = tail[0] if tail else None
-                if len(tail) > 1:
-                    raise ValueError(f"Unsupported suffix for field '{base}'.")
-                return self._dataset_expression_values(dataset, spec, component_token, parts[1].lower(), active_indices, atomwise)
-            raise ValueError(f"Builtin field '{base}' does not support attribute '{parts[1]}'.")
-        entry = dataset_fields.get(base)
-        if entry is not None:
-            spec, dataset = entry
-            tail = parts[1:]
-            view = "ref"
-            if tail and tail[0].lower() in {"ref", "pred", "err"}:
-                if not bool(spec.has_prediction_pair):
-                    raise ValueError(f"Field '{base}' does not support value views.")
-                view = tail[0].lower()
-                tail = tail[1:]
-            component_token = tail[0] if tail else None
-            if len(tail) > 1:
-                raise ValueError(f"Unsupported suffix for field '{base}'.")
-            return self._dataset_expression_values(dataset, spec, component_token, view, active_indices, atomwise)
-        raise ValueError(f"Unknown field in expression: {parts[0]}")
+        return query_expr.resolve_expression_reference(
+            self,
+            chain,
+            builtin_values,
+            element_values,
+            dataset_fields,
+            atomic_fields,
+            active_indices,
+            atomwise=atomwise,
+        )
     def _eval_expression_quantifier(
         self,
         node: ast.Call,
@@ -1703,65 +1201,15 @@ class ResultData(DistributionAnalysisMixin, QObject):
         active_indices: npt.NDArray[np.int64],
     ) -> npt.NDArray[np.bool_]:
         """Evaluate a predicate per atom before reducing it to a structure mask."""
-        fields = dict(dataset_fields)
-        # Plotting can replace vectors with structure summaries. Quantifiers
-        # must use the original rows, without changing unquantified expressions.
-        raw_attributes = {
-            "force": ("_force_vector_dataset",),
-            "mforce": ("_mforce_vector_dataset", "_spin_force_vector_dataset"),
-        }
-        for alias, (spec, dataset) in fields.items():
-            for attr in raw_attributes.get(alias, ()):
-                raw = getattr(self, attr, None)
-                if raw is not None:
-                    dataset = raw
-                    spec = replace(spec, components=self._component_names(dataset.cols))
-                    break
-            if getattr(dataset, "_has_atom_groups", False):
-                spec = replace(spec, domain=FieldDomain.ATOM)
-            fields[alias] = (spec, dataset)
-
-        references = self._expression_reference_chains(node.args[0])
-        resolved = {
-            chain: self._resolve_expression_reference(
-                chain, builtin_values, element_values, fields, atomic_fields, active_indices, atomwise=True
-            )
-            for chain in references
-        }
-        atomic_refs = {chain for chain, values in resolved.items() if isinstance(values, dict)}
-        if not atomic_refs:
-            raise ValueError("any/all requires at least one atomic field.")
-        sources = {
-            ("atomic", self._expression_alias(chain[1]))
-            if chain[0].lower() == "atomic" else ("dataset", id(fields[chain[0].lower()][1]))
-            for chain in atomic_refs
-        }
-        result = np.zeros(active_indices.size, dtype=bool)
-        for pos, sid in enumerate(active_indices.tolist()):
-            values = {
-                chain: field.get(sid, np.empty(0)) if isinstance(field, dict) else field[pos]
-                for chain, field in resolved.items()
-            }
-            lengths = {values[chain].size for chain in atomic_refs}
-            # Missing fields and empty atom sets never satisfy either quantifier.
-            if 0 in lengths:
-                continue
-            if len(lengths) != 1 or (
-                len(sources) > 1 and next(iter(lengths)) != len(self.structure.all_data[sid])
-            ):
-                raise ValueError("Atomic fields in any/all must refer to the same atoms; row counts do not align.")
-            valid = np.ones(next(iter(lengths)), dtype=bool)
-            for chain, value in values.items():
-                if tuple(part.lower() for part in chain) != ("atomic", "element"):
-                    valid &= np.isfinite(value)
-            with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-                predicate = self._eval_expression_ast(
-                    node.args[0], builtin_values, element_values, fields, atomic_fields, active_indices, values
-                )
-            matches = np.asarray(predicate, dtype=bool) & valid
-            result[pos] = bool(np.any(matches) if node.func.id == "any" else np.all(matches))
-        return result
-
+        return query_expr.eval_expression_quantifier(
+            self,
+            node,
+            builtin_values,
+            element_values,
+            dataset_fields,
+            atomic_fields,
+            active_indices,
+        )
     def _eval_expression_ast(
         self,
         node: ast.AST,
@@ -1772,132 +1220,18 @@ class ResultData(DistributionAnalysisMixin, QObject):
         active_indices: npt.NDArray[np.int64],
         reference_values: Mapping[tuple[str, ...], Any] | None = None,
     ) -> Any:
-        chain = self._expression_ast_chain(node)
-        if chain is not None:
-            if reference_values is not None:
-                return reference_values[chain]
-            return self._resolve_expression_reference(chain, builtin_values, element_values, dataset_fields, atomic_fields, active_indices)
-        if isinstance(node, ast.Call):
-            return self._eval_expression_quantifier(
-                node, builtin_values, element_values, dataset_fields, atomic_fields, active_indices
-            )
-        if isinstance(node, ast.Constant):
-            return node.value
-        if isinstance(node, ast.BoolOp):
-            values = [
-                self._eval_expression_ast(v, builtin_values, element_values, dataset_fields, atomic_fields, active_indices, reference_values)
-                for v in node.values
-            ]
-            if isinstance(node.op, ast.And):
-                result = np.asarray(values[0], dtype=bool)
-                for value in values[1:]:
-                    result = np.logical_and(result, np.asarray(value, dtype=bool))
-                return result
-            result = np.asarray(values[0], dtype=bool)
-            for value in values[1:]:
-                result = np.logical_or(result, np.asarray(value, dtype=bool))
-            return result
-        if isinstance(node, ast.UnaryOp):
-            operand = self._eval_expression_ast(node.operand, builtin_values, element_values, dataset_fields, atomic_fields, active_indices, reference_values)
-            if isinstance(node.op, ast.Not):
-                return np.logical_not(np.asarray(operand, dtype=bool))
-            if isinstance(node.op, ast.UAdd):
-                return +operand
-            if isinstance(node.op, ast.USub):
-                return -operand
-        if isinstance(node, ast.BinOp):
-            left = self._eval_expression_ast(node.left, builtin_values, element_values, dataset_fields, atomic_fields, active_indices, reference_values)
-            right = self._eval_expression_ast(node.right, builtin_values, element_values, dataset_fields, atomic_fields, active_indices, reference_values)
-            if isinstance(node.op, ast.Add):
-                return left + right
-            if isinstance(node.op, ast.Sub):
-                return left - right
-            if isinstance(node.op, ast.Mult):
-                return left * right
-            if isinstance(node.op, ast.Div):
-                return left / right
-        if isinstance(node, ast.Compare):
-            left = self._eval_expression_ast(node.left, builtin_values, element_values, dataset_fields, atomic_fields, active_indices, reference_values)
-            result = None
-            for op, comparator in zip(node.ops, node.comparators):
-                right = self._eval_expression_ast(comparator, builtin_values, element_values, dataset_fields, atomic_fields, active_indices, reference_values)
-                if isinstance(op, ast.Eq):
-                    current = left == right
-                elif isinstance(op, ast.NotEq):
-                    current = left != right
-                elif isinstance(op, ast.Gt):
-                    current = left > right
-                elif isinstance(op, ast.GtE):
-                    current = left >= right
-                elif isinstance(op, ast.Lt):
-                    current = left < right
-                elif isinstance(op, ast.LtE):
-                    current = left <= right
-                else:
-                    raise ValueError("Unsupported comparison operator.")
-                result = current if result is None else np.logical_and(result, current)
-                left = right
-            return result
-        raise ValueError("Unsupported expression syntax.")
-    def _search_expression(self, expr: str) -> list[int]:
-        text = self._normalise_expression_text(expr)
-        if self._contains_numeric_component_reference(text):
-            raise ValueError("Numeric component suffixes are not supported in expressions.")
-        try:
-            parsed = ast.parse(text, mode="eval")
-        except SyntaxError as exc:
-            raise ValueError("Invalid expression syntax.") from exc
-        if not self._is_allowed_expression_node(parsed):
-            raise ValueError("Expression contains unsupported syntax.")
-        self._validate_expression_element_usage(parsed.body)
-        references = self._expression_reference_chains(parsed.body)
-        if not references:
-            raise ValueError("Expression must reference at least one structure field.")
-        if not self._is_expression_predicate(parsed.body):
-            raise ValueError(
-                "Expression must be a condition. Add a comparison, for example: natoms > 100."
-            )
-        active_indices = self._normalize_structure_indices(None)
-        if active_indices.size == 0:
-            return []
-        builtin_tokens = {
-            "natoms",
-            "n_atoms",
-            "volume",
-            "a",
-            "b",
-            "c",
-            "alpha",
-            "beta",
-            "gamma",
-            "spin_natoms",
-            "energy",
-            "energy_per_atom",
-            "has_energy",
-            "has_forces",
-            "has_virial",
-            "has_bec",
-        }
-        dynamic_field_needed = any(
-            chain
-            and chain[0].lower() not in builtin_tokens
-            and chain[0].lower() not in {"count", "frac", "has"}
-            for chain in references
+        return query_expr.eval_expression_ast(
+            self,
+            node,
+            builtin_values,
+            element_values,
+            dataset_fields,
+            atomic_fields,
+            active_indices,
+            reference_values=reference_values,
         )
-        builtin_values, element_values = self._build_expression_builtin_values(active_indices, references)
-        if dynamic_field_needed:
-            dataset_fields, atomic_fields = self._discover_expression_fields(active_indices)
-        else:
-            dataset_fields, atomic_fields = {}, {}
-        result = self._eval_expression_ast(parsed.body, builtin_values, element_values, dataset_fields, atomic_fields, active_indices)
-        mask = np.asarray(result, dtype=bool)
-        if mask.ndim == 0:
-            mask = np.full(active_indices.shape[0], bool(mask.item()), dtype=bool)
-        else:
-            mask = mask.reshape(-1)
-        if mask.shape[0] != active_indices.shape[0]:
-            raise ValueError("Expression result shape does not match active structures.")
-        return active_indices[mask].astype(int).tolist()
+    def _search_expression(self, expr: str) -> list[int]:
+        return query_expr.evaluate_dataset_expression(self, expr)
     def search_config(self, config: str, search_type: SearchType) -> list[int]:
         """Return structure indices matching the selected search mode."""
         search_type = StructureData._normalise_search_type(search_type)

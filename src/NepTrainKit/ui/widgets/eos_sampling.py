@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 from PySide6.QtCore import QSignalBlocker, Signal
+from PySide6.QtGui import QBrush, QColor, QPen
 from PySide6.QtWidgets import QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QTableWidgetItem, QVBoxLayout
 from qfluentwidgets import (
     BodyLabel,
@@ -16,6 +17,7 @@ from qfluentwidgets import (
 
 from NepTrainKit import palette
 from NepTrainKit.core.validation.sampling import EOSSamplingParams, sampling_volumes, strain_params
+from NepTrainKit.ui.canvas.qpainter.curve import DraggableRegionBand, QPainterCurvePlot
 from NepTrainKit.ui.widgets import AdaptiveCompactDoubleSpinBox, AdaptiveCompactSpinBox, CompactField
 
 
@@ -60,43 +62,61 @@ class EOSSamplingPanel(QFrame):
         reason = CaptionLabel(reasons[suggestion["reason"]], self)
         reason.setWordWrap(True)
         layout.addWidget(reason)
-        import pyqtgraph as pg
-
-        self.plot = pg.PlotWidget(self)
+        self.plot = QPainterCurvePlot(self)
         self.plot.setBackground(palette.SURFACE)
         self.plot.showGrid(x=True, y=True, alpha=0.15)
-        self.plot.setLabel("bottom", self.tr("Volume (Å³/atom)"))
-        self.plot.setLabel("left", self.tr("Relative energy (meV/atom)"))
+        self.plot.configure(self.tr("Volume (Å³/atom)"), self.tr("Relative energy (meV/atom)"), True)
         self.plot.setMinimumSize(0, 170)
-        self.plot.addLegend(labelTextSize="9pt")
         summary = suggestion["summary"]
         reference = np.asarray(summary["energies"])
+        ref_color = QColor(palette.PLOT_AXIS)
+        ref_pen = QPen(ref_color, 1.5)
+        ref_pen.setCosmetic(True)
         self.plot.plot(
             summary["volumes"],
             (reference - reference.min()) * 1000,
-            pen=pg.mkPen(palette.PLOT_AXIS, width=1.5),
+            pen=ref_pen,
             symbol="o",
             symbolSize=4,
+            symbolPen=ref_pen,
+            symbolBrush=ref_color,
             name=self.tr("DFT reference"),
         )
         details = context.get("details")
         if details:
             prediction = np.asarray(details["predicted"])
             prediction = prediction - np.mean(prediction - reference)
+            pred_pen = QPen(QColor(palette.ACCENT), 2.0)
+            pred_pen.setCosmetic(True)
             self.plot.plot(
                 summary["volumes"],
                 (prediction - reference.min()) * 1000,
-                pen=pg.mkPen(palette.ACCENT, width=2),
+                pen=pred_pen,
                 name=self.tr("Current model · offset removed"),
             )
-        self.region = pg.LinearRegionItem(
-            movable=True, brush=pg.mkBrush(0, 160, 160, 28), pen=pg.mkPen(palette.ACCENT, width=1.5)
+        region_pen = QPen(QColor(palette.ACCENT), 1.5)
+        region_pen.setCosmetic(True)
+        self.region = DraggableRegionBand(
+            movable=True,
+            brush=QBrush(QColor(0, 160, 160, 28)),
+            pen=region_pen,
         )
         self.region.setZValue(5)
         self.plot.addItem(self.region)
-        self.sample_marks = pg.ScatterPlotItem(pen=pg.mkPen("#E8912B"), brush="#E8912B", symbol="t", size=8)
+        mark_color = QColor("#E8912B")
+        mark_pen = QPen(mark_color, 1.2)
+        mark_pen.setCosmetic(True)
+        self.sample_marks = self.plot.plot(
+            [],
+            [],
+            pen=None,
+            symbol="t",
+            symbolSize=8,
+            symbolPen=mark_pen,
+            symbolBrush=mark_color,
+            auxiliary=True,
+        )
         self.sample_marks.setZValue(6)
-        self.plot.addItem(self.sample_marks)
         reset.clicked.connect(lambda: self.plot.getViewBox().enableAutoRange(x=True, y=True))
         layout.addWidget(self.plot, 1)
         drag_hint = CaptionLabel(
@@ -149,6 +169,7 @@ class EOSSamplingPanel(QFrame):
         for control in (self.start_volume, self.stop_volume, self.count):
             control.valueChanged.connect(self._inputs_changed)
         self.sync_from_card()
+        self.plot.fit()
 
     def params(self):
         return EOSSamplingParams(self.start_volume.value(), self.stop_volume.value(), self.count.value())
@@ -169,6 +190,7 @@ class EOSSamplingPanel(QFrame):
     def _region_finished(self):
         if not self._updating and self.valid:
             self.sync_from_card()
+        self.plot.fit()
 
     def _inputs_changed(self, *_args):
         if self._updating:
@@ -188,6 +210,7 @@ class EOSSamplingPanel(QFrame):
         finally:
             self._updating = False
         self.sync_from_card()
+        self.plot.fit()
         self.parametersChanged.emit()
 
     def sync_from_card(self):

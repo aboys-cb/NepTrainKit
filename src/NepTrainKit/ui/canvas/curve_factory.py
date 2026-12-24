@@ -1,12 +1,9 @@
-"""Select a point/line canvas without loading the unused rendering library."""
-from functools import lru_cache
+"""Provide the pure-Qt QPainter 2D curve canvas and shared axis tick helpers."""
 from math import ceil, floor, isfinite, log10
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QOpenGLContext
 
-from NepTrainKit.config import Config
-from NepTrainKit.ui.canvas.canvas_factory import _normalize_canvas_type
+from NepTrainKit.ui.canvas.canvas_factory import _normalize_canvas_type  # noqa: F401
 
 
 def tick_spacing(span, pixels, gap):
@@ -29,28 +26,7 @@ def category_ticks(categories, lo, hi, pixels, metrics):
     return [(x, metrics.elidedText(label, Qt.TextElideMode.ElideRight, width)) for x, label in selected]
 
 
-@lru_cache(maxsize=1)
-def _has_gl_context():
-    return QOpenGLContext().create()
-
-
 def create_curve_plot(parent):
-    from loguru import logger
+    from NepTrainKit.ui.canvas.qpainter.curve import QPainterCurvePlot
 
-    mode = _normalize_canvas_type(Config.get("widget", "canvas_type", "auto"))
-    if mode == "vispy":
-        try:
-            if not _has_gl_context():
-                raise RuntimeError("No OpenGL context available")
-            from NepTrainKit.ui.canvas.vispy.curve import VispyCurvePlot
-            return VispyCurvePlot(parent)
-        except Exception as error:
-            logger.warning("VisPy curve canvas unavailable, using PyQtGraph: {}", error)
-    try:
-        from NepTrainKit.ui.canvas.pyqtgraph.curve import PyqtgraphCurvePlot
-    except ImportError:
-        if mode == "vispy":
-            raise
-        from NepTrainKit.ui.canvas.vispy.curve import VispyCurvePlot
-        return VispyCurvePlot(parent)
-    return PyqtgraphCurvePlot(parent)
+    return QPainterCurvePlot(parent)

@@ -98,8 +98,14 @@ class TestCanvasFactory(unittest.TestCase):
                 CanvasMode.AUTO, None
             )
         normalizer.assert_called_once_with(CanvasMode.AUTO)
-        self.assertEqual(type(adapter).__name__, "PyqtgraphDistributionPlot")
+        self.assertEqual(type(adapter).__name__, "QPainterDistributionPlot")
         self.assertFalse(fallback)
+
+        for mode in (CanvasMode.VISPY, CanvasMode.PYQTGRAPH):
+            with self.subTest(mode=mode):
+                other, other_fallback = distribution_factory.create_distribution_plot_adapter(mode, None)
+                self.assertEqual(type(other).__name__, "QPainterDistributionPlot")
+                self.assertFalse(other_fallback)
 
     def test_create_result_canvas_pyqtgraph_default(self):
         canvas, fallback = canvas_factory.create_result_canvas(CanvasMode.PYQTGRAPH, None)

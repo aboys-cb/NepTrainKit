@@ -10,14 +10,9 @@ dataset synchronisation.
 
 """
 import ast
-import hashlib
-import os
 import json
 import threading
-import re
 import traceback
-from collections import Counter
-from functools import cached_property, partial
 from pathlib import Path
 from dataclasses import dataclass
 import numpy as np
@@ -26,21 +21,68 @@ from loguru import logger
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 import numpy.typing as npt
 from NepTrainKit.core.adapter_api import NepAdaptersError
-from NepTrainKit.utils import timeit, parse_index_string
+from NepTrainKit.utils import timeit
 from NepTrainKit.config import Config
-from NepTrainKit.core import   MessageManager
-from NepTrainKit.core.precision import get_export_significant_digits, get_storage_float_dtype
+from NepTrainKit.core import MessageManager
+from NepTrainKit.core.precision import get_storage_float_dtype
 from NepTrainKit.core.structure import (
     Structure,
-    atomic_numbers,
-    get_type_map,
     save_npy_structure,
     write_structures_extxyz_atomic,
 )
-from NepTrainKit.core.geometry_cache import GeometrySnapshot, StructureGeometryCache
-from NepTrainKit.core.utils import read_nep_out_file, aggregate_per_atom_to_structure, get_rmse, split_by_natoms
+from NepTrainKit.core.utils import read_nep_out_file, aggregate_per_atom_to_structure
 
-from .sampler import SparseSampler,farthest_point_sampling,pca
+from .descriptor_cache import (
+    DESCRIPTOR_PCA_CACHE_REQUIRED_KEYS,
+    DESCRIPTOR_PCA_CACHE_VERSION,
+    build_descriptor_pca_cache_metadata,
+    descriptor_content_hash,
+    descriptor_model_identity,
+    descriptor_pca_cache_matches,
+    descriptor_pca_cache_paths,
+    load_descriptor_arrays,
+    load_or_compute_descriptor_pca,
+)
+from .exporter import (
+    export_active_npy as _export_active_npy,
+    export_active_xyz as _export_active_xyz,
+    export_current_npy as _export_current_npy,
+    export_descriptor_data as _export_descriptor_data,
+    export_model_extxyz as _export_model_extxyz,
+    export_model_npy as _export_model_npy,
+    export_npy_subset as _export_npy_subset_impl,
+    export_removed_npy as _export_removed_npy,
+    export_removed_xyz as _export_removed_xyz,
+    export_selected_npy as _export_selected_npy,
+    export_selected_xyz as _export_selected_xyz,
+    export_type_map as _export_type_map_impl,
+    snapshot_export_callable,
+)
+from .sampler import SparseSampler, farthest_point_sampling, pca
+from .selection import (
+    DPPlotData,
+    DataBase,
+    NepData,
+    NepPlotData,
+    StructureData,
+    apply_selection_mode,
+    clear_selection_state,
+    filter_active_selection,
+    get_selected_structures as _get_selected_structures,
+    inverse_selection,
+    normalize_structure_indices,
+    plot_x_coordinates,
+    remove_across_datasets,
+    revoke_across_datasets,
+    select_indices,
+    select_structures_by_index as _select_structures_by_index,
+    select_structures_by_lattice_range as _select_structures_by_lattice_range,
+    select_structures_by_range as _select_structures_by_range,
+    set_selection_state,
+    sparse_descriptor_selection as _sparse_descriptor_selection,
+    uncheck_indices,
+    undo_selection_state,
+)
 from .distribution import (
     DistributionAnalysisMixin,
     DistributionRequest,
@@ -60,698 +102,7 @@ from NepTrainKit.core.types import (
 )
 from NepTrainKit.core import query_expr
 from NepTrainKit.core.energy_shift import shift_dataset_energy
-from NepTrainKit.core.calculator import   NepCalculator
-
-class DataBase:
-    """Container that tracks active rows and supports undo operations.
-
-
-    Parameters
-    ----------
-    data_list : Sequence[Any] or numpy.ndarray
-        Initial payload that is coerced to ``numpy.ndarray`` so masking remains ``O(1)``.
-    """
-    def __init__(self, data_list: Sequence[Any] | npt.NDArray[Any]):
-        """Initialise the container state for masking and undo.
-
-
-        Parameters
-        ----------
-        data_list : Sequence[Any] or numpy.ndarray
-            Source values that are converted to ``numpy.ndarray`` for vectorised masking.
-
-        Notes
-        -----
-        A boolean mask is initialised with all entries marked as active.
-        Each call to :meth:`remove` pushes the affected indices onto an undo stack
-        that can later be restored with :meth:`revoke`.
-        """
-        self._data = np.asarray(data_list)
-        self._active_mask = np.ones(len(self._data), dtype=bool)
-        self._history: list[npt.NDArray[np.int_]] = []
-        self._version = 0
-
-    @property
-    def version(self) -> int:
-        """Monotonically increasing mutation counter for masks and content."""
-        return int(self._version)
-    def touch(self) -> None:
-        """Invalidate derived data after an in-place content edit."""
-        self._version += 1
-    @property
-    def mask_array(self) -> npt.NDArray[np.bool_]:
-        """Boolean mask highlighting the active rows."""
-        return self._active_mask
-    @property
-    def num(self) -> int:
-        """Number of rows currently marked as active."""
-        return int(np.sum(self._active_mask))
-    @property
-    def all_data(self) -> npt.NDArray[Any]:
-        """Return the unmanaged backing array."""
-        return self._data
-    @property
-    def now_data(self) -> npt.NDArray[Any]:
-        """Return a view that only exposes active rows."""
-        return self._data[self._active_mask]
-    @property
-    def remove_data(self) -> npt.NDArray[Any]:
-        """Return rows that were deactivated via :meth:`remove`."""
-        return self._data[~self._active_mask]
-    @property
-    def now_indices(self) -> npt.NDArray[np.int32]:
-        """Indices of the rows that remain active."""
-        return np.where(self._active_mask)[0]
-    @property
-    def remove_indices(self) -> npt.NDArray[np.int32]:
-        """Indices of rows that were marked inactive."""
-        return np.where(~self._active_mask)[0]
-    def remove(self, indices: Sequence[int] | int) -> None:
-        """Deactivate items denoted by ``indices``.
-
-        Parameters
-        ----------
-        indices : int or Sequence[int]
-            Positions in :attr:`all_data` that should be marked inactive.
-            Invalid indices are ignored silently.
-        """
-        if isinstance(indices, Sequence) and not isinstance(indices, (str, bytes)):
-            idx = np.asarray(indices, dtype=int).ravel()
-        else:
-            idx = np.asarray([indices], dtype=int)
-        idx = np.unique(idx)
-        idx = idx[(idx >= 0) & (idx < len(self._data))]
-        if idx.size == 0:
-            return
-        # Only record indices that actually change state.
-        try:
-            idx = idx[self._active_mask[idx]]
-        except Exception:
-            pass
-        if idx.size == 0:
-            return
-        self._history.append(idx)
-        self._active_mask[idx] = False
-        self._version += 1
-    def revoke(self) -> None:
-        """Undo the most recent :meth:`remove` call, if any."""
-        if self._history:
-            last_indices = self._history.pop()
-            self._active_mask[last_indices] = True
-            self._version += 1
-    def __getitem__(self, item: Any) -> Any:
-        """Return a slice or element from the active view."""
-        return self.now_data[item]
-class NepData:
-    """Base accessor that pairs a data matrix with structure group metadata.
-
-    Parameters
-    ----------
-    data_list : Sequence[Any] or numpy.ndarray
-        Array-like object that stores the target/property values. The input is
-        converted to ``numpy.ndarray``.
-    group_list : int or Sequence[int], default=1
-        Describes how property rows map onto structures. A scalar means
-        one-to-one, while a sequence contains repetition counts for each
-        structure.
-    index_list : Sequence[int] or numpy.ndarray, optional
-        Custom index map used when ``group_list`` is already expanded.
-    **kwargs
-        Arbitrary attributes that should be attached to the instance.
-    """
-    title: str
-    def __init__(
-        self,
-        data_list: Sequence[Any] | npt.NDArray[Any],
-        group_list: int | Sequence[int] = 1,
-        index_list: Sequence[int] | npt.NDArray[Any] | None = None,
-        **kwargs: Any,
-    ) -> None:
-        """Initialise dataset values and grouping arrays.
-
-        Parameters
-        ----------
-        data_list : Sequence[Any] or numpy.ndarray
-            Property values to manage; they are converted to ``numpy.ndarray``.
-        group_list : int or Sequence[int], optional
-            Controls how rows map onto structures. A scalar means one-to-one, while
-            a sequence supplies repetition counts per structure.
-        index_list : Sequence[int] or numpy.ndarray, optional
-            Custom index map when ``group_list`` is already expanded.
-        **kwargs
-            Additional attributes to attach to the instance.
-        """
-        data = np.asarray(data_list)
-        self.data = DataBase(data)
-        if index_list is None:
-            if isinstance(group_list, int):
-                group = np.arange(data.shape[0], dtype=np.uint32)
-            else:
-                counts = np.asarray(group_list, dtype=np.int64)
-                if counts.ndim != 1:
-                    raise ValueError("group_list must be one dimensional")
-                group = np.arange(len(counts), dtype=np.uint32).repeat(counts)
-        else:
-            group = np.asarray(index_list, dtype=np.uint32)
-            if not isinstance(group_list, int):
-                group = group.repeat(group_list)
-        self.group_array = DataBase(group)
-        self._has_atom_groups = not isinstance(group_list, int)
-        for key, value in kwargs.items():
-            setattr(self, key, value)
-    @property
-    def num(self) -> int:
-        """Return the number of active rows in :attr:`data`."""
-        return self.data.num
-    @cached_property
-    def cols(self) -> int:
-        """Half the number of columns, assuming NEP/DFT pairs."""
-        if self.now_data.size == 0:
-            return 0
-        return self.now_data.shape[1] // 2
-    @property
-    def now_data(self) -> npt.NDArray[Any]:
-        """Active slices of the underlying data matrix."""
-        return self.data.now_data
-    @property
-    def now_indices(self) -> npt.NDArray[np.int32]:
-        """Indices of active items relative to :attr:`all_data`."""
-        return self.data.now_indices
-    @property
-    def all_data(self) -> npt.NDArray[Any]:
-        """Return the full (unmasked) data matrix."""
-        return self.data.all_data
-    def is_visible(self, index: int) -> bool:
-        """Return ``True`` if the row referenced by ``index`` is active."""
-        if self.data.all_data.size == 0:
-            return False
-        return bool(self.data.mask_array[index].all())
-    @property
-    def remove_data(self) -> npt.NDArray[Any]:
-        """Return rows that were removed from the active view."""
-        return self.data.remove_data
-    def convert_index(self, index_list: Sequence[int] | npt.NDArray[np.number] | int) -> npt.NDArray[np.int32]:
-        """Translate original structure indices to positions in the dataset.
-
-        Parameters
-        ----------
-        index_list : int or Sequence[int]
-            Original structure indices.
-        Returns
-        -------
-        numpy.ndarray
-            Positions in :attr:`group_array` that match the supplied indices.
-        """
-        if isinstance(index_list, (int, np.number)):
-            index_array = np.array([int(index_list)], dtype=np.int64)
-        else:
-            index_array = np.asarray(index_list, dtype=np.int64)
-        mask = np.isin(self.group_array.all_data, index_array)
-        return np.nonzero(mask)[0].astype(np.int32)
-    def remove(self, remove_index: Sequence[int] | int) -> None:
-        """Remove rows associated with the provided structure indices."""
-        remove_indices = self.convert_index(remove_index)
-        self.data.remove(remove_indices)
-        self.group_array.remove(remove_indices)
-    def revoke(self) -> None:
-        """Restore the last removal across data and grouping arrays."""
-        self.data.revoke()
-        self.group_array.revoke()
-    def get_rmse(self) -> float:
-        """Return the RMSE over finite NEP/reference pairs."""
-        if not self.cols:
-            return 0.0
-        data = self.now_data
-        if not data.size:
-            return float("nan")
-        return get_rmse(data[:, : self.cols], data[:, self.cols :])
-    def get_formart_rmse(self) -> str:  # noqa: D401 - keep legacy name
-        """Return the formatted RMSE string with units inferred from ``title``."""
-        rmse = self.get_rmse()
-        if not np.isfinite(rmse):
-            return "—"
-        unit = ""
-        scale = 1.0
-        if self.title == "energy":
-            unit, scale = "meV/atom", 1000
-        elif self.title == "force":
-            unit, scale = "meV/Å", 1000
-        elif self.title == "virial":
-            unit, scale = "meV/atom", 1000
-        elif self.title == "stress":
-            unit, scale = "MPa", 1000
-        elif "Polar" in self.title:
-            unit, scale = "(m.a.u./atom)", 1000
-        elif self.title == "dipole":
-            unit, scale = "(m.a.u./atom)", 1000
-        elif self.title in ("spin", "mforce"):
-            unit, scale = "meV/μB", 1000
-        elif self.title == "bec":
-            unit, scale = "e", 1
-
-        return f"{rmse * scale:.2f} {unit}"
-    def get_max_error_index(self, nmax: int) -> list[int]:
-        """Return the ``nmax`` structure indices with the largest absolute error."""
-        if not self.cols:
-            return []
-        nmax = int(nmax)
-        if nmax <= 0:
-            return []
-        data_version = (int(getattr(self.data, "version", 0) or 0),
-                        int(getattr(self, "_plot_coord_version", 0) or 0))
-        cache = getattr(self, "_max_error_cache", None)
-        if cache is not None and cache[0] == data_version and cache[1] == self.cols:
-            error = cache[2]
-        else:
-            error = np.sum(np.abs(self.now_data[:, : self.cols] - self.now_data[:, self.cols :]), axis=1)
-            self._max_error_cache = (data_version, self.cols, error)
-        if error.size == 0:
-            return []
-        total = int(error.shape[0])
-        k = min(total, max(nmax * 4, nmax + 64))
-        while True:
-            if k >= total:
-                sorted_idx = np.argsort(-error)
-            else:
-                candidate_idx = np.argpartition(-error, k - 1)[:k]
-                sorted_idx = candidate_idx[np.argsort(-error[candidate_idx])]
-            structure_index = self.group_array.now_data[sorted_idx[np.isfinite(error[sorted_idx])]]
-            _, unique_indices = np.unique(structure_index, return_index=True)
-            if unique_indices.size >= nmax or k >= total:
-                return structure_index[np.sort(unique_indices)][:nmax].tolist()
-            k = min(total, k * 2)
-class NepPlotData(NepData):
-    """Two-column plot helper that separates NEP predictions from references."""
-    def __init__(self, data_list: Sequence[Any] | npt.NDArray[Any], **kwargs: Any) -> None:
-        """Initialise the plot dataset and cache column slices."""
-        super().__init__(data_list, **kwargs)
-        self.x_cols = slice(self.cols, None)
-        self.y_cols = slice(None, self.cols)
-    @property
-    def prediction_only(self) -> bool:
-        """Whether to plot predictions on both axes."""
-        if not self.cols or not getattr(self, "parity_mode", getattr(self, "title", "") != "descriptor"):
-            return False
-        version = getattr(self, "_plot_coord_version", 0)
-        cached = getattr(self, "_prediction_only_cache", None)
-        if cached is None or cached[0] != version:
-            rows = self.all_data
-            prediction_only = (
-                not np.isfinite(rows[:, self.x_cols]).any()
-                and np.isfinite(rows[:, self.y_cols]).any()
-            )
-            cached = self._prediction_only_cache = (version, prediction_only)
-        return bool(cached[1])
-    @property
-    def x(self) -> npt.NDArray[Any]:
-        """Flattened reference values, or predictions for unlabelled data."""
-        if self.cols == 0:
-            return self.now_data
-        return plot_x_coordinates(self, self.now_data)
-    @property
-    def y(self) -> npt.NDArray[Any]:
-        """Flattened NEP predictions."""
-        if self.cols == 0:
-            return self.now_data
-        return self.now_data[:, self.y_cols].ravel()
-    @property
-    def structure_index(self) -> npt.NDArray[np.int32]:
-        """Map each flattened point back to its parent structure index."""
-        if self.cols == 0:
-            return self.group_array.now_data.astype(np.int32)
-        return self.group_array[:].repeat(self.cols).astype(np.int32)
-
-
-def plot_x_coordinates(dataset, rows):
-    """Project paired output rows onto the same x axis used by the canvases."""
-    columns = dataset.y_cols if getattr(dataset, "prediction_only", False) else dataset.x_cols
-    return rows[:, columns].ravel()
-
-
-class DPPlotData(NepData):
-    """Plot helper for DP datasets where columns are ordered differently."""
-    def __init__(self, data_list: Sequence[Any] | npt.NDArray[Any], **kwargs: Any) -> None:
-        """Initialise slices for DP-format data (reference first)."""
-        super().__init__(data_list, **kwargs)
-        self.x_cols = slice(None, self.cols)
-        self.y_cols = slice(self.cols, None)
-    @property
-    def x(self) -> npt.NDArray[Any]:
-        """Flattened reference values."""
-        if self.cols == 0:
-            return self.now_data
-        return self.now_data[:, self.x_cols].ravel()
-    @property
-    def y(self) -> npt.NDArray[Any]:
-        """Flattened DP predictions."""
-        if self.cols == 0:
-            return self.now_data
-        return self.now_data[:, self.y_cols].ravel()
-    @property
-    def structure_index(self) -> npt.NDArray[np.int32]:
-        """Return structure indices replicated per column pair."""
-        if self.cols == 0:
-            return self.group_array.now_data.astype(np.int32)
-        return self.group_array[:].repeat(self.cols).astype(np.int32)
-class StructureData(NepData):
-    """Utility mixin for structure-level queries."""
-
-    _geometry_cache_init_lock = threading.Lock()
-
-    def geometry_snapshot(
-        self,
-        source_indices: Sequence[int] | npt.NDArray[np.int64] | None = None,
-    ) -> GeometrySnapshot:
-        """Return cached contiguous geometry for all or selected source rows."""
-        cache = getattr(self, "_geometry_cache", None)
-        if cache is None:
-            with self._geometry_cache_init_lock:
-                cache = getattr(self, "_geometry_cache", None)
-                if cache is None:
-                    cache = StructureGeometryCache(self.all_data)
-                    self._geometry_cache = cache
-        return cache.snapshot(source_indices)
-
-    def cached_geometry_analysis(self, namespace, key, build):
-        """Cache a geometry-derived result for this immutable dataset."""
-        self.geometry_snapshot()
-        return self._geometry_cache.analysis_result(namespace, key, build)
-
-    def _completer_cache_lock(self) -> threading.Lock:
-        lock = getattr(self, "_completer_cache_lock_obj", None)
-        if lock is None:
-            lock = threading.Lock()
-            self._completer_cache_lock_obj = lock
-        return lock
-
-    @staticmethod
-    def _truncate_counter(data: dict[str, int], max_items: int) -> tuple[dict[str, int], bool]:
-        """Return a stable top-N projection of ``data``.
-
-        Parameters
-        ----------
-        data : dict[str, int]
-            Candidate mapping (already aggregated).
-        max_items : int
-            Maximum number of entries to keep.
-
-        Returns
-        -------
-        dict[str, int]
-            Truncated mapping, sorted by (count desc, key asc).
-        bool
-            Whether truncation happened.
-        """
-        if max_items is None or max_items <= 0:
-            return {}, bool(data)
-        if len(data) <= max_items:
-            return data, False
-        items = sorted(data.items(), key=lambda kv: (-int(kv[1]), str(kv[0])))
-        return dict(items[:max_items]), True
-
-    def has_completer_cache(self, search_type: SearchType | str | None = None, max_items: int = 50000) -> bool:
-        """Return True if a completer cache exists for ``search_type`` and ``max_items``."""
-        search_type = self._normalise_search_type(search_type)
-        cache = getattr(self, "_completer_cache", None)
-        cache_max_items = getattr(self, "_completer_cache_max_items", None)
-        cache_version = getattr(self, "_completer_cache_data_version", None)
-        current_version = getattr(getattr(self, "data", None), "version", None)
-        if cache is None or cache_max_items != int(max_items):
-            return False
-        if cache_version is None or current_version is None:
-            return False
-        if int(cache_version) != int(current_version):
-            return False
-        return search_type in cache
-
-    def ensure_completer_cache(self, max_items: int = 50000) -> None:
-        """Build and cache completer mappings for tag/formula/elements.
-
-        Notes
-        -----
-        - Designed to run in a background thread (e.g. dataset load thread).
-        - Results are stored as dict[SearchType, dict[str,int]] and can be fed
-          directly into the structure filter's completion suggestions.
-        """
-        max_items = int(max_items or 0)
-        with self._completer_cache_lock():
-            cache = getattr(self, "_completer_cache", None)
-            cache_max_items = getattr(self, "_completer_cache_max_items", None)
-            cache_version = getattr(self, "_completer_cache_data_version", None)
-            element_cache_version = getattr(self, "_element_count_cache_data_version", None)
-            current_version = getattr(getattr(self, "data", None), "version", None)
-            if (
-                cache is not None
-                and cache_max_items == max_items
-                and cache_version is not None
-                and element_cache_version is not None
-                and current_version is not None
-                and int(cache_version) == int(current_version)
-                and int(element_cache_version) == int(current_version)
-            ):
-                return
-
-            try:
-                start_version = int(self.data.version)
-            except Exception:
-                start_version = -1
-
-            tag_counter: Counter[str] = Counter()
-            formula_counter: Counter[str] = Counter()
-            elem_counter: Counter[str] = Counter()
-            element_counts: dict[str, npt.NDArray[np.int32]] = {}
-            active_count = int(self.now_data.shape[0])
-
-            for row, structure in enumerate(self.now_data):
-                try:
-                    tag = str(getattr(structure, "tag", "") or "").strip()
-                    if tag:
-                        tag_counter[tag] += 1
-                except Exception:
-                    pass
-                try:
-                    formula = str(getattr(structure, "formula", "") or "").strip()
-                    if formula:
-                        formula_counter[formula] += 1
-                except Exception:
-                    pass
-                try:
-                    counts = Counter(self._normalise_element_symbol(str(elem)) for elem in getattr(structure, "elements"))
-                except Exception:
-                    counts = Counter()
-                for elem, count in counts.items():
-                    elem = str(elem or "").strip()
-                    if elem:
-                        elem_counter[elem] += 1
-                        values = element_counts.get(elem)
-                        if values is None:
-                            values = np.zeros(active_count, dtype=np.int32)
-                            element_counts[elem] = values
-                        values[row] = int(count)
-
-            tag_map, trunc_tag = self._truncate_counter(dict(tag_counter), max_items)
-            formula_map, trunc_formula = self._truncate_counter(dict(formula_counter), max_items)
-            elem_map, trunc_elem = self._truncate_counter(dict(elem_counter), max_items)
-
-            try:
-                end_version = int(self.data.version)
-            except Exception:
-                end_version = start_version
-            if start_version != -1 and end_version != start_version:
-                # Underlying mask changed while building; skip caching stale results.
-                return
-
-            truncated = bool(trunc_tag or trunc_formula or trunc_elem)
-            warned = bool(getattr(self, "_completer_cache_trunc_warned", False))
-            if truncated and not warned:
-                try:
-                    MessageManager.send_info_message(
-                        f"Search completer candidates exceed {max_items}; suggestions were truncated."
-                    )
-                except Exception:
-                    pass
-                self._completer_cache_trunc_warned = True
-
-            self._completer_cache = {
-                SearchType.TAG: tag_map,
-                SearchType.FORMULA: formula_map,
-                SearchType.ELEMENTS: elem_map,
-            }
-            self._completer_cache_max_items = max_items
-            self._completer_cache_data_version = start_version if start_version != -1 else 0
-            self._element_count_cache = element_counts
-            self._element_count_cache_data_version = start_version if start_version != -1 else 0
-
-    def get_element_count_cache(self, elements: set[str] | None = None) -> dict[str, npt.NDArray[np.int32]]:
-        """Return element count arrays aligned with active structures."""
-        current_version = getattr(getattr(self, "data", None), "version", None)
-        cache_version = getattr(self, "_element_count_cache_data_version", None)
-        cache = getattr(self, "_element_count_cache", None)
-        if cache is None or cache_version is None or current_version is None or int(cache_version) != int(current_version):
-            self.ensure_completer_cache(max_items=int(getattr(self, "_completer_cache_max_items", 50000) or 50000))
-            cache = getattr(self, "_element_count_cache", None) or {}
-        if elements is None:
-            return {elem: values for elem, values in cache.items()}
-        wanted = {self._normalise_element_symbol(elem) for elem in elements if str(elem or "").strip()}
-        return {elem: values for elem, values in cache.items() if elem in wanted}
-
-    def get_completer_cache(self, search_type: SearchType | str | None = None, max_items: int = 50000) -> dict[str, int]:
-        """Return cached completer mapping for ``search_type``; builds it if needed."""
-        search_type = self._normalise_search_type(search_type)
-        try:
-            self.ensure_completer_cache(max_items=max_items)
-        except Exception:
-            logger.debug(traceback.format_exc())
-            return {}
-        cache = getattr(self, "_completer_cache", None) or {}
-        return dict(cache.get(search_type, {}))
-
-    @staticmethod
-    def _normalise_search_type(search_type: SearchType | str | None) -> SearchType:
-        if search_type is None:
-            return SearchType.TAG
-        if isinstance(search_type, SearchType):
-            return search_type
-        val = str(search_type).strip()
-        if val.startswith(f"{SearchType.__name__}.") and "." in val:
-            name = val.split(".")[-1]
-            try:
-                return SearchType[name]
-            except Exception:
-                pass
-        try:
-            return SearchType(val)
-        except Exception:
-            MessageManager.send_warning_message(f"Unsupported search type: {search_type}")
-            return SearchType.TAG
-
-    @staticmethod
-    def _normalise_element_symbol(symbol: str) -> str:
-        symbol = symbol.strip()
-        if not symbol:
-            return ""
-        if len(symbol) == 1:
-            return symbol.upper()
-        return symbol[0].upper() + symbol[1:].lower()
-
-    @classmethod
-    def _parse_elements_query(cls, config: str) -> tuple[set[str], set[str], set[str]]:
-        """Parse an element query into (allowed, required, excluded) sets.
-
-        Query syntax
-        ------------
-        - ``Fe,O``: only elements from this set (subset constraint)
-        - ``+Fe,+O``: must include these elements (no subset constraint)
-        - ``-H`` / ``!H``: must not include this element
-
-        Tokens can be separated by commas or whitespace, e.g. ``Fe O -H``.
-        """
-        allowed: set[str] = set()
-        required: set[str] = set()
-        excluded: set[str] = set()
-
-        if not config:
-            return allowed, required, excluded
-
-        raw_tokens = re.split(r"[,\s]+", config.strip())
-        for raw in raw_tokens:
-            if not raw:
-                continue
-            op = ""
-            token = raw.strip()
-            if token[:1] in {"+", "-", "!"}:
-                op = token[0]
-                token = token[1:]
-            token = cls._normalise_element_symbol(token)
-            if not token:
-                continue
-            if token not in atomic_numbers:
-                MessageManager.send_warning_message(f"Unknown element symbol: {token}")
-                continue
-            if op == "+":
-                required.add(token)
-            elif op in {"-", "!"}:
-                excluded.add(token)
-            else:
-                allowed.add(token)
-        return allowed, required, excluded
-
-    @timeit
-    def get_all_config(self, search_type: SearchType | None = None) -> list[str]:
-        """Return structure metadata used for filtering.
-
-        Parameters
-        ----------
-        search_type : SearchType, optional
-            Metadata selector. Defaults to :data:`SearchType.TAG`.
-        Returns
-        -------
-        list[str]
-            Value per active structure matching ``search_type``.
-        """
-        search_type = self._normalise_search_type(search_type)
-        if search_type == SearchType.TAG:
-            return [structure.tag for structure in self.now_data]
-        if search_type == SearchType.FORMULA:
-            return [structure.formula for structure in self.now_data]
-        if search_type == SearchType.ELEMENTS:
-            words: list[str] = []
-            for structure in self.now_data:
-                try:
-                    words.extend(sorted(set(map(str, structure.elements))))
-                except Exception:
-                    continue
-            return words
-        return []
-    def search_config(self, config: str, search_type: SearchType) -> list[int]:
-        """Return structure indices whose metadata match ``config``.
-
-        Parameters
-        ----------
-        config : str
-            Regular expression used for matching.
-        search_type : SearchType
-            Attribute family to inspect.
-        Returns
-        -------
-        list[int]
-            Structure indices satisfying the pattern; empty on failure.
-        """
-        search_type = self._normalise_search_type(search_type)
-        if search_type == SearchType.TAG:
-            try:
-                pattern = re.compile(config)
-            except re.error:
-                MessageManager.send_warning_message("Invalid regex pattern.")
-                return []
-            result_index = [i for i, structure in enumerate(self.now_data) if pattern.search(structure.tag)]
-        elif search_type == SearchType.FORMULA:
-            try:
-                pattern = re.compile(config)
-            except re.error:
-                MessageManager.send_warning_message("Invalid regex pattern.")
-                return []
-            result_index = [i for i, structure in enumerate(self.now_data) if pattern.search(structure.formula)]
-        elif search_type == SearchType.ELEMENTS:
-            allowed, required, excluded = self._parse_elements_query(config)
-            element_counts = self.get_element_count_cache()
-            active_count = int(self.now_data.shape[0])
-            mask = np.ones(active_count, dtype=bool)
-            for elem in required:
-                values = element_counts.get(elem)
-                mask &= values > 0 if values is not None else False
-            for elem in excluded:
-                values = element_counts.get(elem)
-                if values is not None:
-                    mask &= values == 0
-            if allowed:
-                outside = np.zeros(active_count, dtype=bool)
-                for elem, values in element_counts.items():
-                    if elem not in allowed:
-                        outside |= values > 0
-                mask &= ~outside
-            result_index = np.nonzero(mask)[0]
-        return self.group_array[result_index].tolist()
+from NepTrainKit.core.calculator import NepCalculator
 
 
 @dataclass(frozen=True)
@@ -994,28 +345,11 @@ class ResultData(DistributionAnalysisMixin, QObject):
         """
         self._prefetched_structures = list(structures)
     def _normalize_structure_indices(self, structure_indices: Sequence[int] | npt.NDArray[Any] | None) -> npt.NDArray[np.int64]:
-        """Return indices intersected with the currently active structure set.
-
-        Parameters
-        ----------
-        structure_indices : Sequence[int] or numpy.ndarray, optional
-            Candidate indices referring to :attr:`structure`. ``None`` means
-            all active indices.
-        Returns
-        -------
-        numpy.ndarray
-            Sorted indices that are active within :attr:`structure`.
-        """
-        dataset = getattr(self, '_atoms_dataset', None)
+        """Return indices intersected with the currently active structure set."""
+        dataset = getattr(self, "_atoms_dataset", None)
         if dataset is None or dataset.num == 0:
             return np.array([], dtype=np.int64)
-        active_indices = dataset.now_indices
-        if structure_indices is None:
-            return active_indices.copy()
-        idx = np.asarray(structure_indices, dtype=np.int64).ravel()
-        if idx.size == 0:
-            return np.array([], dtype=np.int64)
-        return np.intersect1d(active_indices, idx, assume_unique=False)
+        return normalize_structure_indices(dataset.now_indices, structure_indices)
     def _result_completer_cache_lock(self) -> threading.Lock:
         lock = getattr(self, "_result_completer_cache_lock_obj", None)
         if lock is None:
@@ -1579,111 +913,76 @@ class ResultData(DistributionAnalysisMixin, QObject):
             return np.array([], dtype=np.float64)
         return np.asarray(data[:, dataset.y_cols], dtype=np.float64).reshape(-1)
 
+    def _selection_bounds(self) -> tuple[npt.NDArray[np.bool_], int]:
+        return self.structure.data.mask_array, len(self.structure.all_data)
+
+    def _emit_if_changed(self, changed: bool) -> bool:
+        if changed:
+            self.updateInfoSignal.emit()
+        return changed
+
     def is_select(self, i: int) -> bool:
         """Return ``True`` if the structure index is marked as selected."""
         return i in self.select_index
+
     def _active_selection(self, indices: Iterable[int]) -> set[int]:
         """Return valid active structure indices from ``indices``."""
-        active_mask = self.structure.data.mask_array
-        total = len(self.structure.all_data)
-        selected: set[int] = set()
-        for value in indices:
-            idx = int(value)
-            if 0 <= idx < total and active_mask[idx]:
-                selected.add(idx)
-        return selected
+        mask, total = self._selection_bounds()
+        return filter_active_selection(indices, mask, total)
+
     def _set_selection(self, selected: set[int], *, record: bool = True) -> bool:
         """Replace the selection, optionally recording one undo step."""
-        selected = self._active_selection(selected)
-        if selected == self.select_index:
-            return False
-        if record:
-            self._selection_history.append(set(self.select_index))
-        self.select_index.clear()
-        self.select_index.update(selected)
-        self.updateInfoSignal.emit()
-        return True
+        mask, total = self._selection_bounds()
+        return self._emit_if_changed(
+            set_selection_state(self.select_index, self._selection_history, selected, mask, total, record=record)
+        )
+
     @property
     def can_undo_selection(self) -> bool:
         """Return whether a previous selection state is available."""
         return bool(self._selection_history)
+
     def clear_selection_history(self) -> None:
         """Drop stored selection undo states."""
         self._selection_history.clear()
+
     def clear_selection(self) -> bool:
         """Empty the selection and its undo history, notifying listeners."""
-        changed = self._set_selection(set(), record=False)
-        self.clear_selection_history()
-        return changed
+        mask, total = self._selection_bounds()
+        return self._emit_if_changed(clear_selection_state(self.select_index, self._selection_history, mask, total))
+
     def undo_selection(self) -> bool:
         """Restore the previous selection state."""
-        while self._selection_history:
-            selected = self._selection_history.pop()
-            if self._set_selection(selected, record=False):
-                return True
-        return False
+        mask, total = self._selection_bounds()
+        return self._emit_if_changed(undo_selection_state(self.select_index, self._selection_history, mask, total))
+
     def select(self, indices: Sequence[int] | int) -> None:
         """Mark structures denoted by ``indices`` as selected."""
-        if isinstance(indices, (int, np.integer)):
-            idx = np.array([int(indices)], dtype=int)
-        else:
-            idx = np.asarray(indices, dtype=int).ravel()
-        idx = np.unique(idx)
-        valid = (idx >= 0) & (idx < len(self.structure.all_data))
-        valid &= self.structure.data.mask_array[idx]
-        idx = idx[valid]
-        selected = set(self.select_index)
-        selected.update(idx.tolist())
-        self._set_selection(selected)
+        mask, total = self._selection_bounds()
+        self._emit_if_changed(select_indices(self.select_index, self._selection_history, indices, mask, total))
+
     def uncheck(self, indices: Sequence[int] | int) -> None:
         """Remove structures denoted by ``indices`` from the selection set."""
-        if isinstance(indices, (int, np.integer)):
-            iter_indices = [int(indices)]
-        else:
-            iter_indices = (int(i) for i in np.asarray(indices).ravel())
-        selected = set(self.select_index)
-        for idx in iter_indices:
-            selected.discard(idx)
-        self._set_selection(selected)
+        mask, total = self._selection_bounds()
+        self._emit_if_changed(uncheck_indices(self.select_index, self._selection_history, indices, mask, total))
+
     def inverse_select(self) -> None:
         """Invert the current selection over the active structure set."""
-        active_indices = set(self.structure.data.now_indices.tolist())
-        self._set_selection(active_indices - set(self.select_index))
+        mask, total = self._selection_bounds()
+        self._emit_if_changed(
+            inverse_selection(self.select_index, self._selection_history, self.structure.data.now_indices, mask, total)
+        )
 
     def apply_selection(self, indices: Iterable[int], mode: str) -> bool:
         """Apply one cached result to selection as a single undoable change."""
-        matched = self._active_selection(indices)
-        current = set(self.select_index)
-        if mode == "replace":
-            target = matched
-        elif mode == "add":
-            target = current | matched
-        elif mode == "remove":
-            target = current - matched
-        elif mode == "clear":
-            target = set()
-        else:
-            raise ValueError(f"Unsupported selection mode: {mode}")
-        return self._set_selection(target)
+        mask, total = self._selection_bounds()
+        return self._emit_if_changed(
+            apply_selection_mode(self.select_index, self._selection_history, indices, mode, mask, total)
+        )
+
     def select_structures_by_index(self, index_expression: str, use_origin: bool = True) -> list[int]:
         """Resolve an index expression into raw structure indices."""
-        if not index_expression:
-            return []
-        text = index_expression.strip()
-        if not text:
-            return []
-        structure = getattr(self, "structure", None)
-        if structure is None:
-            return []
-        total = structure.all_data.shape[0] if use_origin else structure.now_data.shape[0]
-        indices = parse_index_string(text, total)
-        if not indices:
-            return []
-        idx_array = np.asarray(indices, dtype=np.int64)
-        if use_origin:
-            return idx_array.tolist()
-        mapped = structure.group_array.now_data[idx_array]
-        return np.asarray(mapped, dtype=np.int64).tolist()
+        return _select_structures_by_index(getattr(self, "structure", None), index_expression, use_origin=use_origin)
 
     def select_structures_by_range(
         self,
@@ -1695,17 +994,7 @@ class ResultData(DistributionAnalysisMixin, QObject):
         use_and: bool = True,
     ) -> list[int]:
         """Return structure indices whose scatter positions fall in the given bounds."""
-        if dataset is None or dataset.now_data.size == 0:
-            return []
-        x_low, x_high = sorted((float(x_min), float(x_max)))
-        y_low, y_high = sorted((float(y_min), float(y_max)))
-        x, y = dataset.x, dataset.y
-        mask_x = (x >= x_low) & (x <= x_high)
-        mask_y = (y >= y_low) & (y <= y_high)
-        mask = np.isfinite(x) & np.isfinite(y) & (mask_x & mask_y if use_and else mask_x | mask_y)
-        if not np.any(mask):
-            return []
-        return np.unique(dataset.structure_index[mask]).astype(int).tolist()
+        return _select_structures_by_range(dataset, x_min, x_max, y_min, y_max, use_and=use_and)
 
     def select_structures_by_lattice_range(
         self,
@@ -1716,92 +1005,51 @@ class ResultData(DistributionAnalysisMixin, QObject):
         beta_range: tuple[float, float],
         gamma_range: tuple[float, float],
     ) -> list[int]:
-        """Return structure indices whose lattice parameters fall within the given ranges.
-        
-        Uses a fixed tolerance of 1e-4 to handle floating-point precision loss from
-        float32 storage of lattice vectors, independent of range size.
-        """
-        # Use vectorized comparison on cached lattice parameters for performance
-        now_indices = self.structure.now_indices
-        if now_indices.size == 0:
-            return []
-            
-        abcs = self._abcs[now_indices]
-        angles = self._angles[now_indices]
-        
-        # Fixed tolerance for float32 precision loss
-        tolerance = 1e-4
-
-        mask = (
-            (a_range[0] - tolerance <= abcs[:, 0]) & (abcs[:, 0] <= a_range[1] + tolerance) &
-            (b_range[0] - tolerance <= abcs[:, 1]) & (abcs[:, 1] <= b_range[1] + tolerance) &
-            (c_range[0] - tolerance <= abcs[:, 2]) & (abcs[:, 2] <= c_range[1] + tolerance) &
-            (alpha_range[0] - tolerance <= angles[:, 0]) & (angles[:, 0] <= alpha_range[1] + tolerance) &
-            (beta_range[0] - tolerance <= angles[:, 1]) & (angles[:, 1] <= beta_range[1] + tolerance) &
-            (gamma_range[0] - tolerance <= angles[:, 2]) & (angles[:, 2] <= gamma_range[1] + tolerance)
+        """Return structure indices whose lattice parameters fall within the given ranges."""
+        return _select_structures_by_lattice_range(
+            self.structure.now_indices,
+            self.structure.group_array.now_data,
+            self._abcs,
+            self._angles,
+            a_range,
+            b_range,
+            c_range,
+            alpha_range,
+            beta_range,
+            gamma_range,
         )
-        
-        indices = self.structure.group_array.now_data
-        return indices[mask].astype(int).tolist()
 
     def get_selected_structures(self) -> list[Structure]:
         """Return the selected structures in the order of their raw index."""
-        indices = list(self.select_index)
-        mapped = self.structure.convert_index(indices)
-        return self.structure.all_data[mapped].tolist()
+        return _get_selected_structures(self.structure, self.select_index)
+
     def prepare_export(self, scope: str, *, npy: bool = False, index: int | None = None):
         """Freeze export contents before dispatching a background writer."""
-        type_map = self._export_type_map() if npy else None
-        if scope == "all":
-            groups = ([item.copy() for item in self.structure.now_data],
-                      [item.copy() for item in self.structure.remove_data])
-            writer = self.export_model_npy if npy else self.export_model_extxyz
-            options = {"_groups": groups}
-        else:
-            if scope == "selected":
-                structures = self.get_selected_structures()
-            elif scope == "active":
-                structures = self.structure.now_data
-            elif scope == "removed":
-                structures = self.structure.remove_data
-            elif scope == "current" and npy and index is not None:
-                structures = [self.get_atoms(index)]
-            else:
-                raise ValueError(f"Unsupported export scope: {scope}")
-            writer = getattr(self, f"export_{scope}_{'npy' if npy else 'xyz'}")
-            options = {"_structures": [item.copy() for item in structures]}
-            if scope == "current":
-                options["index"] = index
-        if npy:
-            options["_type_map"] = type_map
-        return partial(writer, **options)
+        if scope not in ("all", "selected", "active", "removed") and not (
+            scope == "current" and npy and index is not None
+        ):
+            raise ValueError(f"Unsupported export scope: {scope}")
+        return snapshot_export_callable(self, scope, npy=npy, index=index)
 
     def _export_type_map(self):
-        structures = self.structure.all_data.tolist()
-        return get_type_map(structures) if structures else None
+        return _export_type_map_impl(self.structure.all_data.tolist())
 
     @staticmethod
     def _export_npy_subset(target, structures, type_map, npy_format, group_by_config_type, mixed_atom_numb_pad):
-        save_npy_structure(
-            str(target),
+        _export_npy_subset_impl(
+            target,
             structures,
-            type_map=type_map,
-            format=npy_format,
-            group_by_config_type=group_by_config_type,
-            mixed_atom_numb_pad=mixed_atom_numb_pad,
+            type_map,
+            npy_format,
+            group_by_config_type,
+            mixed_atom_numb_pad,
+            npy_writer=save_npy_structure,
         )
-        MessageManager.send_info_message(f"File exported to: {target}")
 
     def export_selected_xyz(self, save_file_path: str | Path, *, _structures=None) -> None:
         """Write the currently selected structures to ``save_file_path``."""
-        atomic_float_digits = get_export_significant_digits()
         structures = self.get_selected_structures() if _structures is None else _structures
-        write_structures_extxyz_atomic(
-            save_file_path,
-            structures,
-            atomic_float_digits=atomic_float_digits,
-        )
-        MessageManager.send_info_message(f"File exported to: {save_file_path}")
+        _export_selected_xyz(structures, save_file_path, extxyz_writer=write_structures_extxyz_atomic)
 
     def export_selected_npy(
         self,
@@ -1815,28 +1063,21 @@ class ResultData(DistributionAnalysisMixin, QObject):
     ) -> None:
         """Export selected structures as a DeepMD-style ``deepmd/npy`` dataset."""
         selected = self.get_selected_structures() if _structures is None else _structures
-        if not selected:
-            MessageManager.send_info_message("Please select some structures first!")
-            return
         type_map = self._export_type_map() if _structures is None else _type_map
-        self._export_npy_subset(
-            Path(save_path) / "export_selected_model", selected, type_map,
-            npy_format, group_by_config_type, mixed_atom_numb_pad,
+        _export_selected_npy(
+            selected,
+            save_path,
+            type_map=type_map,
+            npy_format=npy_format,
+            group_by_config_type=group_by_config_type,
+            mixed_atom_numb_pad=mixed_atom_numb_pad,
+            npy_writer=save_npy_structure,
         )
 
     def export_active_xyz(self, save_file_path: str | Path, *, _structures=None) -> None:
         """Write active (non-removed) structures to ``save_file_path``."""
-        atomic_float_digits = get_export_significant_digits()
         active = self.structure.now_data if _structures is None else _structures
-        if len(active) == 0:
-            MessageManager.send_info_message("No active structures to export.")
-            return
-        write_structures_extxyz_atomic(
-            save_file_path,
-            active,
-            atomic_float_digits=atomic_float_digits,
-        )
-        MessageManager.send_info_message(f"File exported to: {save_file_path}")
+        _export_active_xyz(active, save_file_path, extxyz_writer=write_structures_extxyz_atomic)
 
     def export_active_npy(
         self,
@@ -1850,28 +1091,21 @@ class ResultData(DistributionAnalysisMixin, QObject):
     ) -> None:
         """Export active (non-removed) structures as a DeepMD-style ``deepmd/npy`` dataset."""
         active = self.structure.now_data.tolist() if _structures is None else _structures
-        if not active:
-            MessageManager.send_info_message("No active structures to export.")
-            return
         type_map = self._export_type_map() if _structures is None else _type_map
-        self._export_npy_subset(
-            Path(save_path) / "export_active_model", active, type_map,
-            npy_format, group_by_config_type, mixed_atom_numb_pad,
+        _export_active_npy(
+            active,
+            save_path,
+            type_map=type_map,
+            npy_format=npy_format,
+            group_by_config_type=group_by_config_type,
+            mixed_atom_numb_pad=mixed_atom_numb_pad,
+            npy_writer=save_npy_structure,
         )
 
     def export_removed_xyz(self, save_file_path: str | Path, *, _structures=None) -> None:
         """Write removed structures (if any) to ``save_file_path``."""
-        atomic_float_digits = get_export_significant_digits()
         removed = self.structure.remove_data if _structures is None else _structures
-        if len(removed) == 0:
-            MessageManager.send_info_message("No removed structures to export.")
-            return
-        write_structures_extxyz_atomic(
-            save_file_path,
-            removed,
-            atomic_float_digits=atomic_float_digits,
-        )
-        MessageManager.send_info_message(f"File exported to: {save_file_path}")
+        _export_removed_xyz(removed, save_file_path, extxyz_writer=write_structures_extxyz_atomic)
 
     def export_removed_npy(
         self,
@@ -1885,13 +1119,15 @@ class ResultData(DistributionAnalysisMixin, QObject):
     ) -> None:
         """Export removed structures as a DeepMD-style ``deepmd/npy`` dataset."""
         removed = self.structure.remove_data.tolist() if _structures is None else _structures
-        if not removed:
-            MessageManager.send_info_message("No removed structures to export.")
-            return
         type_map = self._export_type_map() if _structures is None else _type_map
-        self._export_npy_subset(
-            Path(save_path) / "export_remove_model", removed, type_map,
-            npy_format, group_by_config_type, mixed_atom_numb_pad,
+        _export_removed_npy(
+            removed,
+            save_path,
+            type_map=type_map,
+            npy_format=npy_format,
+            group_by_config_type=group_by_config_type,
+            mixed_atom_numb_pad=mixed_atom_numb_pad,
+            npy_writer=save_npy_structure,
         )
 
     def export_current_npy(
@@ -1908,28 +1144,21 @@ class ResultData(DistributionAnalysisMixin, QObject):
         """Export a single structure as DeepMD-style ``deepmd/npy`` dataset."""
         structure = self.get_atoms(index) if _structures is None else _structures[0]
         type_map = self._export_type_map() if _structures is None else _type_map
-        self._export_npy_subset(
-            Path(save_path) / f"structure_{int(index)}", [structure], type_map,
-            npy_format, group_by_config_type, mixed_atom_numb_pad,
+        _export_current_npy(
+            structure,
+            save_path,
+            index,
+            type_map=type_map,
+            npy_format=npy_format,
+            group_by_config_type=group_by_config_type,
+            mixed_atom_numb_pad=mixed_atom_numb_pad,
+            npy_writer=save_npy_structure,
         )
 
     def export_model_extxyz(self, save_path: str | Path, *, _groups=None) -> None:
         """Export active and removed structures into ``save_path`` folder as extxyz."""
         active, removed = (self.structure.now_data, self.structure.remove_data) if _groups is None else _groups
-        atomic_float_digits = get_export_significant_digits()
-        good_path = Path(save_path).joinpath("export_good_model.xyz")
-        write_structures_extxyz_atomic(
-            good_path,
-            active,
-            atomic_float_digits=atomic_float_digits,
-        )
-        removed_path = Path(save_path).joinpath("export_remove_model.xyz")
-        write_structures_extxyz_atomic(
-            removed_path,
-            removed,
-            atomic_float_digits=atomic_float_digits,
-        )
-        MessageManager.send_info_message(f"File exported to: {save_path}")
+        _export_model_extxyz(active, removed, save_path, extxyz_writer=write_structures_extxyz_atomic)
 
     def export_model_npy(
         self,
@@ -1942,36 +1171,26 @@ class ResultData(DistributionAnalysisMixin, QObject):
         mixed_atom_numb_pad: int | None = None,
     ) -> None:
         """Export active and removed structures into ``save_path`` folder as deepmd/npy."""
-        target = Path(save_path)
-        good_target = target / "export_good_model"
-        removed_target = target / "export_remove_model"
         active_structures, removed_structures = (
             (self.structure.now_data.tolist(), self.structure.remove_data.tolist()) if _groups is None else _groups
         )
-        if not active_structures and not removed_structures:
-            MessageManager.send_info_message("No structures to export.")
-            return
         type_map = self._export_type_map() if _groups is None else _type_map
-        exports = (
-            (good_target, active_structures),
-            (removed_target, removed_structures),
+        _export_model_npy(
+            active_structures,
+            removed_structures,
+            save_path,
+            type_map=type_map,
+            npy_format=npy_format,
+            group_by_config_type=group_by_config_type,
+            mixed_atom_numb_pad=mixed_atom_numb_pad,
+            npy_writer=save_npy_structure,
+            on_skipped_existing=lambda export_target: MessageManager.send_warning_message(
+                self.tr(
+                    "Skipped empty DeepMD export group. Existing files were kept: {path}"
+                ).format(path=export_target)
+            ),
         )
-        for export_target, structures in exports:
-            if not structures:
-                if export_target.exists() or export_target.is_symlink():
-                    MessageManager.send_warning_message(self.tr(
-                        "Skipped empty DeepMD export group. Existing files were kept: {path}"
-                    ).format(path=export_target))
-                continue
-            save_npy_structure(
-                str(export_target),
-                structures,
-                type_map=type_map,
-                format=npy_format,
-                group_by_config_type=group_by_config_type,
-                mixed_atom_numb_pad=mixed_atom_numb_pad,
-            )
-        MessageManager.send_info_message(f"File exported to: {target}")
+
     def export_model_xyz(self, save_path: str | Path) -> None:
         """Export active and removed structures into ``save_path`` folder."""
         self.export_model_extxyz(save_path)
@@ -1980,22 +1199,22 @@ class ResultData(DistributionAnalysisMixin, QObject):
         """Return the ASE atoms object for the original ``index``."""
         mapped = self.structure.convert_index(index)
         return self.structure.all_data[mapped][0]
+
     def remove(self, i: int) -> None:
         """Remove the structure ``i`` across all datasets."""
-        self.structure.remove(i)
-        for dataset in self.datasets:
-            dataset.remove(i)
+        remove_across_datasets(self.structure, self.datasets, i)
         self.updateInfoSignal.emit()
+
     @property
     def is_revoke(self) -> bool:
         """Return ``True`` if any structures have been removed."""
         return self.structure.remove_data.size != 0
+
     def revoke(self) -> None:
         """Undo the most recent removal across structures and datasets."""
-        self.structure.revoke()
-        for dataset in self.datasets:
-            dataset.revoke()
+        revoke_across_datasets(self.structure, self.datasets)
         self.updateInfoSignal.emit()
+
     @timeit
     def delete_selected(self):
         """Remove and clear all currently selected structures."""
@@ -2066,48 +1285,17 @@ class ResultData(DistributionAnalysisMixin, QObject):
         self,
         n_samples: int,
         distance: float,
-        restrict_to_selection: bool=False,
+        restrict_to_selection: bool = False,
     ) -> tuple[list[int], bool]:
         """Return FPS-selected structure indices and whether they should be deselected."""
-        dataset = getattr(self, "descriptor", None)
-        if dataset is None or dataset.now_data.size == 0:
-            MessageManager.send_message_box("No descriptor data available", "Error")
-            return [], False
-
-        reverse = False
-        points = dataset.now_data
-        mask = np.ones(points.shape[0], dtype=bool)
-
-        if restrict_to_selection:
-            sel = np.asarray(list(self.select_index), dtype=np.int64)
-            if sel.size == 0:
-                MessageManager.send_info_message("No selection found; FPS will run on full data.")
-            else:
-                struct_ids = dataset.group_array.now_data
-                mask = np.isin(struct_ids, sel)
-                if not np.any(mask):
-                    MessageManager.send_info_message(
-                        "Current selection has no points on this plot; FPS will run on full data."
-                    )
-                    mask = np.ones(points.shape[0], dtype=bool)
-                else:
-                    reverse = True
-                    MessageManager.send_info_message(
-                        "When FPS sampling is performed in the designated area, the program will automatically deselect it, just click to delete!"
-                    )
-
-        if np.any(mask):
-            subset = points[mask]
-            idx_local = farthest_point_sampling(subset, n_samples=n_samples, min_dist=distance)
-            if len(idx_local) == 0:
-                global_rows = np.array([], dtype=np.int64)
-            else:
-                global_rows = np.where(mask)[0][np.asarray(idx_local, dtype=np.int64)]
-        else:
-            global_rows = np.array([], dtype=np.int64)
-
-        structures = dataset.group_array[global_rows]
-        return structures.tolist(), reverse
+        return _sparse_descriptor_selection(
+            getattr(self, "descriptor", None),
+            self.select_index,
+            n_samples,
+            distance,
+            restrict_to_selection=restrict_to_selection,
+            fps_fn=farthest_point_sampling,
+        )
 
 
 
@@ -2155,25 +1343,12 @@ class ResultData(DistributionAnalysisMixin, QObject):
 
     def export_descriptor_data(self, path: str | Path) -> None:
         """Write descriptor values for the current selection to ``path``."""
-        if len(self.select_index) == 0:
-            MessageManager.send_info_message("No data selected!")
-            return
-
-        descriptor = getattr(self, "descriptor", None)
-        if descriptor is None:
-            MessageManager.send_warning_message("Descriptor dataset is unavailable.")
-            return
-
-        select_index = descriptor.convert_index(list(self.select_index))
-        descriptor_data = descriptor.all_data[select_index, :]
-
-        if hasattr(self, "energy") and getattr(self.energy, "num", 0) != 0:
-            energy_index = self.energy.convert_index(list(self.select_index))
-            energy_data = self.energy.all_data[energy_index, 1]
-            descriptor_data = np.column_stack((descriptor_data, energy_data))
-
-        with open(path, "w", encoding="utf8") as handle:
-            np.savetxt(handle, descriptor_data, fmt="%.6g", delimiter="\t")
+        _export_descriptor_data(
+            self.select_index,
+            getattr(self, "descriptor", None),
+            path,
+            energy=getattr(self, "energy", None),
+        )
 
     def get_editable_structure_tags(self) -> set[str]:
         """Return the editable tags for currently selected structures."""
@@ -2349,72 +1524,33 @@ class ResultData(DistributionAnalysisMixin, QObject):
 
     def _load_descriptors(self):
         """Load cached descriptors or generate them with the calculator."""
-        desc_array = np.array([])
-        loaded_from_disk = False
-        if self.descriptor_path.exists() and self._cached_descriptors_are_usable():
-            try:
-                desc_array = read_nep_out_file(self.descriptor_path, dtype=np.float32, ndmin=2)
-            except Exception:
-                desc_array = np.array([])
+        loaded = load_descriptor_arrays(
+            self.descriptor_path,
+            self.atoms_num_list,
+            cached_descriptors_usable=self._cached_descriptors_are_usable(),
+            generate_missing_descriptors=(
+                None if getattr(self, "nep_calc", None) is None else self._generate_missing_descriptors
+            ),
+            cache_outputs_enabled=self.cache_outputs_enabled(),
+            read_out_fn=read_nep_out_file,
+            aggregate_fn=aggregate_per_atom_to_structure,
+            savetxt_fn=np.savetxt,
+        )
+        self._descriptor_source = loaded.source
+        self._descriptor_origin = loaded.origin
+        self._descriptor_raw_all = loaded.raw_all
+        self._descriptor_atom_all = loaded.atom_all
 
-        atomic_desc_array = np.array([], dtype=np.float32)
-        if desc_array.size != 0:
-            if desc_array.shape[0] == np.sum(self.atoms_num_list):
-                atomic_desc_array = np.asarray(desc_array, dtype=np.float32)
-                desc_array = aggregate_per_atom_to_structure(desc_array, self.atoms_num_list, map_func=np.mean, axis=0)
-                loaded_from_disk = True
-            elif desc_array.shape[0] == self.atoms_num_list.shape[0]:
-                loaded_from_disk = True
-            else:
-                desc_array = np.array([])
-
-        wrote_to_disk = False
-        if desc_array.size == 0:
-            if getattr(self, "nep_calc", None) is None:
-                self._descriptor_source = "none"
-                self._descriptor_origin = "none"
-                self._descriptor_raw_all = np.array([], dtype=np.float32)
-                self._descriptor_atom_all = np.array([], dtype=np.float32)
-                self._descriptor_dataset = NepPlotData(
-                    [],
-                    title="descriptor",
-                    parity_mode=False,
-                    show_rmse=False,
-                )
-                return
-            desc_array = self._generate_missing_descriptors()
-            if desc_array.size != 0 and self.cache_outputs_enabled():
-                try:
-                    np.savetxt(self.descriptor_path, desc_array, fmt='%.6g')
-                    wrote_to_disk = True
-                except OSError:
-                    logger.debug(traceback.format_exc())
-                    wrote_to_disk = False
-        # Cache raw (pre-PCA) per-structure descriptors to avoid reloading later
-        # This enables advanced sampling to use original descriptor space when requested.
-        if desc_array.size != 0:
-            self._descriptor_source = "disk" if loaded_from_disk else "nep"
-            self._descriptor_origin = "disk" if (loaded_from_disk or wrote_to_disk) else "memory"
-            # Ensure float32 and store an immutable copy for later masking
-            self._descriptor_raw_all = np.asarray(desc_array, dtype=np.float32)
-            self._descriptor_atom_all = atomic_desc_array
-        else:
-            self._descriptor_source = "none"
-            self._descriptor_origin = "none"
-            self._descriptor_raw_all = np.array([], dtype=np.float32)
-            self._descriptor_atom_all = np.array([], dtype=np.float32)
-
-        # Prepare reduced (PCA) descriptors for plotting
-        reduced = self._descriptor_raw_all
+        reduced: Any = self._descriptor_raw_all
         if reduced.size != 0 and reduced.shape[1] > 2:
             reduced = self._load_or_compute_descriptor_pca(
                 reduced,
                 descriptor_origin=self._descriptor_origin,
-                allow_disk_read=loaded_from_disk,
-                allow_disk_write=loaded_from_disk or wrote_to_disk,
+                allow_disk_read=loaded.loaded_from_disk,
+                allow_disk_write=loaded.loaded_from_disk or loaded.wrote_to_disk,
             )
         self._descriptor_dataset = NepPlotData(
-            reduced,
+            [] if reduced.size == 0 else reduced,
             title="descriptor",
             parity_mode=False,
             show_rmse=False,
@@ -2527,61 +1663,24 @@ class ResultData(DistributionAnalysisMixin, QObject):
             ),
         )
 
-    _DESCRIPTOR_PCA_CACHE_VERSION = 2
-    _DESCRIPTOR_PCA_CACHE_REQUIRED_KEYS = (
-        "cache_version",
-        "descriptor_origin",
-        "descriptor_path",
-        "descriptor_size",
-        "descriptor_mtime_ns",
-        "descriptor_shape",
-        "descriptor_content_hash",
-        "descriptor_model_id",
-        "atoms_num_hash",
-    )
+    _DESCRIPTOR_PCA_CACHE_VERSION = DESCRIPTOR_PCA_CACHE_VERSION
+    _DESCRIPTOR_PCA_CACHE_REQUIRED_KEYS = DESCRIPTOR_PCA_CACHE_REQUIRED_KEYS
 
     @staticmethod
     def _descriptor_content_hash(desc_array: npt.NDArray[Any]) -> str:
         """Hash descriptor values using a canonical little-endian float32 byte layout."""
-        normalized = np.ascontiguousarray(desc_array, dtype="<f4")
-        if normalized.size != 0 and np.any((normalized == 0) & np.signbit(normalized)):
-            normalized = normalized.copy()
-            normalized[normalized == 0] = np.float32(0.0)
-        return hashlib.sha256(normalized.tobytes()).hexdigest()
+        return descriptor_content_hash(desc_array)
 
     def _descriptor_model_identity(self) -> str:
         """Identify the model associated with the current descriptor space."""
-        nep_calc = getattr(self, "nep_calc", None)
-        model_info = getattr(nep_calc, "model_info", None)
-        calc_sha = getattr(model_info, "sha256", None)
-        if isinstance(calc_sha, str) and calc_sha:
-            return f"sha256:{calc_sha}"
-
-        nep_path = getattr(self, "nep_txt_path", None)
-        if nep_path is not None:
-            path = Path(nep_path)
-            if path.is_file():
-                try:
-                    hasher = hashlib.sha256()
-                    with path.open("rb") as handle:
-                        for chunk in iter(lambda: handle.read(65536), b""):
-                            hasher.update(chunk)
-                    return f"sha256:{hasher.hexdigest()}"
-                except OSError:
-                    pass
-
-        loaded_hash = getattr(self, "_loaded_model_hash", None)
-        if isinstance(loaded_hash, str) and loaded_hash:
-            return f"sha256:{loaded_hash}"
-
-        if nep_path is not None:
-            return f"path:{Path(nep_path).as_posix()}"
-        return "none"
+        return descriptor_model_identity(
+            nep_calc=getattr(self, "nep_calc", None),
+            nep_txt_path=getattr(self, "nep_txt_path", None),
+            loaded_model_hash=getattr(self, "_loaded_model_hash", None),
+        )
 
     def _descriptor_pca_cache_paths(self) -> tuple[Path, Path]:
-        cache_path = self.descriptor_path.with_suffix(".pca2.npy")
-        meta_path = self.descriptor_path.with_suffix(".pca2.json")
-        return cache_path, meta_path
+        return descriptor_pca_cache_paths(self.descriptor_path)
 
     def _descriptor_pca_cache_metadata(
         self,
@@ -2589,25 +1688,13 @@ class ResultData(DistributionAnalysisMixin, QObject):
         *,
         descriptor_origin: str = "disk",
     ) -> dict[str, Any] | None:
-        if descriptor_origin != "disk":
-            return None
-        try:
-            stat = self.descriptor_path.stat()
-        except OSError:
-            return None
-        arr = np.asarray(desc_array)
-        atoms = np.asarray(getattr(self, "atoms_num_list", []), dtype=np.int64)
-        return {
-            "cache_version": self._DESCRIPTOR_PCA_CACHE_VERSION,
-            "descriptor_origin": descriptor_origin,
-            "descriptor_path": self.descriptor_path.name,
-            "descriptor_size": int(stat.st_size),
-            "descriptor_mtime_ns": int(stat.st_mtime_ns),
-            "descriptor_shape": [int(v) for v in arr.shape],
-            "descriptor_content_hash": self._descriptor_content_hash(arr),
-            "descriptor_model_id": self._descriptor_model_identity(),
-            "atoms_num_hash": hashlib.sha256(atoms.tobytes()).hexdigest(),
-        }
+        return build_descriptor_pca_cache_metadata(
+            self.descriptor_path,
+            desc_array,
+            getattr(self, "atoms_num_list", []),
+            descriptor_origin=descriptor_origin,
+            model_id=self._descriptor_model_identity(),
+        )
 
     def _descriptor_pca_cache_matches(
         self,
@@ -2615,14 +1702,7 @@ class ResultData(DistributionAnalysisMixin, QObject):
         expected_meta: dict[str, Any],
     ) -> bool:
         """Return whether a cached PCA metadata payload matches ``expected_meta``."""
-        if not isinstance(cached_meta, dict):
-            return False
-        if cached_meta.get("cache_version") != self._DESCRIPTOR_PCA_CACHE_VERSION:
-            return False
-        for key in self._DESCRIPTOR_PCA_CACHE_REQUIRED_KEYS:
-            if key not in cached_meta or cached_meta.get(key) != expected_meta.get(key):
-                return False
-        return True
+        return descriptor_pca_cache_matches(cached_meta, expected_meta)
 
     def _load_or_compute_descriptor_pca(
         self,
@@ -2632,39 +1712,22 @@ class ResultData(DistributionAnalysisMixin, QObject):
         allow_disk_read: bool = True,
         allow_disk_write: bool = True,
     ) -> npt.NDArray[Any]:
-        metadata = self._descriptor_pca_cache_metadata(
+        return load_or_compute_descriptor_pca(
+            self.descriptor_path,
             desc_array,
+            getattr(self, "atoms_num_list", []),
             descriptor_origin=descriptor_origin,
+            allow_disk_read=allow_disk_read,
+            allow_disk_write=allow_disk_write,
+            cache_outputs_enabled=self.cache_outputs_enabled(),
+            pca_fn=pca,
+            metadata=self._descriptor_pca_cache_metadata(
+                desc_array,
+                descriptor_origin=descriptor_origin,
+            ),
+            cache_paths=self._descriptor_pca_cache_paths(),
+            cache_matches_fn=self._descriptor_pca_cache_matches,
         )
-        cache_path, meta_path = self._descriptor_pca_cache_paths()
-        if (
-            allow_disk_read
-            and metadata is not None
-            and cache_path.exists()
-            and meta_path.exists()
-        ):
-            try:
-                cached_meta = json.loads(meta_path.read_text(encoding="utf8"))
-                if self._descriptor_pca_cache_matches(cached_meta, metadata):
-                    cached = np.load(cache_path)
-                    if cached.ndim == 2 and cached.shape[0] == desc_array.shape[0] and cached.shape[1] == 2:
-                        return np.asarray(cached, dtype=np.float32)
-            except Exception:
-                logger.debug(traceback.format_exc())
-
-        try:
-            reduced = pca(desc_array, 2)
-        except Exception:
-            MessageManager.send_error_message("PCA dimensionality reduction fails")
-            return np.array([], dtype=np.float32)
-
-        if allow_disk_write and metadata is not None and self.cache_outputs_enabled():
-            try:
-                np.save(cache_path, np.asarray(reduced, dtype=np.float32))
-                meta_path.write_text(json.dumps(metadata, indent=2), encoding="utf8")
-            except Exception:
-                logger.debug(traceback.format_exc())
-        return reduced
     def __repr__(self):
         info = f"{self.__class__.__name__}(Orig: {self.atoms_num_list.shape[0]} Now: {self.structure.now_data.shape[0]} " \
                f"Rm: {self.structure.remove_data.shape[0]} Sel: {len(self.select_index)} Unsel: {self.structure.now_data.shape[0] - len(self.select_index)})"

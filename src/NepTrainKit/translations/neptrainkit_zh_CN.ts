@@ -24271,6 +24271,16 @@ Dataset SHA-256: {data}</source>
         <source>Library switched. Reopen the project list or scorecard to refresh; reopen the NEP model to associate it with this library.</source>
         <translation>模型库已切换。重新进入项目列表或评分表即可刷新；重新打开 NEP 模型可关联当前库。</translation>
     </message>
+    <message>
+        <location filename="../ui/pages/settings.py" line="136" />
+        <source>Software OpenGL rendering</source>
+        <translation>软件 OpenGL 渲染</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/settings.py" line="137" />
+        <source>Use software OpenGL fallback for remote desktop or unsupported GPUs (restart required)</source>
+        <translation>为远程桌面或不受支持的 GPU 启用软件 OpenGL 回退（需重启生效）</translation>
+    </message>
 </context>
 <context>
     <name>ShareCheckableHeaderCardWidget</name>
@@ -33485,19 +33495,6 @@ Baseline model: {baseline}</source>
     <message>
         <source>Choose the second element</source>
         <translation type="vanished">选择第二个元素</translation>
-    </message>
-</context>
-<context>
-    <name>self._panel</name>
-    <message>
-        <location filename="../ui/widgets/filter_bar.py" line="562" />
-        <source>value</source>
-        <translation>值</translation>
-    </message>
-    <message>
-        <location filename="../ui/widgets/filter_bar.py" line="567" />
-        <source>Remove condition</source>
-        <translation>删除条件</translation>
     </message>
 </context>
 <context>

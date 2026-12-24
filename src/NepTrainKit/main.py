@@ -186,7 +186,7 @@ class NepTrainKitMainWindow(FluentWindow):
             self.tr('Make Dataset'),
         )
         self.addSubInterface(
-            self.data_manager_interface.validation_page,
+            self.validation_page,
             QIcon(":/images/src/images/validation.svg"),
             self.tr('Model validation'),
         )
@@ -219,12 +219,21 @@ class NepTrainKitMainWindow(FluentWindow):
         self.setting_interface.canvasModeChanged.connect(
             self.show_nep_interface.graph_widget.apply_canvas_mode
         )
-        self.data_manager_interface = DataManagerWidget(self)
-        self.setting_interface.canvasModeChanged.connect(self.data_manager_interface.library_widget.apply_canvas_mode)
-        self.show_nep_interface.modelRegistryChanged.connect(self.data_manager_interface.registry_changed)
+        from NepTrainKit.ui.pages.data_manager import ValidationPage
+        self.validation_page = ValidationPage(self)
+        self.data_manager_interface = DataManagerWidget(
+            self, validation_page=self.validation_page
+        )
+        self.setting_interface.canvasModeChanged.connect(
+            self.validation_page.apply_canvas_mode
+        )
+        self.show_nep_interface.modelRegistryChanged.connect(
+            self.data_manager_interface.registry_changed
+        )
         self.data_manager_interface.navigateRequested.connect(self.switchTo)
-        self.data_manager_interface.validation_page.toolbarActionsChanged.connect(self._refresh_page_actions)
-        self.data_manager_interface.library_widget.samplingWorkflowRequested.connect(
+        self.validation_page.navigateRequested.connect(self.switchTo)
+        self.validation_page.toolbarActionsChanged.connect(self._refresh_page_actions)
+        self.validation_page.samplingWorkflowRequested.connect(
             self.open_eos_sampling_workflow
         )
         self._audited_result_data = None
@@ -520,6 +529,10 @@ class NepTrainKitMainWindow(FluentWindow):
 
     def open_model_scorecard(self, suite_id: int | None, model_id: int | None = None, *, draft=None, expected_hash=None) -> None:
         """Show the validation scorecard requested by the viewer status chip."""
+        validation_page = getattr(self, "validation_page", None)
+        if validation_page is not None:
+            validation_page.open_scorecard(suite_id, model_id, draft=draft, expected_hash=expected_hash)
+            return
         self.data_manager_interface.open_scorecard(suite_id, model_id, draft=draft, expected_hash=expected_hash)
 
     def open_training_set_audit(

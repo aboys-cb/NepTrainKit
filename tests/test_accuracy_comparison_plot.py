@@ -10,6 +10,7 @@ from NepTrainKit.core.validation.accuracy import (accuracy_labels, compare_frame
                                                  frame_error_statistics, frame_group_labels, prediction_values)
 from NepTrainKit.core.validation.protocols.response import ResponseSpec
 from NepTrainKit.config import Config
+from NepTrainKit.ui.plot_style import mkPen
 from NepTrainKit.ui.views.validation_workspace import ValidationWorkspace
 from test_validation_accuracy import accuracy_case as accuracy_case
 from test_validation_framework import FakePredictor, _import, efv_frames
@@ -123,7 +124,7 @@ def test_regression_cards_use_frame_error_changes_and_filter_without_prediction(
     assert panel.eos_plots[0].comparison_y_range == panel.eos_plots[1].comparison_y_range
     assert all(len(p.comparison_points) == 1 for p in panel.eos_plots)
     panel.set_series_color(scored.new["id"], QColor("#123456"))
-    assert panel._pg.mkPen(panel._curves[scored.new["id"]][0].opts["symbolPen"]).color().name() == "#123456"
+    assert mkPen(panel._curves[scored.new["id"]][0].opts["symbolPen"]).color().name() == "#123456"
     panel.set_series_visible(scored.fresh["id"], False)
     assert len(panel.eos_plots) == 1
     assert FakePredictor.calls == calls

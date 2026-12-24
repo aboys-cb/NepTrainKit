@@ -27,7 +27,7 @@ from NepTrainKit.ui.canvas.base.canvas import VispyCanvasLayoutBase, dataset_axi
 from NepTrainKit.ui.canvas.vispy.fast_scatter import FastScatter
 from NepTrainKit.core.io import NepTrainResultData
 from NepTrainKit.core.io.base import plot_x_coordinates
-from NepTrainKit.core.types import Brushes, Pens
+from NepTrainKit.ui.plot_style import Brushes, Pens
 
 
 VISPY_PREVIEW_WIDTH = 640

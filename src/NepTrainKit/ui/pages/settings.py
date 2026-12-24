@@ -586,7 +586,7 @@ class SettingsWidget(ScrollArea):
         self.export_digits_card.valueChanged.connect(lambda value: Config.set("io", "export_significant_digits", int(value)))
         self.default_cfg_type_card.textChanged.connect(lambda v: Config.set("widget", "default_config_type", v))
         # plot settings
-        from NepTrainKit.core.types import Pens, Brushes
+        from NepTrainKit.ui.plot_style import Pens, Brushes
         def refresh_styles():
             Pens.update_from_config()
             Brushes.update_from_config()

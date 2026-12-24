@@ -10,7 +10,7 @@ from PySide6.QtGui import QBrush, QFont
 from pyqtgraph import GraphicsLayoutWidget, ScatterPlotItem, PlotItem, ViewBox, TextItem
 
 from NepTrainKit.utils import timeit
-from NepTrainKit.core.types import Brushes, Pens, mkPen
+from NepTrainKit.ui.plot_style import Brushes, Pens, mkPen
 from NepTrainKit.config import Config
 from NepTrainKit import palette
 from ..base.canvas import CanvasLayoutBase, dataset_axis_labels

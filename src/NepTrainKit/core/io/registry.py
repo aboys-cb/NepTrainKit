@@ -7,7 +7,7 @@ from __future__ import annotations
 import importlib
 from collections.abc import Callable
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from loguru import logger
 
@@ -32,7 +32,23 @@ class ResultLoader(Protocol):
         ...
 
 
+DumpImportPromptHandler = Callable[[Any, Any], Any]
+
 _RESULT_LOADERS: list[ResultLoader] = []
+_DUMP_IMPORT_PROMPT_HANDLER: DumpImportPromptHandler | None = None
+
+
+def set_dump_import_prompt_handler(
+    handler: DumpImportPromptHandler | None,
+) -> None:
+    """Register or clear the interactive prompt handler for LAMMPS dump imports."""
+    global _DUMP_IMPORT_PROMPT_HANDLER
+    _DUMP_IMPORT_PROMPT_HANDLER = handler
+
+
+def get_dump_import_prompt_handler() -> DumpImportPromptHandler | None:
+    """Return the registered interactive prompt handler for LAMMPS dump imports."""
+    return _DUMP_IMPORT_PROMPT_HANDLER
 
 
 def register_result_loader(loader: ResultLoader) -> ResultLoader:
@@ -328,10 +344,22 @@ class OtherLoader(ResultLoader):
 
     @staticmethod
     def _prompt_element_mapping(suggestion, overrides=None):
-        """Open the dump import dialog on the GUI thread for unresolved types."""
-        from NepTrainKit.ui.widgets.dump_import_dialog import DumpImportDialog
+        """Invoke the registered dump-import prompt handler or fail in headless mode."""
+        handler = get_dump_import_prompt_handler()
+        if handler is None:
+            from .lammps_dump import LammpsDumpError
 
-        return DumpImportDialog.ask_on_gui_thread(suggestion, overrides)
+            missing = tuple(getattr(suggestion, "missing", ()) or ())
+            missing_text = (
+                ", ".join(str(value) for value in missing)
+                if missing
+                else "unknown"
+            )
+            raise LammpsDumpError(
+                f"Missing element mapping for LAMMPS dump atom type(s) ({missing_text}) "
+                "in headless/CLI mode; pass an explicit element_map."
+            )
+        return handler(suggestion, overrides)
 
 
 register_result_loader(DeepmdFolderLoader())

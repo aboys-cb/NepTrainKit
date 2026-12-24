@@ -196,6 +196,27 @@ class TestDumpImportDialog(unittest.TestCase):
         self.assertEqual(_cell_text(_probe()), "6.000 × 6.000 × 6.000 Å")
         self.assertEqual(_cell_text(_probe(lattice=())), "-")
 
+    def test_gui_startup_registers_dump_import_prompt_handler(self):
+        from NepTrainKit import main as main_module
+        from NepTrainKit.core.io import registry as result_registry
+        from NepTrainKit.core.io.lammps_dump import LammpsDumpError
+
+        previous = result_registry.get_dump_import_prompt_handler()
+        try:
+            result_registry.set_dump_import_prompt_handler(None)
+            with self.assertRaisesRegex(LammpsDumpError, "element_map"):
+                result_registry.OtherLoader._prompt_element_mapping(
+                    ElementSuggestion(_probe(), {}, (1, 2))
+                )
+
+            main_module._register_gui_integrations()
+            self.assertEqual(
+                result_registry.get_dump_import_prompt_handler(),
+                DumpImportDialog.ask_on_gui_thread,
+            )
+        finally:
+            result_registry.set_dump_import_prompt_handler(previous)
+
 
 class TestDumpFieldMappingDialog(unittest.TestCase):
     @classmethod

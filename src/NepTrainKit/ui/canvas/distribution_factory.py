@@ -6,10 +6,12 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QWidget
 
+from NepTrainKit.core.types import CanvasMode
 from NepTrainKit.ui.canvas.base.distribution import DistributionPlotBase
+from NepTrainKit.ui.canvas.canvas_factory import normalize_canvas_type
 
 
-def create_distribution_plot_adapter(canvas_type: str, parent: QWidget | None = None) -> tuple[DistributionPlotBase, bool]:
+def create_distribution_plot_adapter(canvas_type: object, parent: QWidget | None = None) -> tuple[DistributionPlotBase, bool]:
     """Create plot adapter for selected backend.
 
     Returns
@@ -18,8 +20,7 @@ def create_distribution_plot_adapter(canvas_type: str, parent: QWidget | None = 
         Adapter instance and fallback flag (True means requested backend failed
         and adapter fell back to pyqtgraph).
     """
-    text = str(canvas_type or "").strip().lower()
-    if text in {"vispy", "canvasmode.vispy"}:
+    if normalize_canvas_type(canvas_type) == CanvasMode.VISPY.value:
         try:
             from NepTrainKit.ui.canvas.vispy.distribution import VispyDistributionPlot
             return VispyDistributionPlot(parent), False

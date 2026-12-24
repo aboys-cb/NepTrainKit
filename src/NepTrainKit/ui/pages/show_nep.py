@@ -400,10 +400,10 @@ class ShowNepWidget(QWidget):
             except Exception:
                 logger.debug(traceback.format_exc())
 
-        if self._validation_hash:
+        if getattr(self, "_validation_hash", None):
             # Evaluations may have run on the model library page meanwhile.
             self.refresh_validation_chip()
-        if self.nep_result_data is not None or self._library_nep_models:
+        if getattr(self, "nep_result_data", None) is not None or getattr(self, "_library_nep_models", None):
             self._update_nep_model_combo()
         auto_load_config = Config.getboolean("widget","auto_load",False)
         if not auto_load_config:

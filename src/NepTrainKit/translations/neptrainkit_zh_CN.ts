@@ -9296,6 +9296,46 @@ Fixed periodic reference structures; keep input magnetic order and moment magnit
         <source>NEP returned no energy predictions.</source>
         <translation>NEP 未返回能量预测。</translation>
     </message>
+    <message>
+        <location filename="../core/io/deepmd.py" line="305" />
+        <source>DeepMD prediction output files were unavailable ({reason}); falling back to NEP ({model}) predictions instead of DeepMD outputs.</source>
+        <translation>DeepMD 预测输出文件不可用（{reason}）；已回退使用 NEP（{model}）预测替代 DeepMD 输出。</translation>
+    </message>
+    <message>
+        <location filename="../core/io/deepmd.py" line="376" />
+        <source>Existing DeepMD outputs do not match the loaded structure order ({reason}). NepTrainKit will recalculate them in memory using NEP ({model}) instead of DeepMD predictions.</source>
+        <translation>已有 DeepMD 输出与当前结构顺序不匹配（{reason}）。NepTrainKit 将在内存中改用 NEP（{model}）重新计算，结果不再是 DeepMD 预测。</translation>
+    </message>
+    <message>
+        <location filename="../core/io/deepmd.py" line="414" />
+        <source>DeepMD prediction outputs do not match the loaded structure count ({reason}); falling back to NEP ({model}) predictions in memory instead of DeepMD outputs.</source>
+        <translation>DeepMD 预测输出与当前结构数量不匹配（{reason}）；已回退在内存中使用 NEP（{model}）预测替代 DeepMD 输出。</translation>
+    </message>
+    <message>
+        <location filename="../core/io/deepmd.py" line="422" />
+        <source>DeepMD prediction output files were not found; loaded cached NEP ({model}) fallback predictions instead of DeepMD outputs.</source>
+        <translation>未找到 DeepMD 预测输出文件；已加载缓存的 NEP（{model}）回退预测替代 DeepMD 输出。</translation>
+    </message>
+    <message>
+        <location filename="../core/io/deepmd.py" line="434" />
+        <source>Calculating predictions in memory with NEP ({model}); imported DeepMD outputs on disk are preserved.</source>
+        <translation>正在内存中使用 NEP（{model}）计算预测；磁盘上已导入的 DeepMD 输出保持不变。</translation>
+    </message>
+    <message>
+        <location filename="../core/io/deepmd.py" line="439" />
+        <source>Calculating predictions in memory with NEP ({model}).</source>
+        <translation>正在内存中使用 NEP（{model}）计算预测。</translation>
+    </message>
+    <message>
+        <location filename="../core/io/deepmd.py" line="446" />
+        <source>DeepMD prediction output files were not found; falling back to NEP ({model}) predictions instead of DeepMD outputs.</source>
+        <translation>未找到 DeepMD 预测输出文件；已回退使用 NEP（{model}）预测替代 DeepMD 输出。</translation>
+    </message>
+    <message>
+        <location filename="../core/io/deepmd.py" line="578" />
+        <source>NEP calculator is unavailable for recalculating predictions.</source>
+        <translation>NEP 计算器不可用，无法重新计算预测。</translation>
+    </message>
 </context>
 <context>
     <name>DiagnosticEditor</name>
@@ -22859,6 +22899,11 @@ Dataset SHA-256: {data}</source>
         <source>Select or focus a reference-free diagnostic experiment first.</source>
         <translation>请先选择或放大一项无参考诊断实验。</translation>
     </message>
+    <message>
+        <location filename="../ui/messages.py" line="579" />
+        <source>Failed to load sampling draft workflow cards.</source>
+        <translation>加载采样草稿工作流卡片失败。</translation>
+    </message>
 </context>
 <context>
     <name>SOCTextureResponseCard</name>
@@ -25209,6 +25254,16 @@ Do you want to continue?</source>
     <message>
         <source>Virial order for frames without an order declaration</source>
         <translation>为未声明的帧选择文件中的位力分量顺序</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/show_nep.py" line="831" />
+        <source>Imported DeepMD outputs</source>
+        <translation>已导入的 DeepMD 输出</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/show_nep.py" line="950" />
+        <source>Updating NEP descriptors</source>
+        <translation>正在更新 NEP 描述符</translation>
     </message>
 </context>
 <context>

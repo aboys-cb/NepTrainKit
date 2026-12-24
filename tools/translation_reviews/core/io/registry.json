@@ -1,0 +1,13 @@
+{
+  "items": [],
+  "retained_candidates": [
+    {
+      "path": "src/NepTrainKit/core/io/registry.py",
+      "source": "Missing element mapping for LAMMPS dump atom type(s) (⟦value⟧) in headless/CLI mode; pass an explicit element_map.",
+      "context": null,
+      "rendered": "Missing element mapping for LAMMPS dump atom type(s) (⟦value⟧) in headless/CLI mode; pass an explicit element_map.",
+      "review": "diagnostic",
+      "reason": "无头/CLI 模式下未注册 GUI 弹窗且缺少 LAMMPS dump element_map 时的接口契约提示，面向脚本与 CLI 调用方，保留英文原文。"
+    }
+  ]
+}

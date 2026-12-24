@@ -575,6 +575,10 @@ def _runtime_message_catalog() -> None:
         "RuntimeMessage",
         "Select or focus a reference-free diagnostic experiment first.",
     )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Failed to load sampling draft workflow cards.",
+    )
 
 
 def _card_operation_error_catalog() -> None:

@@ -1,0 +1,157 @@
+{
+  "items": [],
+  "retained_candidates": [
+    {
+      "path": "src/NepTrainKit/core/cards/params.py",
+      "source": "'⟦value⟧' must be a boolean, got ⟦value⟧ (⟦value⟧)",
+      "context": null,
+      "rendered": "'⟦value⟧' must be a boolean, got ⟦value⟧ (⟦value⟧)",
+      "review": "diagnostic",
+      "reason": "无头卡片参数契约与 legacy JSON 迁移的底层类型/结构校验诊断，由核心校验器抛出并在 CLI/错误详情中与字段名对齐呈现，按仓库既有约定保留英文原文。"
+    },
+    {
+      "path": "src/NepTrainKit/core/cards/params.py",
+      "source": "'⟦value⟧' must be an integer, got bool (⟦value⟧)",
+      "context": null,
+      "rendered": "'⟦value⟧' must be an integer, got bool (⟦value⟧)",
+      "review": "diagnostic",
+      "reason": "无头卡片参数契约与 legacy JSON 迁移的底层类型/结构校验诊断，由核心校验器抛出并在 CLI/错误详情中与字段名对齐呈现，按仓库既有约定保留英文原文。"
+    },
+    {
+      "path": "src/NepTrainKit/core/cards/params.py",
+      "source": "'⟦value⟧' must be an integer, got ⟦value⟧ (⟦value⟧)",
+      "context": null,
+      "rendered": "'⟦value⟧' must be an integer, got ⟦value⟧ (⟦value⟧)",
+      "review": "diagnostic",
+      "reason": "无头卡片参数契约与 legacy JSON 迁移的底层类型/结构校验诊断，由核心校验器抛出并在 CLI/错误详情中与字段名对齐呈现，按仓库既有约定保留英文原文。"
+    },
+    {
+      "path": "src/NepTrainKit/core/cards/params.py",
+      "source": "legacy 'rules' JSON must decode to a list, got ⟦value⟧",
+      "context": null,
+      "rendered": "legacy 'rules' JSON must decode to a list, got ⟦value⟧",
+      "review": "diagnostic",
+      "reason": "无头卡片参数契约与 legacy JSON 迁移的底层类型/结构校验诊断，由核心校验器抛出并在 CLI/错误详情中与字段名对齐呈现，按仓库既有约定保留英文原文。"
+    },
+    {
+      "path": "src/NepTrainKit/core/cards/params.py",
+      "source": "'rules' must be a list or JSON string, got ⟦value⟧",
+      "context": null,
+      "rendered": "'rules' must be a list or JSON string, got ⟦value⟧",
+      "review": "diagnostic",
+      "reason": "无头卡片参数契约与 legacy JSON 迁移的底层类型/结构校验诊断，由核心校验器抛出并在 CLI/错误详情中与字段名对齐呈现，按仓库既有约定保留英文原文。"
+    },
+    {
+      "path": "src/NepTrainKit/core/cards/params.py",
+      "source": "'strain_axis' must contain 3 numeric components, got ⟦value⟧",
+      "context": null,
+      "rendered": "'strain_axis' must contain 3 numeric components, got ⟦value⟧",
+      "review": "diagnostic",
+      "reason": "无头卡片参数契约与 legacy JSON 迁移的底层类型/结构校验诊断，由核心校验器抛出并在 CLI/错误详情中与字段名对齐呈现，按仓库既有约定保留英文原文。"
+    },
+    {
+      "path": "src/NepTrainKit/core/cards/params.py",
+      "source": "⟦value⟧expected one of (⟦value⟧), got ⟦value⟧",
+      "context": null,
+      "rendered": "⟦value⟧expected one of (⟦value⟧), got ⟦value⟧",
+      "review": "diagnostic",
+      "reason": "无头卡片参数契约与 legacy JSON 迁移的底层类型/结构校验诊断，由核心校验器抛出并在 CLI/错误详情中与字段名对齐呈现，按仓库既有约定保留英文原文。"
+    },
+    {
+      "path": "src/NepTrainKit/core/cards/params.py",
+      "source": "⟦value⟧expected a list, got ⟦value⟧ (⟦value⟧)",
+      "context": null,
+      "rendered": "⟦value⟧expected a list, got ⟦value⟧ (⟦value⟧)",
+      "review": "diagnostic",
+      "reason": "无头卡片参数契约与 legacy JSON 迁移的底层类型/结构校验诊断，由核心校验器抛出并在 CLI/错误详情中与字段名对齐呈现，按仓库既有约定保留英文原文。"
+    },
+    {
+      "path": "src/NepTrainKit/core/cards/params.py",
+      "source": "⟦value⟧expected a sequence, got ⟦value⟧ (⟦value⟧)",
+      "context": null,
+      "rendered": "⟦value⟧expected a sequence, got ⟦value⟧ (⟦value⟧)",
+      "review": "diagnostic",
+      "reason": "无头卡片参数契约与 legacy JSON 迁移的底层类型/结构校验诊断，由核心校验器抛出并在 CLI/错误详情中与字段名对齐呈现，按仓库既有约定保留英文原文。"
+    },
+    {
+      "path": "src/NepTrainKit/core/cards/params.py",
+      "source": "⟦value⟧expected ⟦value⟧ item(s), got ⟦value⟧",
+      "context": null,
+      "rendered": "⟦value⟧expected ⟦value⟧ item(s), got ⟦value⟧",
+      "review": "diagnostic",
+      "reason": "无头卡片参数契约与 legacy JSON 迁移的底层类型/结构校验诊断，由核心校验器抛出并在 CLI/错误详情中与字段名对齐呈现，按仓库既有约定保留英文原文。"
+    },
+    {
+      "path": "src/NepTrainKit/core/cards/params.py",
+      "source": "⟦value⟧expected an object, got ⟦value⟧ (⟦value⟧)",
+      "context": null,
+      "rendered": "⟦value⟧expected an object, got ⟦value⟧ (⟦value⟧)",
+      "review": "diagnostic",
+      "reason": "无头卡片参数契约与 legacy JSON 迁移的底层类型/结构校验诊断，由核心校验器抛出并在 CLI/错误详情中与字段名对齐呈现，按仓库既有约定保留英文原文。"
+    },
+    {
+      "path": "src/NepTrainKit/core/cards/params.py",
+      "source": "⟦value⟧value cannot be null",
+      "context": null,
+      "rendered": "⟦value⟧value cannot be null",
+      "review": "diagnostic",
+      "reason": "无头卡片参数契约与 legacy JSON 迁移的底层类型/结构校验诊断，由核心校验器抛出并在 CLI/错误详情中与字段名对齐呈现，按仓库既有约定保留英文原文。"
+    },
+    {
+      "path": "src/NepTrainKit/core/cards/params.py",
+      "source": "⟦value⟧unsupported value ⟦value⟧",
+      "context": null,
+      "rendered": "⟦value⟧unsupported value ⟦value⟧",
+      "review": "diagnostic",
+      "reason": "无头卡片参数契约与 legacy JSON 迁移的底层类型/结构校验诊断，由核心校验器抛出并在 CLI/错误详情中与字段名对齐呈现，按仓库既有约定保留英文原文。"
+    },
+    {
+      "path": "src/NepTrainKit/core/cards/params.py",
+      "source": "⟦value⟧expected a boolean, got ⟦value⟧ (⟦value⟧)",
+      "context": null,
+      "rendered": "⟦value⟧expected a boolean, got ⟦value⟧ (⟦value⟧)",
+      "review": "diagnostic",
+      "reason": "无头卡片参数契约与 legacy JSON 迁移的底层类型/结构校验诊断，由核心校验器抛出并在 CLI/错误详情中与字段名对齐呈现，按仓库既有约定保留英文原文。"
+    },
+    {
+      "path": "src/NepTrainKit/core/cards/params.py",
+      "source": "⟦value⟧expected an integer, got bool (⟦value⟧)",
+      "context": null,
+      "rendered": "⟦value⟧expected an integer, got bool (⟦value⟧)",
+      "review": "diagnostic",
+      "reason": "无头卡片参数契约与 legacy JSON 迁移的底层类型/结构校验诊断，由核心校验器抛出并在 CLI/错误详情中与字段名对齐呈现，按仓库既有约定保留英文原文。"
+    },
+    {
+      "path": "src/NepTrainKit/core/cards/params.py",
+      "source": "⟦value⟧expected an integer, got ⟦value⟧ (⟦value⟧)",
+      "context": null,
+      "rendered": "⟦value⟧expected an integer, got ⟦value⟧ (⟦value⟧)",
+      "review": "diagnostic",
+      "reason": "无头卡片参数契约与 legacy JSON 迁移的底层类型/结构校验诊断，由核心校验器抛出并在 CLI/错误详情中与字段名对齐呈现，按仓库既有约定保留英文原文。"
+    },
+    {
+      "path": "src/NepTrainKit/core/cards/params.py",
+      "source": "⟦value⟧expected a finite number, got bool (⟦value⟧)",
+      "context": null,
+      "rendered": "⟦value⟧expected a finite number, got bool (⟦value⟧)",
+      "review": "diagnostic",
+      "reason": "无头卡片参数契约与 legacy JSON 迁移的底层类型/结构校验诊断，由核心校验器抛出并在 CLI/错误详情中与字段名对齐呈现，按仓库既有约定保留英文原文。"
+    },
+    {
+      "path": "src/NepTrainKit/core/cards/params.py",
+      "source": "⟦value⟧expected a finite number, got ⟦value⟧ (⟦value⟧)",
+      "context": null,
+      "rendered": "⟦value⟧expected a finite number, got ⟦value⟧ (⟦value⟧)",
+      "review": "diagnostic",
+      "reason": "无头卡片参数契约与 legacy JSON 迁移的底层类型/结构校验诊断，由核心校验器抛出并在 CLI/错误详情中与字段名对齐呈现，按仓库既有约定保留英文原文。"
+    },
+    {
+      "path": "src/NepTrainKit/core/cards/params.py",
+      "source": "⟦value⟧expected a string, got ⟦value⟧ (⟦value⟧)",
+      "context": null,
+      "rendered": "⟦value⟧expected a string, got ⟦value⟧ (⟦value⟧)",
+      "review": "diagnostic",
+      "reason": "无头卡片参数契约与 legacy JSON 迁移的底层类型/结构校验诊断，由核心校验器抛出并在 CLI/错误详情中与字段名对齐呈现，按仓库既有约定保留英文原文。"
+    }
+  ]
+}

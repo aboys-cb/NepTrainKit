@@ -284,6 +284,7 @@ class MagneticResponseScanOperation(StructureOperation):
         self.last_manifest = ResponseManifest()
         self._parent_occurrences: dict[str, int] = {}
 
+    @invalidate_changed_labels
     def run_structure(self, structure: Atoms, params: Any) -> list[Atoms]:
         if isinstance(params, LocalMagneticResponseParams):
             return self.generate_local(structure, params)
@@ -394,6 +395,7 @@ class MagneticResponseScanOperation(StructureOperation):
             raise ValueError(f"generated invalid magnetic response groups: {reasons}")
         return outputs
 
+    @invalidate_changed_labels
     def generate_local(self, structure: Atoms, params: LocalMagneticResponseParams) -> list[Atoms]:
         moments, source_id, parent = self._base(structure)
         outputs: list[Atoms] = []
@@ -694,6 +696,7 @@ class MagneticResponseScanOperation(StructureOperation):
         )
         return self._finish(outputs, records)
 
+    @invalidate_changed_labels
     def generate_magnetoelastic(self, structure: Atoms, params: MagnetoelasticResponseParams) -> list[Atoms]:
         moments, source_id, parent = self._base(structure)
         strains = _parse_scan(params.structural_scan, minimum_points=3)
@@ -758,12 +761,16 @@ class MagneticResponseScanOperation(StructureOperation):
                         mode="constant_volume",
                     ),
                 )
-                geometry = result[0]
-                deformation = geometry.cell.array.T @ np.linalg.inv(structure.cell.array.T)
+                if float(strain) == 0.0:
+                    geometry = structure.copy()
+                    deformation = np.eye(3)
+                else:
+                    geometry = result[0]
+                    deformation = geometry.cell.array.T @ np.linalg.inv(structure.cell.array.T)
                 structural_probe = "strain"
             else:
                 raise ValueError(f"unsupported structural response mode: {params.structural_mode}")
-            if params.structural_mode != "Bain / tetragonal":
+            if params.structural_mode != "Bain / tetragonal" and float(strain) != 0.0:
                 geometry.set_cell(structure.cell.array @ deformation.T, scale_atoms=True)
             frames = []
             for angle in angles:

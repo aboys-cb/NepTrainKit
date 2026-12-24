@@ -8,7 +8,11 @@ import json
 import numpy as np
 from ase.io import read, write
 
-from NepTrainKit.core.magnetism import existing_moment_vectors, set_initial_magmoms_safe
+from NepTrainKit.core.magnetism import (
+    existing_moment_vectors,
+    set_initial_magmoms_safe,
+    structure_to_ase,
+)
 from NepTrainKit.core.magnetic_response import MagneticResponseScanOperation, LocalMagneticResponseParams
 from .base import Evaluation, Issue, Metric, ValidationProtocol
 
@@ -59,6 +63,7 @@ class DiagnosticSpec:
             raise ValueError("The number of sample points must be between 3 and 101.")
         if self.derivative_step <= 0 or self.abs_tolerance <= 0 or not 0 <= self.rel_tolerance <= 1:
             raise ValueError("The derivative step and absolute tolerance must be positive, and the relative tolerance must be within [0, 1].")
+        seed = as_ase_atoms(seed)
         if not len(seed) or not np.isfinite(seed.positions).all() or not np.isfinite(seed.cell).all():
             raise ValueError("The input structure is empty or contains non-finite coordinates.")
         if np.any(seed.pbc) and abs(np.linalg.det(seed.cell)) < 1e-10:
@@ -124,10 +129,10 @@ def as_ase_atoms(frame):
 
     Seeds reach the diagnostics from two directions: files, which ``ase.io.read``
     already returns as ``Atoms``, and the viewer, which hands over NepTrainKit's
-    own :class:`~NepTrainKit.core.structure.Structure`. That class is a plain
-    container with no ``calc``, ``arrays`` or ``set_constraint``, so everything
-    below in this module must work on atoms and not on whichever object happened
-    to arrive.
+    own :class:`~NepTrainKit.core.structure.Structure`. Delegate directly to the
+    canonical :func:`NepTrainKit.core.magnetism.structure_to_ase` contract so
+    per-axis ``pbc``, 3x3 ``cell``, canonical ``spin``, and metadata are never
+    silently dropped or flattened.
 
     Parameters
     ----------
@@ -137,22 +142,9 @@ def as_ase_atoms(frame):
     Returns
     -------
     ase.Atoms
-        The same geometry as ASE atoms, so callers can rely on the ASE API.
+        The same geometry and magnetic state as ASE atoms.
     """
-    if hasattr(frame, "set_constraint") and hasattr(frame, "arrays"):
-        return frame
-    # Imported here so this module stays usable without the structure package.
-    from ase import Atoms
-
-    positions = np.asarray(frame.atomic_properties["pos"], dtype=float)
-    numbers = np.asarray(frame.atomic_properties["numbers"]).astype(int)
-    pbc = frame.additional_fields.get("pbc", True)
-    return Atoms(
-        positions=positions,
-        numbers=numbers,
-        cell=np.asarray(frame.lattice, dtype=float).reshape(3, 3),
-        pbc=bool(np.all(pbc)),
-    )
+    return structure_to_ase(frame)
 
 
 def clean_seed(atoms):
@@ -172,6 +164,7 @@ def clean_seed(atoms):
 
 
 def encode_experiment(seed, spec):
+    seed = as_ase_atoms(seed)
     spec.validate(seed)
     seed = clean_seed(seed)
     seed.info[CONFIG_KEY] = asdict(spec)
@@ -183,14 +176,15 @@ def encode_experiment(seed, spec):
 def experiment(frames):
     if len(frames) != 1:
         raise ValueError("Each diagnostic experiment must have exactly one fixed initial structure.")
-    raw = frames[0].info.get(CONFIG_KEY)
+    frame = as_ase_atoms(frames[0])
+    raw = frame.info.get(CONFIG_KEY)
     if isinstance(raw, str):
         raw = json.loads(raw)
     spec = DiagnosticSpec(**raw) if isinstance(raw, dict) else None
     if spec is None:
         raise ValueError("Diagnostic parameters are missing. Create the experiment via New reference-free diagnostic.")
-    spec.validate(frames[0])
-    return clean_seed(frames[0]), spec
+    spec.validate(frame)
+    return clean_seed(frame), spec
 
 
 def scan_frames(seed, spec, coordinates):

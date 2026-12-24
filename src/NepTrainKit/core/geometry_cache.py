@@ -1,7 +1,9 @@
 """Dataset-owned immutable geometry snapshots for repeated analysis."""
 from __future__ import annotations
 
+import hashlib
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Callable, Hashable, Sequence, TypeVar
 
@@ -10,6 +12,16 @@ from ase.data import atomic_numbers
 
 
 _T = TypeVar("_T")
+_PBC_TOKEN_FLAGS = {
+    "t": 1,
+    "true": 1,
+    "1": 1,
+    "yes": 1,
+    "f": 0,
+    "false": 0,
+    "0": 0,
+    "no": 0,
+}
 
 
 @dataclass(frozen=True)
@@ -66,26 +78,115 @@ def structure_pbc_flags(structure: Any) -> np.ndarray:
             tokens *= 3
         if len(tokens) != 3:
             raise ValueError("A structure has invalid PBC metadata.")
-        mapping = {
-            "t": 1,
-            "true": 1,
-            "1": 1,
-            "yes": 1,
-            "f": 0,
-            "false": 0,
-            "0": 0,
-            "no": 0,
-        }
         try:
-            return np.asarray([mapping[token.lower()] for token in tokens], dtype=np.uint8)
+            return np.asarray([_PBC_TOKEN_FLAGS[token.lower()] for token in tokens], dtype=np.uint8)
         except KeyError as exc:
             raise ValueError("A structure has invalid PBC metadata.") from exc
-    flags = np.asarray(value, dtype=np.uint8).reshape(-1)
+    if isinstance(value, (list, tuple, np.ndarray)):
+        raw_items = np.asarray(value, dtype=object).reshape(-1)
+        if raw_items.size == 1:
+            raw_items = np.repeat(raw_items, 3)
+        if raw_items.size != 3:
+            raise ValueError("A structure has invalid PBC metadata.")
+        if any(isinstance(item, str) for item in raw_items.tolist()):
+            parsed: list[int] = []
+            for item in raw_items.tolist():
+                if isinstance(item, (bool, np.bool_)):
+                    parsed.append(int(bool(item)))
+                elif isinstance(item, str):
+                    token = _PBC_TOKEN_FLAGS.get(item.strip().lower())
+                    if token is None:
+                        raise ValueError("A structure has invalid PBC metadata.")
+                    parsed.append(token)
+                elif isinstance(item, (int, np.integer)):
+                    if int(item) not in (0, 1):
+                        raise ValueError("A structure has invalid PBC metadata.")
+                    parsed.append(int(item))
+                else:
+                    raise ValueError("A structure has invalid PBC metadata.")
+            return np.ascontiguousarray(parsed, dtype=np.uint8)
+    try:
+        flags = np.asarray(value, dtype=np.uint8).reshape(-1)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("A structure has invalid PBC metadata.") from exc
     if flags.size == 1:
         flags = np.repeat(flags, 3)
     if flags.size != 3:
         raise ValueError("A structure has invalid PBC metadata.")
     return np.ascontiguousarray(flags, dtype=np.uint8)
+
+
+def spin_fingerprint(
+    structures: Sequence[Any],
+    source_indices: Sequence[int] | np.ndarray | None = None,
+) -> str:
+    """Return a deterministic SHA-256 fingerprint over per-frame ``spin`` arrays.
+
+    This helper lets cache layers distinguish frames that share identical
+    geometry/composition but carry different magnetic states without altering
+    :class:`GeometrySnapshot`.
+    """
+    if source_indices is None:
+        indices = np.arange(len(structures), dtype=np.int64)
+    else:
+        indices = np.asarray(source_indices, dtype=np.int64).reshape(-1)
+        if np.any(indices < 0) or np.any(indices >= len(structures)):
+            raise IndexError("Geometry snapshot indices are outside the dataset.")
+
+    digest = hashlib.sha256()
+    digest.update(b"ntk-spin-fp-v1\0")
+    digest.update(np.int64(indices.size).astype("<i8").tobytes())
+    for raw_index in indices:
+        index = int(raw_index)
+        structure = structures[index]
+        digest.update(np.int64(index).astype("<i8").tobytes())
+        props = getattr(structure, "atomic_properties", None)
+        if props is None:
+            props = getattr(structure, "arrays", None)
+        if not isinstance(props, Mapping) or "spin" not in props:
+            digest.update(b"\x00")
+            continue
+        raw_spin = props["spin"]
+        if raw_spin is None:
+            digest.update(b"\x01none\0")
+            continue
+        try:
+            arr = np.asarray(raw_spin)
+        except Exception:
+            digest.update(b"\x02bad\0")
+            digest.update(repr(raw_spin).encode("utf-8", errors="replace"))
+            continue
+        atom_count = len(structure)
+        if np.issubdtype(arr.dtype, np.number) and arr.shape == (atom_count, 3):
+            values = np.ascontiguousarray(arr, dtype="<f8")
+            if np.all(np.isfinite(values)):
+                canonical = np.where(values == 0.0, 0.0, values).astype("<f8", copy=False)
+                digest.update(b"\x03")
+                digest.update(np.asarray(canonical.shape, dtype="<i8").tobytes())
+                digest.update(canonical.tobytes())
+            else:
+                digest.update(b"\x04")
+                digest.update(np.asarray(values.shape, dtype="<i8").tobytes())
+                finite_mask = np.isfinite(values)
+                sanitized = np.where(
+                    finite_mask,
+                    np.where(values == 0.0, 0.0, values),
+                    0.0,
+                ).astype("<f8")
+                kind_code = np.where(
+                    np.isnan(values),
+                    1,
+                    np.where(np.isposinf(values), 2, np.where(np.isneginf(values), 3, 0)),
+                ).astype(np.uint8)
+                digest.update(kind_code.tobytes())
+                digest.update(sanitized.tobytes())
+        else:
+            digest.update(b"\x05")
+            digest.update(np.asarray(arr.shape, dtype="<i8").tobytes())
+            digest.update(str(arr.dtype).encode("ascii", errors="replace"))
+            digest.update(b"\0")
+            digest.update(repr(arr.tolist()).encode("utf-8", errors="replace"))
+    return digest.hexdigest()
 
 
 class StructureGeometryCache:

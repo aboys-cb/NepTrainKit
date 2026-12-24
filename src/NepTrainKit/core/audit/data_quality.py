@@ -124,6 +124,35 @@ def _label_arrays(
     return labels, shape_ok, finite
 
 
+def _validate_magnetic_fields(
+    structure: Structure,
+    atom_count: int,
+) -> tuple[bool, bool]:
+    """Validate optional ``spin``, ``mforce``, and ``force_mag`` arrays."""
+    props = getattr(structure, "atomic_properties", None)
+    if props is None:
+        props = getattr(structure, "arrays", None)
+    if not isinstance(props, Mapping):
+        return True, True
+    shape_ok = True
+    finite = True
+    for key in ("spin", "mforce", "force_mag"):
+        if key not in props:
+            continue
+        try:
+            raw = np.asarray(props[key])
+        except Exception:
+            shape_ok = False
+            continue
+        if not np.issubdtype(raw.dtype, np.number) or raw.shape != (atom_count, 3):
+            shape_ok = False
+            continue
+        values = np.asarray(raw, dtype=np.float64)
+        if not bool(np.all(np.isfinite(values))):
+            finite = False
+    return shape_ok, finite
+
+
 def _reference_label_status(
     result_data: object | None,
     source_indices: Sequence[int],
@@ -338,14 +367,15 @@ def audit_data_quality(
             atom_count,
             skip_finite=finite_from_batch,
         )
+        mag_shape_ok, mag_finite = _validate_magnetic_fields(structure, atom_count)
         labels_by_index[source_index] = labels
-        if not label_shape_ok:
+        if not label_shape_ok or not mag_shape_ok:
             issues["invalid_label_shape"].add(source_index)
         batch_has_nonfinite = any(
             label in labels and source_index in batch_nonfinite.get(label, ())
             for label in finite_from_batch
         )
-        if not labels_finite or batch_has_nonfinite:
+        if not labels_finite or not mag_finite or batch_has_nonfinite:
             issues["nonfinite_labels"].add(source_index)
 
         geometry_ok = (

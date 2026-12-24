@@ -6,7 +6,9 @@ outside this module's input contract.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib
+import struct
 from collections import Counter
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -21,6 +23,7 @@ from NepTrainKit.core.geometry_cache import (
 )
 
 from .result import (
+    ChemMagCouplingBin,
     CompositionMagneticEvidence,
     CompositionPoint,
     DatasetInventory,
@@ -30,7 +33,14 @@ from .result import (
     ElementPairMagneticSummary,
     MagneticEvidenceSummary,
     MagneticInventory,
+    MagneticSroPair,
     StructureMagneticEvidence,
+)
+from .sro import (
+    _payload_to_coupling_bins,
+    _payload_to_magnetic_pairs,
+    aggregate_chem_mag_coupling,
+    aggregate_magnetic_sro_pairs,
 )
 
 
@@ -267,18 +277,39 @@ def _analyze_structure(
     spins: np.ndarray,
     atomic_numbers: np.ndarray,
 ) -> StructureMagneticEvidence:
-    values = native.magnetic_order_evidence(
-        positions, cell, pbc, spins, 12, 3
-    )
-    element_rows, pair_rows = native.element_magnetic_evidence(
-        positions,
-        cell,
-        pbc,
-        spins,
-        np.ascontiguousarray(atomic_numbers, dtype=np.int16),
-        12,
-        3,
-    )
+    numbers_i16 = np.ascontiguousarray(atomic_numbers, dtype=np.int16)
+    shell_fn = getattr(native, "analyze_shell_sro_and_magnetism", None)
+    shell_magnetic_pairs: tuple[MagneticSroPair, ...] = ()
+    chem_mag_coupling: tuple[ChemMagCouplingBin, ...] = ()
+    if callable(shell_fn):
+        payload = shell_fn(
+            positions,
+            cell,
+            pbc,
+            spins,
+            numbers_i16,
+            2,
+            1.18,
+            3,
+        )
+        values = payload["global_magnetism"]
+        element_rows = payload["element_magnetism"]
+        pair_rows = payload["element_pair_magnetism"]
+        shell_magnetic_pairs = _payload_to_magnetic_pairs(payload["magnetic_sro"])
+        chem_mag_coupling = _payload_to_coupling_bins(payload["chem_mag_coupling"])
+    else:
+        values = native.magnetic_order_evidence(
+            positions, cell, pbc, spins, 12, 3
+        )
+        element_rows, pair_rows = native.element_magnetic_evidence(
+            positions,
+            cell,
+            pbc,
+            spins,
+            numbers_i16,
+            12,
+            3,
+        )
     element_evidence = tuple(
         ElementMagneticEvidence(
             element=chemical_symbols[int(row[0])],
@@ -331,6 +362,8 @@ def _analyze_structure(
         element_evidence=element_evidence,
         element_pair_evidence=pair_evidence,
         order_subtype=order_subtype,
+        shell_magnetic_pairs=shell_magnetic_pairs,
+        chem_mag_coupling=chem_mag_coupling,
     )
 
 
@@ -439,7 +472,38 @@ def _analyze_composition_point(
         element_summaries=_summarize_elements(evidence),
         element_pair_summaries=_summarize_element_pairs(evidence),
         structures=tuple(evidence),
+        shell_magnetic_pairs=aggregate_magnetic_sro_pairs(
+            item.shell_magnetic_pairs for item in evidence
+        ),
+        chem_mag_coupling=aggregate_chem_mag_coupling(
+            item.chem_mag_coupling for item in evidence
+        ),
     )
+
+
+def _spin_content_fingerprint(
+    geometry: GeometrySnapshot,
+    structures: Sequence[Any],
+) -> str:
+    """Hash canonical ``spin`` arrays aligned with ``geometry.source_indices``."""
+    hasher = hashlib.blake2b(digest_size=16)
+    offsets = geometry.atom_offsets
+    structure_count = len(structures)
+    for row, raw_index in enumerate(geometry.source_indices):
+        source_index = int(raw_index)
+        atom_count = int(offsets[row + 1] - offsets[row])
+        hasher.update(struct.pack("<qi", source_index, atom_count))
+        if source_index < 0 or source_index >= structure_count:
+            hasher.update(b"\x00")
+            continue
+        spins = _spin_array(structures[source_index], atom_count)
+        if spins is None:
+            hasher.update(b"\x00")
+            continue
+        hasher.update(b"\x01")
+        normalized = np.where(spins == 0.0, np.float32(0.0), spins)
+        hasher.update(memoryview(np.ascontiguousarray(normalized, dtype="<f4")))
+    return hasher.hexdigest()
 
 
 def _build_uncached(
@@ -489,6 +553,7 @@ def build_magnetic_inventory(
         MAGNETIC_METHOD_ID,
         MAGNETIC_ANALYSIS_STRATEGY,
         tuple(int(index) for index in geometry.source_indices),
+        _spin_content_fingerprint(geometry, structures),
     )
     build = lambda: _build_uncached(geometry, inventory, structures, progress)
     cached_analysis = getattr(cache_owner, "cached_geometry_analysis", None)
@@ -525,6 +590,9 @@ def summarize_magnetic_inventory(
     weighted = lambda name: sum(
         point.analyzed_structure_count * getattr(point, name) for point in points
     ) / analyzed
+    all_structures = tuple(
+        structure for point in points for structure in point.structures
+    )
     return MagneticEvidenceSummary(
         source_structure_count=sum(point.source_structure_count for point in points),
         analyzed_structure_count=analyzed,
@@ -538,10 +606,12 @@ def summarize_magnetic_inventory(
         mean_net_moment_ratio=weighted("mean_net_moment_ratio"),
         mean_collinearity=weighted("mean_collinearity"),
         mean_q_peak_strength=weighted("mean_q_peak_strength"),
-        element_summaries=_summarize_elements(
-            tuple(structure for point in points for structure in point.structures)
+        element_summaries=_summarize_elements(all_structures),
+        element_pair_summaries=_summarize_element_pairs(all_structures),
+        shell_magnetic_pairs=aggregate_magnetic_sro_pairs(
+            item.shell_magnetic_pairs for item in all_structures
         ),
-        element_pair_summaries=_summarize_element_pairs(
-            tuple(structure for point in points for structure in point.structures)
+        chem_mag_coupling=aggregate_chem_mag_coupling(
+            item.chem_mag_coupling for item in all_structures
         ),
     )

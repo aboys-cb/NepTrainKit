@@ -239,6 +239,52 @@ class ElementPairMagneticSummary:
 
 
 @dataclass(frozen=True)
+class ChemicalSroPair:
+    """Shell-resolved Warren-Cowley chemical SRO for ordered pair (A, B)."""
+
+    shell: int
+    element_a: str
+    element_b: str
+    center_count: int
+    mean_coordination: float
+    contact_count: int
+    pair_probability: float
+    concentration_b: float
+    alpha: float
+    mean_distance: float = 0.0
+
+
+@dataclass(frozen=True)
+class MagneticSroPair:
+    """Shell-resolved magnetic short-range order for canonical pair (A, B)."""
+
+    shell: int
+    element_a: str
+    element_b: str
+    pair_count: int
+    correlation: float
+    parallel_fraction: float
+    antiparallel_fraction: float
+    mean_chirality: float
+    coupling_label: str
+
+
+@dataclass(frozen=True)
+class ChemMagCouplingBin:
+    """1st-shell chemical-environment bin coupled to local magnetic moment."""
+
+    element: str
+    unlike_neighbor_count: int
+    dominant_ligand: str
+    atom_count: int
+    mean_coordination: float
+    mean_moment: float
+    moment_std: float
+    mean_local_correlation: float
+    local_pair_count: int = 0
+
+
+@dataclass(frozen=True)
 class StructureMagneticEvidence:
     """Magnetic-order pattern and compact evidence for one structure."""
 
@@ -261,6 +307,8 @@ class StructureMagneticEvidence:
     element_evidence: tuple[ElementMagneticEvidence, ...] = ()
     element_pair_evidence: tuple[ElementPairMagneticEvidence, ...] = ()
     order_subtype: str = ""
+    shell_magnetic_pairs: tuple[MagneticSroPair, ...] = ()
+    chem_mag_coupling: tuple[ChemMagCouplingBin, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -279,6 +327,8 @@ class CompositionMagneticEvidence:
     element_summaries: tuple[ElementMagneticSummary, ...] = ()
     element_pair_summaries: tuple[ElementPairMagneticSummary, ...] = ()
     structures: tuple[StructureMagneticEvidence, ...] = ()
+    shell_magnetic_pairs: tuple[MagneticSroPair, ...] = ()
+    chem_mag_coupling: tuple[ChemMagCouplingBin, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -308,6 +358,8 @@ class MagneticEvidenceSummary:
     mean_q_peak_strength: float
     element_summaries: tuple[ElementMagneticSummary, ...] = ()
     element_pair_summaries: tuple[ElementPairMagneticSummary, ...] = ()
+    shell_magnetic_pairs: tuple[MagneticSroPair, ...] = ()
+    chem_mag_coupling: tuple[ChemMagCouplingBin, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -2,38 +2,49 @@
 # -*- coding: utf-8 -*-
 # @Time    : 2024/10/17 13:38
 # @email    : 1747193328@qq.com
-import os.path
-import sys
-import traceback
-from copy import copy
 from pathlib import Path
+import traceback
 
 from loguru import logger
-
 import numpy as np
-from PySide6.QtCore import QEvent, QObject, QUrl, QTimer, Qt, QThread, Slot, Signal
+from PySide6.QtCore import QEvent, QThread, QTimer, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut
-from PySide6.QtWidgets import QWidget, QGridLayout, QHBoxLayout, QVBoxLayout, QSplitter, QFrame, QSizePolicy, QInputDialog
-from qfluentwidgets import FluentIcon, HyperlinkLabel, MessageBox, SpinBox, \
-    ToolButton, ToolTipFilter, ToolTipPosition, TransparentToolButton, BodyLabel, \
-    Action, StateToolTip, ComboBox, CaptionLabel, SimpleCardWidget, \
-    PrimaryPushButton, SubtitleLabel, TransparentDropDownToolButton, RoundMenu, \
-    InfoBadge, DotInfoBadge
+from PySide6.QtWidgets import (
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QInputDialog,
+    QSizePolicy,
+    QSplitter,
+    QVBoxLayout,
+    QWidget,
+)
+from qfluentwidgets import (
+    Action,
+    BodyLabel,
+    CaptionLabel,
+    ComboBox,
+    DotInfoBadge,
+    FluentIcon,
+    HyperlinkLabel,
+    InfoBadge,
+    MessageBox,
+    PrimaryPushButton,
+    RoundMenu,
+    SpinBox,
+    StateToolTip,
+    SubtitleLabel,
+    ToolButton,
+    ToolTipFilter,
+    ToolTipPosition,
+    TransparentDropDownToolButton,
+    TransparentToolButton,
+)
 
-from NepTrainKit.ui.dialogs import call_path_dialog
-from NepTrainKit.ui.threads import BackgroundTask, run_in_thread
+from NepTrainKit import palette
 from NepTrainKit.config import Config
-
 from NepTrainKit.core import MessageManager
 from NepTrainKit.core.audit import analyze_structure_phase
-
-from NepTrainKit.ui.widgets import (
-    StructureFilterBar,
-    ArrowMessageBox,
-    ExportFormatMessageBox,
-)
-from NepTrainKit.ui.messages import translate_runtime_message, translate_runtime_error
-from NepTrainKit.ui.controllers import StructureFilterController
 from NepTrainKit.core.io import (
     DeepmdResultData,
     NepTrainResultData,
@@ -42,264 +53,78 @@ from NepTrainKit.core.io import (
     load_result_data,
     matches_result_loader,
 )
-
 from NepTrainKit.core.io.lammps_dump import DumpImportCancelled
-from NepTrainKit.core.io.nep import WardReferenceResultData, associated_nep_model, compatible_default_nep_model
+from NepTrainKit.core.io.nep import (
+    WardReferenceResultData,
+    associated_nep_model,
+    compatible_default_nep_model,
+)
 from NepTrainKit.core.precision import get_export_significant_digits
 from NepTrainKit.core.structure import write_structures_extxyz_atomic
 from NepTrainKit.core.structure_inspection import inspect_structure
+from NepTrainKit.core.types import CanvasMode
 from NepTrainKit.core.validation.library import (
     VIEWER_DEFAULT_MODEL_OPTION as _DEFAULT_NEP_MODEL,
     VIEWER_MODEL_SECTION,
     sha256_file,
 )
-from NepTrainKit.core.types import CanvasMode, SearchType
 from NepTrainKit.paths import get_bundled_nep89_path
 from NepTrainKit.ui.canvas.canvas_factory import (
     create_structure_plot,
     resolve_canvas_host_widget,
     supports_structure_arrows,
 )
+from NepTrainKit.ui.controllers import StructureFilterController
+from NepTrainKit.ui.dialogs import call_path_dialog
+from NepTrainKit.ui.messages import translate_runtime_error, translate_runtime_message
+from NepTrainKit.ui.threads import BackgroundTask, run_in_thread
 from NepTrainKit.ui.views import (
-    NepResultPlotWidget,
     NepDisplayGraphicsToolBar,
+    NepResultPlotWidget,
     StructureInfoWidget,
     StructureToolBar,
 )
-from NepTrainKit import palette
-
-
-_ARROW_DFT_FORCE = "__ntk_dft_force"
-_ARROW_ML_FORCE = "__ntk_ml_force"
-_ARROW_FORCE_ERROR = "__ntk_force_error"
-_ARROW_DFT_MFORCE = "__ntk_dft_mforce"
-_ARROW_ML_MFORCE = "__ntk_ml_mforce"
-_ARROW_MFORCE_ERROR = "__ntk_mforce_error"
-
-
-_OUTPUTS_ONLY = object()
-
-
-def _model_file_digest(path):
-    try:
-        return sha256_file(path) if path is not None else None
-    except OSError:
-        return None
-
-
-def _display_model_name(path: Path | None) -> str:
-    if path is None:
-        return "NEP"
-    try:
-        if Path(path).resolve() == get_bundled_nep89_path().resolve():
-            return "NEP89"
-    except OSError:
-        pass
-    return Path(path).name
-
-
-def _result_cache_key(data, nep_path: Path):
-    """Build a cache key that separates descriptor-only imported datasets from live NEP."""
-    resolved = nep_path.resolve()
-    if getattr(data, "nep_switch_updates_descriptors_only", False):
-        return (
-            "descriptor_only",
-            getattr(data, "prediction_source", type(data).__name__),
-            resolved,
-        )
-    return resolved
-
-
-def _can_store_result_in_cache(data) -> bool:
-    """Return whether ``data`` may be cached under its model cache key."""
-    if getattr(data, "nep_switch_updates_descriptors_only", False):
-        return True
-    if getattr(data, "uses_imported_predictions", False):
-        return False
-    if getattr(data, "prediction_fallback_to_nep", False):
-        return False
-    return True
-
-
-def _format_provenance_status(data) -> tuple[str | None, str | None]:
-    """Return ``(combo_label, tooltip)`` describing prediction vs descriptor provenance."""
-    if data is None:
-        return None, None
-    desc_path = getattr(data, "descriptor_model_path", getattr(data, "nep_txt_path", None))
-    desc_name = getattr(data, "descriptor_model_name", None) or (
-        _display_model_name(desc_path) if desc_path is not None else None
-    )
-    desc_source = getattr(data, "descriptor_source", None)
-    desc_detail = desc_name or "none"
-    if desc_source == "disk" and desc_name:
-        desc_detail = f"{desc_name} (cached)"
-    elif desc_source == "none":
-        desc_detail = "unavailable"
-
-    if getattr(data, "uses_imported_predictions", False):
-        pred_source = getattr(data, "prediction_source", "")
-        if getattr(data, "nep_switch_updates_descriptors_only", False) or pred_source == "tace_imported":
-            label = f"TACE · desc: {desc_name}" if desc_name else "TACE (imported)"
-            tooltip = (
-                "Predictions: imported TACE outputs (preserved)\n"
-                f"Descriptors: {desc_detail}\n"
-                "Switching NEP models updates only the descriptor space."
-            )
-            return label, tooltip
-        pred_name = getattr(data, "prediction_model_name", None) or "DeepMD"
-        label = f"{pred_name} · desc: {desc_name}" if desc_name else f"{pred_name} (imported)"
-        tooltip = (
-            f"Predictions: imported {pred_name} outputs (read-only)\n"
-            f"Descriptors: {desc_detail}\n"
-            "Imported files on disk are preserved; selecting a NEP model calculates in memory."
-        )
-        return label, tooltip
-
-    if getattr(data, "prediction_fallback_to_nep", False):
-        pred_path = getattr(data, "prediction_model_path", getattr(data, "nep_txt_path", None))
-        pred_name = getattr(data, "prediction_model_name", None) or _display_model_name(pred_path)
-        reason = getattr(data, "prediction_fallback_reason", None)
-        label = f"NEP fallback · {pred_name}"
-        lines = [f"Predictions: NEP fallback ({pred_name}) — not DeepMD outputs"]
-        if reason:
-            lines.append(f"Reason: {reason}")
-        lines.append(f"Descriptors: {desc_detail}")
-        return label, "\n".join(lines)
-
-    if isinstance(data, DeepmdResultData) and getattr(data, "has_imported_outputs", False):
-        pred_path = getattr(data, "prediction_model_path", getattr(data, "nep_txt_path", None))
-        pred_name = getattr(data, "prediction_model_name", None) or _display_model_name(pred_path)
-        tooltip = (
-            f"Predictions: in-memory NEP ({pred_name}); imported DeepMD files on disk are preserved\n"
-            f"Descriptors: {desc_detail}"
-        )
-        return None, tooltip
-
-    return None, None
-
-
-def _provenance_tooltip_lines(data) -> str | None:
-    """Return concise provenance lines to append to the dataset info tooltip."""
-    if data is None:
-        return None
-    if not (
-        getattr(data, "uses_imported_predictions", False)
-        or getattr(data, "prediction_fallback_to_nep", False)
-        or isinstance(data, (DeepmdResultData, TaceResultData))
-    ):
-        return None
-    _, tooltip = _format_provenance_status(data)
-    return tooltip
-
-_ARROW_VECTOR_LABELS = {
-    _ARROW_DFT_FORCE: "DFT force",
-    _ARROW_ML_FORCE: "ML force",
-    _ARROW_FORCE_ERROR: "Force error (ML - DFT)",
-    _ARROW_DFT_MFORCE: "DFT mforce",
-    _ARROW_ML_MFORCE: "ML mforce",
-    _ARROW_MFORCE_ERROR: "MForce error (ML - DFT)",
-}
-
-_ARROW_VECTOR_SOURCES = (
-    (("_force_vector_dataset", "force"), (_ARROW_DFT_FORCE, _ARROW_ML_FORCE, _ARROW_FORCE_ERROR)),
-    (("_spin_force_vector_dataset", "_mforce_vector_dataset", "spin_force", "mforce"), (_ARROW_DFT_MFORCE, _ARROW_ML_MFORCE, _ARROW_MFORCE_ERROR)),
+from NepTrainKit.ui.views.show_nep import (
+    RESULT_DATA_FILE_FILTER,
+    _ARROW_DFT_FORCE,
+    _ARROW_DFT_MFORCE,
+    _ARROW_FORCE_ERROR,
+    _ARROW_MFORCE_ERROR,
+    _ARROW_ML_FORCE,
+    _ARROW_ML_MFORCE,
+    _ARROW_VECTOR_LABELS,
+    _ARROW_VECTOR_SOURCES,
+    _LoadCompletionRelay,
+    _OUTPUTS_ONLY,
+    _can_store_result_in_cache,
+    _display_model_name,
+    _format_provenance_status,
+    _model_file_digest,
+    _provenance_tooltip_lines,
+    _result_cache_key,
+    _set_loading_tip_content,
+    actions as _actions,
+    loader as _loader,
+    validation_bridge as _validation_bridge,
 )
-
-RESULT_DATA_FILE_FILTER = (
-    "Supported data files (*.xyz *.extxyz *.traj *.dump *.lammpstrj *.lammpstraj "
-    "OUTCAR OUTCAR* XDATCAR XDATCAR*);;"
-    "Advanced / experimental structure files (*.out *.log *.data *.cfg input.data);;"
-    "All files (*)"
+from NepTrainKit.ui.widgets import (
+    ArrowMessageBox,
+    ExportFormatMessageBox,
+    StructureFilterBar,
 )
-
-
-def _set_loading_tip_content(tip, message: str) -> None:
-    """Update a state tooltip and resize it for long runtime status text."""
-    tip.setContent(message)
-    content_label = getattr(tip, "contentLabel", None)
-    title_label = getattr(tip, "titleLabel", None)
-    close_button = getattr(tip, "closeButton", None)
-    if content_label is None or title_label is None or close_button is None:
-        return
-
-    old_right = tip.x() + tip.width()
-    parent = tip.parentWidget()
-    parent_width = parent.width() if parent is not None else 0
-    max_width = min(680, parent_width - 48) if parent_width > 328 else 680
-    max_width = max(280, max_width)
-    content_metrics = content_label.fontMetrics()
-    title_width = title_label.fontMetrics().horizontalAdvance(title_label.text())
-    text_width = content_metrics.horizontalAdvance(message)
-    target_width = min(max_width, max(280, title_width + 56, text_width + 56))
-    content_width = max(200, target_width - 56)
-    should_wrap = text_width > content_width
-
-    content_label.setWordWrap(should_wrap)
-    content_label.setFixedWidth(content_width)
-    content_height = (
-        content_label.heightForWidth(content_width)
-        if should_wrap
-        else content_label.sizeHint().height()
-    )
-    content_height = max(content_metrics.height(), content_height)
-    content_label.setFixedHeight(content_height)
-    content_label.move(12, 27)
-
-    target_height = max(51, 27 + content_height + 10)
-    tip.setFixedSize(target_width, target_height)
-    close_button.move(target_width - 24, 19)
-    if tip.x() > 0:
-        tip.move(max(0, old_right - target_width), tip.y())
-
-
 
 # Room for the label's own margins when eliding the dataset name.
 _PATH_LABEL_PADDING = 12
 
 
-class _LoadCompletionRelay(QObject):
-    """Run result-load completion callbacks safely on the GUI thread."""
-
-    def __init__(self, tip, result_data, callbacks, parent=None, *, is_current=None, on_finished=None):
-        super().__init__(parent)
-        self._tip = tip
-        self._result_data = result_data
-        self._callbacks = tuple(callbacks)
-        self._is_current = is_current or (lambda: True)
-        self._on_finished = on_finished
-
-    @Slot()
-    def handle_finished(self) -> None:
-        try:
-            current = self._is_current()
-            if current and bool(self._result_data.load_flag):
-                self._tip.setState(True)
-            else:
-                # ``StateToolTip.setState(False)`` means "still running", not
-                # "failed".  Close the spinner on failed/cancelled loads; the
-                # loader has already published the actionable error message.
-                self._tip.close()
-            if current:
-                for callback in self._callbacks:
-                    callback()
-        finally:
-            try:
-                if self._on_finished is not None:
-                    self._on_finished()
-            finally:
-                self._on_finished = None
-                self._is_current = lambda: False
-                self._callbacks = ()
-                self._result_data = None
-                self._tip = None
-                self.deleteLater()
-
-    @Slot(str)
-    def update_content(self, message: str) -> None:
-        """Translate late-bound worker status before showing it in the tooltip."""
-        if self._tip is not None and self._is_current():
-            _set_loading_tip_content(self._tip, translate_runtime_message(message))
-
+def _report_dataset_load_error(error: Exception) -> None:
+    """Publish dataset-load error guidance through MessageManager."""
+    MessageManager.send_error_message(
+        f"Failed to load dataset: {error}. "
+        "If official NEP .out files already exist, keep a complete set "
+        "of energy, force, virial, and stress or mforce outputs in the "
+        "dataset directory."
+    )
 
 
 class ShowNepWidget(QWidget):
@@ -310,9 +135,14 @@ class ShowNepWidget(QWidget):
     parent : QWidget | None
         Optional owner widget that embeds this viewer.
     """
+
     modelRegistryChanged = Signal(int)
 
-    def __init__(self,parent=None):
+    _expand_arrow_vector_pair = staticmethod(_actions.expand_arrow_vector_pair)
+    _copy_structure_for_display = staticmethod(_actions.copy_structure_for_display)
+    _arrow_display_names = staticmethod(_actions.arrow_display_names)
+
+    def __init__(self, parent=None):
         """Initialise plotting widgets, actions, and viewer state.
 
         Parameters
@@ -324,8 +154,8 @@ class ShowNepWidget(QWidget):
         self._parent = parent
         self.setObjectName("ShowNepWidget")
         self.setAcceptDrops(True)
-        self.nep_result_data:ResultData
-        self.nep_result_data=None  # pyright:ignore
+        self.nep_result_data: ResultData
+        self.nep_result_data = None  # pyright:ignore
         # Cache for NEP result datasets keyed by NEP model path
         self._nep_result_cache: dict[Path, ResultData] = {}
         self._initial_loading = False
@@ -353,24 +183,11 @@ class ShowNepWidget(QWidget):
         self.init_action()
         self.init_ui()
         self._update_nep_model_combo(include_library=False)
-        self.load_thread:QThread
-        self.first_show=True
-
-
+        self.load_thread: QThread
+        self.first_show = True
 
     def showEvent(self, event):
-        """Attach export actions and optionally auto-load the latest dataset.
-
-        Parameters
-        ----------
-        event : QShowEvent
-            Show event forwarded by Qt.
-
-        Returns
-        -------
-        None
-            May trigger automatic loading when configured.
-        """
+        """Attach export actions and optionally auto-load the latest dataset."""
         if hasattr(self._parent, "save_menu"):
             # Ensure we don't accumulate duplicates when the widget is shown repeatedly.
             for act in (
@@ -405,29 +222,17 @@ class ShowNepWidget(QWidget):
             self.refresh_validation_chip()
         if getattr(self, "nep_result_data", None) is not None or getattr(self, "_library_nep_models", None):
             self._update_nep_model_combo()
-        auto_load_config = Config.getboolean("widget","auto_load",False)
+        auto_load_config = Config.getboolean("widget", "auto_load", False)
         if not auto_load_config:
             return
-        if   self.first_show:
-            self.first_show=False
+        if self.first_show:
+            self.first_show = False
             path = list(Path("./").glob("*.xyz"))
-
-            if path :
+            if path:
                 self.set_work_path(path[0].absolute().as_posix())
 
     def hideEvent(self, event):
-        """Remove exported actions from the parent menus when hidden.
-
-        Parameters
-        ----------
-        event : QHideEvent
-            Hide event forwarded by Qt.
-
-        Returns
-        -------
-        None
-            Cleans up menu actions owned by the parent window.
-        """
+        """Remove exported actions from the parent menus when hidden."""
         if hasattr(self._parent, "save_menu"):
             for act in (
                 self.export_all_action,
@@ -448,21 +253,15 @@ class ShowNepWidget(QWidget):
                     pass
 
     def init_action(self):
-        """Create reusable actions shared with the host application.
-
-        Returns
-        -------
-        None
-            Configures action callbacks for export operations.
-        """
-        self.open_file_action = Action(QIcon(':/images/src/images/open.svg'), self.tr("Open File…"))
+        """Create reusable actions shared with the host application."""
+        self.open_file_action = Action(QIcon(":/images/src/images/open.svg"), self.tr("Open File…"))
         self.open_file_action.triggered.connect(self.open_file)
         self.open_ward_labels_action = Action(
             QIcon(":/images/src/images/open.svg"), self.tr("Open XYZ labels for Ward…")
         )
         self.open_ward_labels_action.triggered.connect(self.open_ward_labels)
 
-        self.open_folder_action = Action(QIcon(':/images/src/images/open.svg'), self.tr("Open Folder…"))
+        self.open_folder_action = Action(QIcon(":/images/src/images/open.svg"), self.tr("Open Folder…"))
         self.open_folder_action.triggered.connect(self.open_folder)
 
         self.export_all_action = Action(QIcon(":/images/src/images/export1.svg"), self.tr("Export All…"))
@@ -488,234 +287,6 @@ class ShowNepWidget(QWidget):
 
         self._refresh_export_actions()
 
-    def _is_busy(self) -> bool:
-        """Return True when loading threads are running and exports should be disabled."""
-        if getattr(self, "_load_relay", None) is not None or getattr(self, "_initial_loading", False):
-            return True
-        try:
-            if getattr(self, "load_thread", None) is not None and self.load_thread.isRunning():
-                return True
-        except Exception:
-            pass
-        return False
-
-    def _dataset_ready(self) -> bool:
-        """Return True when a dataset is loaded and usable for export."""
-        data = getattr(self, "nep_result_data", None)
-        return bool(data is not None and getattr(data, "load_flag", False))
-
-    def _default_export_format(self) -> str:
-        """Infer a sensible default export format from the current dataset path."""
-        data_path = getattr(getattr(self, "nep_result_data", None), "data_xyz_path", None)
-        try:
-            candidate = data_path if isinstance(data_path, Path) else Path(str(data_path))
-            if candidate.exists() and candidate.is_dir():
-                return "deepmd/npy"
-        except Exception:
-            pass
-        return "xyz"
-
-    def _choose_export_format(self) -> tuple[str, bool, int | None] | None:
-        """Return the chosen format and its DeepMD-specific options."""
-        remembered = Config.get("widget", "export_format", None)
-        default_format = remembered or self._default_export_format()
-        group_by_config_type = Config.getboolean(
-            "widget", "deepmd_preserve_subfolders", True
-        )
-        mixed_atom_numb_pad = Config.getint(
-            "widget", "deepmd_mixed_atom_numb_pad", 0
-        )
-        box = ExportFormatMessageBox(
-            self,
-            default_format=str(default_format),
-            group_by_config_type=group_by_config_type,
-            mixed_atom_numb_pad=int(mixed_atom_numb_pad or 0),
-        )
-        if not box.exec():
-            return None
-        fmt = box.selected_format()
-        group_by_config_type = box.group_by_config_type()
-        mixed_atom_numb_pad = box.mixed_atom_numb_pad()
-        try:
-            Config.set("widget", "export_format", fmt)
-            if fmt == "deepmd/npy":
-                Config.set(
-                    "widget",
-                    "deepmd_preserve_subfolders",
-                    group_by_config_type,
-                )
-            elif fmt == "deepmd/npy/mixed":
-                Config.set(
-                    "widget",
-                    "deepmd_mixed_atom_numb_pad",
-                    mixed_atom_numb_pad or 0,
-                )
-        except Exception:
-            pass
-        return fmt, group_by_config_type, mixed_atom_numb_pad
-
-    def _refresh_export_actions(self) -> None:
-        """Refresh export action labels and enable states."""
-        busy = self._is_busy()
-        ready = self._dataset_ready()
-
-        selected = 0
-        removed = 0
-        active = 0
-
-        if ready:
-            try:
-                selected = len(self.nep_result_data.select_index)
-            except Exception:
-                selected = 0
-            try:
-                removed = int(self.nep_result_data.structure.remove_data.shape[0])
-            except Exception:
-                removed = 0
-            try:
-                active = int(self.nep_result_data.structure.now_data.shape[0])
-            except Exception:
-                active = 0
-
-        self.export_selected_action.setText(
-            self.tr("Export Selected ({selected})…").format(selected=selected)
-        )
-        self.export_removed_action.setText(
-            self.tr("Export Removed ({removed})…").format(removed=removed)
-        )
-        self.export_current_action.setText(
-            self.tr("Export Active ({active})…").format(active=active)
-        )
-
-        self.export_all_action.setEnabled(ready and not busy)
-        self.export_selected_action.setEnabled(ready and (selected > 0) and not busy)
-        self.export_removed_action.setEnabled(ready and (removed > 0) and not busy)
-        self.export_current_action.setEnabled(ready and (active > 0) and not busy)
-        toolbar = getattr(self, "graph_toolbar", None)
-        if toolbar is not None:
-            toolbar.set_training_set_check_enabled(ready and not busy)
-
-        # Keep open actions usable but avoid re-entrant loads while busy.
-        self.open_file_action.setEnabled(not busy)
-        self.open_ward_labels_action.setEnabled(not busy)
-        self.open_folder_action.setEnabled(not busy)
-        if hasattr(self, "default_model_button") and getattr(self, "_available_nep_files", None):
-            self.nep_model_combo.setEnabled(not busy)
-            self._update_default_model_button()
-
-        for name in ("previous_structure_button", "next_structure_button", "auto_switch_button", "struct_index_spinbox"):
-            widget = getattr(self, name, None)
-            if widget is not None:
-                widget.setEnabled(ready and active > 0 and not busy)
-        if not ready or active == 0 or busy:
-            self._stop_playback()
-
-    def _on_nep_model_changed(self, index):
-        """Apply an explicit model to the open dataset, or save it for the next open."""
-        if self._updating_nep_combo or not 0 <= index < len(self._available_nep_files):
-            return
-        nep_file = self._available_nep_files[index]
-        self._update_default_model_button()
-        data = self.nep_result_data
-        if data is None:
-            self._next_nep_file = nep_file
-            return
-        if self._load_relay is not None:
-            self._select_loaded_model()
-            return
-
-        if nep_file is _OUTPUTS_ONLY:
-            if getattr(data, "outputs_only", False) or getattr(data, "uses_imported_predictions", False):
-                self._select_loaded_model()
-                return
-            self._reload_with_nep_file(str(data.data_xyz_path), nep_file)
-            return
-
-        try:
-            if nep_file is None:
-                path = data.data_xyz_path
-                associated = associated_nep_model(path) if path.is_file() else None
-                nep_file = associated or compatible_default_nep_model(
-                    self._preferred_potential(), data.structure.all_data
-                )
-            else:
-                nep_file = self._checked_potential(nep_file)
-        except (OSError, ValueError) as error:
-            MessageManager.send_warning_message(translate_runtime_error(error))
-            self._select_loaded_model()
-            return
-
-        key = nep_file.resolve()
-        descriptor_only = bool(getattr(data, "nep_switch_updates_descriptors_only", False))
-        cache_key = _result_cache_key(data, nep_file)
-        digest = _model_file_digest(nep_file)
-        same_loaded_model = (
-            data.nep_txt_path is not None
-            and Path(data.nep_txt_path).resolve() == key
-            and digest
-            and getattr(data, "_loaded_model_hash", None) == digest
-        )
-        if same_loaded_model and (
-            descriptor_only
-            or (
-                not getattr(data, "uses_imported_predictions", False)
-                and not getattr(data, "prediction_fallback_to_nep", False)
-            )
-        ):
-            self._select_loaded_model()
-            return
-        cached = self._nep_result_cache.get(cache_key)
-        cache_matches = (
-            cached is not None
-            and bool(getattr(cached, "nep_switch_updates_descriptors_only", False)) == descriptor_only
-            and (descriptor_only or not getattr(cached, "uses_imported_predictions", False))
-            and not getattr(cached, "prediction_fallback_to_nep", False)
-            and digest
-            and getattr(cached, "_loaded_model_hash", None) == digest
-            and cached.data_xyz_path == data.data_xyz_path
-            and np.array_equal(cached.structure.now_indices, data.structure.now_indices)
-        )
-        if cache_matches:
-            frame = self.struct_index_spinbox.value()
-            cached.apply_selection(data.select_index, "replace")
-            cached.reject_index = set(data.reject_index)
-            self.nep_result_data = cached
-            self.set_dataset(frame_index=frame)
-            self._select_loaded_model()
-            return
-        self._nep_result_cache.pop(cache_key, None)
-        if cache_key != key:
-            stale = self._nep_result_cache.get(key)
-            if stale is not None and getattr(stale, "uses_imported_predictions", False):
-                self._nep_result_cache.pop(key, None)
-        self._reload_with_nep_file(str(data.data_xyz_path), nep_file)
-
-    def _checked_potential(self, path: Path) -> Path:
-        if path in self._library_nep_models:
-            return self._potential_library.open_object(path.name)
-        return path
-
-    def _preferred_potential(self) -> Path:
-        preferred = Config.get("nep", _DEFAULT_NEP_MODEL)
-        if preferred and not any(path.name == preferred for path in self._library_nep_models):
-            self._update_nep_model_combo()
-        default = next((file for file in self._library_nep_models if file.name == preferred), None)
-        if default is not None:
-            try:
-                return self._checked_potential(default)
-            except (OSError, ValueError) as error:
-                MessageManager.send_warning_message(translate_runtime_error(error))
-        return get_bundled_nep89_path()
-
-    def _nep_options_for_open(self, path: Path | None) -> dict[str, Path | bool]:
-        if self._next_nep_file is _OUTPUTS_ONLY or getattr(self.nep_result_data, "outputs_only", False):
-            return {"outputs_only": True}
-        if self._next_nep_file is not None:
-            return {"nep_txt_path": self._checked_potential(self._next_nep_file)}
-        if path is not None and (associated := associated_nep_model(path)) is not None:
-            return {"nep_txt_path": associated}
-        return {"default_nep_path": self._preferred_potential()}
-
     def _create_empty_hint(self, parent) -> QWidget:
         """Build the placeholder shown over the plot area before any data loads."""
         hint = QWidget(parent)
@@ -726,9 +297,7 @@ class ShowNepWidget(QWidget):
         layout.setSpacing(10)
         title = SubtitleLabel(self.tr("No dataset loaded"), hint)
         detail = CaptionLabel(
-            self.tr(
-                "Open a train.xyz / NEP result directory, or drag files here."
-            ),
+            self.tr("Open a train.xyz / NEP result directory, or drag files here."),
             hint,
         )
         detail.setStyleSheet(f"color:{palette.TEXT_SECONDARY};")
@@ -740,351 +309,15 @@ class ShowNepWidget(QWidget):
         layout.addWidget(open_button, 0, Qt.AlignmentFlag.AlignHCenter)
         return hint
 
-    def _update_nep_model_combo(self, *, include_library=True):
-        """Refresh registered versions and potential files next to the current data."""
-        from NepTrainKit.core.validation import ValidationService
-
-        preferred = Config.get("nep", _DEFAULT_NEP_MODEL)
-        data = self.nep_result_data
-        model_path = getattr(data, "nep_txt_path", None)
-        models = {}
-        shortlist = Config.get_section(VIEWER_MODEL_SECTION)
-        if include_library and (preferred or shortlist or model_path):
-            try:
-                service = ValidationService()
-                self._potential_library = service.library
-                projects = {project["id"]: project["name"] for project in service.projects()}
-                records = sorted(service.models(), key=lambda model: not model["starred"])
-                for record in records:
-                    project = projects.get(record["project_id"])
-                    if project is None or any(
-                        kind in (record["model_kind"] or "") for kind in ("dipole", "polarizability")
-                    ):
-                        continue
-                    digest = record["content_hash"]
-                    if digest != preferred and digest != getattr(model_path, "name", None) and digest not in shortlist:
-                        continue
-                    path = service.library.object_path(digest).resolve()
-                    if path.is_file():
-                        name = f'{project} / {record["name"]}'
-                        if name in models.values():
-                            name = f"{name} · {path.name[:8]}"
-                        models.setdefault(path, name)
-            except Exception:
-                logger.debug(traceback.format_exc())
-        models = dict(sorted(models.items(), key=lambda item: item[0].name != preferred))
-        self._library_nep_models = models
-
-        data_path = getattr(data, "data_xyz_path", None)
-        uses_default = data is None or isinstance(data, NepTrainResultData)
-        choices = models.copy() if uses_default else {}
-        model_dirs: list[Path] = []
-        if data_path is not None:
-            if data_path.is_file():
-                model_dirs.append(data_path.parent)
-            elif isinstance(data, DeepmdResultData):
-                model_dirs.extend([data_path, data_path.parent])
-        if isinstance(data, DeepmdResultData) and model_path is not None:
-            model_dirs.append(model_path.parent)
-        seen_dirs: set[Path] = set()
-        for model_dir in model_dirs:
-            try:
-                resolved_dir = model_dir.resolve()
-            except OSError:
-                continue
-            if resolved_dir in seen_dirs or not resolved_dir.is_dir():
-                continue
-            seen_dirs.add(resolved_dir)
-            local = sorted(
-                (file.resolve() for file in resolved_dir.glob("*.txt")
-                 if "nep" in file.stem.lower() and file.is_file()),
-                key=lambda file: (file.name != "nep.txt", file.name.lower()),
-            )
-            for file in local:
-                choices.setdefault(file, file.name)
-        if model_path is not None and model_path.is_file():
-            choices.setdefault(model_path.resolve(), model_path.name)
-        choices[get_bundled_nep89_path().resolve()] = self.tr("Built-in nep89")
-
-        if self._next_nep_file is not _OUTPUTS_ONLY and self._next_nep_file not in choices:
-            self._next_nep_file = None
-        combo = self.nep_model_combo
-        self._updating_nep_combo = True
-        blocked = combo.blockSignals(True)
-        try:
-            combo.clear()
-            self._available_nep_files = []
-            if uses_default:
-                default_name = next((name for path, name in models.items() if path.name == preferred), None)
-                automatic = self.tr("Automatic potential")
-                if data is None and default_name is not None:
-                    automatic = self.tr("Automatic · {name}").format(name=default_name)
-                combo.addItem(automatic, FluentIcon.SYNC)
-                self._available_nep_files.append(None)
-                combo.addItem(self.tr("View data only"), FluentIcon.DOCUMENT)
-                self._available_nep_files.append(_OUTPUTS_ONLY)
-            elif (
-                isinstance(data, DeepmdResultData)
-                and getattr(data, "has_imported_outputs", False)
-                and not getattr(data, "prediction_fallback_to_nep", False)
-            ):
-                combo.addItem(self.tr("Imported DeepMD outputs"), FluentIcon.DOCUMENT)
-                self._available_nep_files.append(_OUTPUTS_ONLY)
-            for path, name in choices.items():
-                self._available_nep_files.append(path)
-                if uses_default and path in models and path.name == preferred:
-                    name = self.tr("Default · {name}").format(name=name)
-                combo.addItem(name)
-        finally:
-            combo.blockSignals(blocked)
-            self._updating_nep_combo = False
-        combo.setVisible(uses_default or isinstance(data, (DeepmdResultData, TaceResultData)))
-        self.default_model_button.setVisible(uses_default)
-        self._select_loaded_model()
-
-    def _select_loaded_model(self):
-        combo = getattr(self, "nep_model_combo", None)
-        if combo is None or not getattr(self, "_available_nep_files", None):
-            return
-        data = self.nep_result_data
-        path = getattr(data, "nep_txt_path", None) if data is not None else self._next_nep_file
-        if getattr(data, "outputs_only", False):
-            path = _OUTPUTS_ONLY
-        if isinstance(path, Path):
-            path = path.resolve()
-        index = -1 if getattr(data, "uses_imported_predictions", False) else next(
-            (i for i, file in enumerate(self._available_nep_files) if file == path), 0
-        )
-        blocked = combo.blockSignals(True)
-        try:
-            combo.setCurrentIndex(index)
-        finally:
-            combo.blockSignals(blocked)
-        self._update_default_model_button()
-
-    def _update_default_model_button(self):
-        combo = self.nep_model_combo
-        index = combo.currentIndex()
-        path = self._available_nep_files[index] if index >= 0 else None
-        label = combo.currentText()
-        provenance_label, provenance_hint = _format_provenance_status(self.nep_result_data)
-        if provenance_label is not None:
-            label = provenance_label
-        if provenance_hint is not None:
-            label_hint = provenance_hint
-        elif path is None:
-            label_hint = self.tr(
-                "Uses the dataset model or existing results first, then a compatible default potential or built-in nep89."
-            )
-            if not self._library_nep_models:
-                label_hint += "\n" + self.tr("Use the comparison menu on a saved model in Projects to add it to this list.")
-        elif path is _OUTPUTS_ONLY:
-            label_hint = self.tr("Reads existing NEP outputs and leaves missing plots empty.")
-        else:
-            label_hint = label
-        combo.setToolTip(label_hint)
-        combo.setText(combo.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, combo.width() - 42))
-        preferred = Config.get("nep", _DEFAULT_NEP_MODEL)
-        is_default = bool(preferred) and (path is None or path in self._library_nep_models and path.name == preferred)
-        title = self.tr("Clear default potential") if is_default else self.tr("Set as default potential")
-        self.default_model_button.setToolTip(title)
-        self.default_model_button.setAccessibleName(title)
-        self.default_model_button.setEnabled((is_default or path in self._library_nep_models) and not self._is_busy())
-
-    def _toggle_default_potential(self):
-        index = self.nep_model_combo.currentIndex()
-        path = self._available_nep_files[index] if index >= 0 else None
-        preferred = Config.get("nep", _DEFAULT_NEP_MODEL)
-        if preferred and (path is None or path in self._library_nep_models and path.name == preferred):
-            Config.delete("nep", _DEFAULT_NEP_MODEL)
-            self._update_nep_model_combo()
-            return
-        if path not in self._library_nep_models:
-            return
-        try:
-            self._checked_potential(path)
-        except (OSError, ValueError) as error:
-            MessageManager.send_warning_message(translate_runtime_error(error))
-            return
-        Config.set("nep", _DEFAULT_NEP_MODEL, path.name)
-        self._update_nep_model_combo()
-
-    def _reload_with_nep_file(self, xyz_path, nep_file):
-        """Reload the dataset using a specific NEP model file.
-        
-        Parameters
-        ----------
-        xyz_path : str
-            Path to the XYZ data file.
-        nep_file : Path
-            Path to the NEP model file to use.
-        """
-        if getattr(self, "_load_relay", None) is not None:
-            self._queue_after_load(lambda: self._reload_with_nep_file(xyz_path, nep_file))
-            return
-        if self.nep_result_data is None:
-            return
-        cache_outputs_override = getattr(
-            self.nep_result_data,
-            "_cache_outputs_override",
-            None,
-        )
-
-        # Reuse loaded structures without re-reading the dataset.
-        prefetched_structures = None
-        try:
-            if getattr(self.nep_result_data, "load_flag", False) and hasattr(self.nep_result_data, "structure"):
-                prefetched_structures = list(self.nep_result_data.structure.all_data)
-        except Exception:
-            prefetched_structures = None
-
-        # Store current selection state
-        selected_indices = list(self.nep_result_data.select_index) if hasattr(self.nep_result_data, 'select_index') else []
-        reject_indices = list(getattr(self.nep_result_data, "reject_index", set()))
-        modified_fields = tuple(getattr(self.nep_result_data, "_modified_reference_fields", ()))
-        removed = self.nep_result_data.structure.data.remove_indices.tolist()
-        frame_index = self.struct_index_spinbox.value()
-        
-        descriptor_only = bool(getattr(self.nep_result_data, "nep_switch_updates_descriptors_only", False))
-        tip_title = (
-            self.tr("Updating NEP descriptors")
-            if descriptor_only
-            else self.tr("Switching NEP model")
-        )
-        tip = StateToolTip(tip_title, self.tr("Please wait..."), self)
-        tip.show()
-        
-        try:
-            # Use the existing dataset class so the same loader type is preserved (NEP/DeepMD/etc).
-            dataset_cls = type(self.nep_result_data)
-
-            # Prefer the actual data path over UI labels.
-            data_path = getattr(self.nep_result_data, "data_xyz_path", None)
-            if isinstance(data_path, Path):
-                data_path = str(data_path)
-            if not data_path:
-                data_path = xyz_path
-
-            # Rebuild result data with the selected model but reuse structures to avoid re-reading.
-            model_type = getattr(self.nep_result_data, "model_type", 0)
-            reload_kwargs = {"structures": prefetched_structures}
-            if nep_file is _OUTPUTS_ONLY:
-                if not issubclass(dataset_cls, DeepmdResultData):
-                    reload_kwargs["outputs_only"] = True
-            else:
-                reload_kwargs["nep_txt_path"] = nep_file
-            if (
-                cache_outputs_override is not None
-                and issubclass(dataset_cls, NepTrainResultData)
-            ):
-                reload_kwargs["cache_outputs"] = cache_outputs_override
-            try:
-                result_data = dataset_cls.from_path(
-                    data_path,
-                    model_type=model_type,
-                    **reload_kwargs,
-                )
-            except TypeError:
-                # Fallback for loaders that don't accept model_type.
-                result_data = dataset_cls.from_path(
-                    data_path,
-                    **reload_kwargs,
-                )
-            result_data.set_cache_outputs_override(
-                cache_outputs_override
-            )
-            result_data._loaded_model_hash = _model_file_digest(result_data.nep_txt_path)
-
-            def announce_reload():
-                if getattr(result_data, "nep_switch_updates_descriptors_only", False):
-                    pred_name = getattr(result_data, "prediction_model_name", None) or "imported"
-                    desc_name = getattr(result_data, "descriptor_model_name", None) or _display_model_name(
-                        getattr(result_data, "nep_txt_path", None)
-                    )
-                    note = (
-                        f"Kept imported {pred_name} predictions; "
-                        f"updated descriptor space using {desc_name}."
-                    )
-                    logger.info(note)
-                    MessageManager.send_info_message(note)
-                elif issubclass(dataset_cls, DeepmdResultData):
-                    if nep_file is _OUTPUTS_ONLY and getattr(result_data, "uses_imported_predictions", False):
-                        note = "Restored imported DeepMD prediction outputs."
-                        logger.info(note)
-                        MessageManager.send_info_message(note)
-                    elif nep_file is not _OUTPUTS_ONLY and getattr(result_data, "has_imported_outputs", False):
-                        model_name = _display_model_name(getattr(result_data, "nep_txt_path", None))
-                        note = (
-                            f"Switched DeepMD view to in-memory NEP predictions ({model_name}); "
-                            "imported DeepMD files on disk are preserved."
-                        )
-                        logger.info(note)
-                        MessageManager.send_info_message(note)
-
-            self._start_result_load(result_data, tip, (
-                lambda: result_data.sync_structures(modified_fields),
-                lambda: result_data.remove(removed) if removed else None,
-                lambda: self.set_dataset(frame_index=frame_index),
-                lambda: self._restore_reject(reject_indices),
-                lambda: self._restore_selection(selected_indices),
-                announce_reload,
-            ))
-
-        except Exception as error:
-            logger.debug(traceback.format_exc())
-            tip.close()
-            self._select_loaded_model()
-            MessageManager.send_error_message(
-                self.tr("Failed to switch NEP model") + f": {error}"
-            )
-    
-    def _restore_selection(self, indices):
-        """Restore previously selected structure indices after reload.
-        
-        Parameters
-        ----------
-        indices : list
-            List of structure indices to restore.
-        """
-        if indices and self.nep_result_data:
-            try:
-                self.graph_widget.canvas.apply_selection_result(indices, "replace")
-            except Exception:
-                pass
-
-    def _restore_reject(self, indices):
-        """Restore previously rejected structure indices after reload."""
-        if not indices or not self.nep_result_data:
-            return
-        try:
-            if not hasattr(self.nep_result_data, "reject_index") or self.nep_result_data.reject_index is None:
-                self.nep_result_data.reject_index = set()
-            self.nep_result_data.reject_index.update(int(i) for i in indices)
-        except Exception:
-            return
-        try:
-            setter = getattr(self.graph_widget.canvas, "set_reject_highlight", None)
-            if setter is not None:
-                setter(list(indices), True)
-        except Exception:
-            pass
-
-
     def init_ui(self):
-        """Construct canvases, toolbars, and datasets controls for the viewer.
-
-        Returns
-        -------
-        None
-            Instantiates child widgets and connects inter-widget signals.
-        """
+        """Construct canvases, toolbars, and datasets controls for the viewer."""
         self.gridLayout = QGridLayout(self)
         self.gridLayout.setObjectName("show_nep_gridLayout")
-        self.gridLayout.setContentsMargins(0,0,0,0)
+        self.gridLayout.setContentsMargins(0, 0, 0, 0)
 
         self.struct_widget = QWidget(self)
         self.struct_widget_layout = QGridLayout(self.struct_widget)
-        canvas_type = Config.get("widget", "canvas_type",  str(CanvasMode.PYQTGRAPH.value))
+        canvas_type = Config.get("widget", "canvas_type", str(CanvasMode.PYQTGRAPH.value))
         self.show_struct_widget, fallback = create_structure_plot(canvas_type, self.struct_widget)
         struct_host = resolve_canvas_host_widget(self.show_struct_widget)
         struct_host.setStyleSheet(
@@ -1101,7 +334,6 @@ class ShowNepWidget(QWidget):
         self.structure_toolbar.showBondSignal.connect(self.show_struct_widget.set_show_bonds)
         self.structure_toolbar.orthoViewSignal.connect(self.show_struct_widget.set_projection)
         self.structure_toolbar.autoViewSignal.connect(self.show_struct_widget.set_auto_view)
-
         self.structure_toolbar.exportSignal.connect(self.export_single_struct)
         self.structure_toolbar.arrowSignal.connect(self.show_arrow_dialog)
         self._update_structure_arrow_availability()
@@ -1135,7 +367,7 @@ class ShowNepWidget(QWidget):
         self.next_structure_button.setToolTip(self.tr("Next structure"))
         self.next_structure_button.setAccessibleName(self.tr("Next structure"))
         self.next_structure_button.clicked.connect(self.to_next_structure)
-        self.play_timer=QTimer(self)
+        self.play_timer = QTimer(self)
         self.play_timer.timeout.connect(self.play_show_structures)
 
         self.auto_switch_button = TransparentToolButton(FluentIcon.PLAY, self.struct_index_widget)
@@ -1161,20 +393,17 @@ class ShowNepWidget(QWidget):
         self.struct_widget_layout.setContentsMargins(4, 6, 8, 6)
 
         self.plot_widget = QWidget(self)
-
         self.plot_widget_layout = QGridLayout(self.plot_widget)
         self.plot_widget_layout.setSpacing(6)
         self.plot_widget_layout.setContentsMargins(8, 6, 4, 6)
         self.graph_widget = NepResultPlotWidget(self.plot_widget)
         self.graph_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-
         self.graph_widget.structureIndexChanged.connect(self.struct_index_spinbox.setValue)
 
         self.graph_toolbar = NepDisplayGraphicsToolBar(self.plot_widget)
         self.graph_widget.set_tool_bar(self.graph_toolbar)
-        self.graph_toolbar.trainingSetCheckSignal.connect(
-            self.open_training_set_audit
-        )
+        self.graph_toolbar.trainingSetCheckSignal.connect(self.open_training_set_audit)
+
         frame = QFrame(self.plot_widget)
         frame_layout = QHBoxLayout(frame)
         frame_layout.setContentsMargins(0, 0, 0, 0)
@@ -1223,7 +452,6 @@ class ShowNepWidget(QWidget):
         self.default_model_button.setEnabled(False)
 
         # Always visible but compact: an icon with a status badge beside the model switcher.
-        # The full status is the menu's first line and the tooltip.
         self.validation_button = TransparentDropDownToolButton(FluentIcon.CERTIFICATE, self.path_container)
         self.validation_button.installEventFilter(ToolTipFilter(self.validation_button, 300, ToolTipPosition.TOP))
         self.validation_menu = RoundMenu(parent=self.path_container)
@@ -1235,15 +463,13 @@ class ShowNepWidget(QWidget):
         self.validation_star_action.triggered.connect(self.toggle_validation_star)
         self.validation_scorecard_action = Action(FluentIcon.LIBRARY, self.tr("Open scorecard"), self.validation_menu)
         self.validation_scorecard_action.triggered.connect(self.open_validation_scorecard)
-        # Importing reference datasets belongs to the validation page, where it
-        # sits beside the datasets it adds to. Keeping a second copy here mixed a
-        # library-wide write into a menu that otherwise only acts on this model.
         self.validation_menu.addAction(self.validation_status_action)
         self.validation_menu.addSeparator()
         self.validation_menu.addActions(
             [self.validation_save_action, self.validation_star_action, self.validation_scorecard_action]
         )
         self.validation_button.setMenu(self.validation_menu)
+
         status = QWidget(self.plot_widget)
         status_layout = QHBoxLayout(status)
         status_layout.setContentsMargins(0, 2, 0, 2)
@@ -1309,369 +535,15 @@ class ShowNepWidget(QWidget):
         self.gridLayout.addWidget(self.splitter, 0, 0, 1, 1)
         self._refresh_export_actions()
 
-    def _update_structure_arrow_availability(self) -> None:
-        """Enable or disable arrow controls based on canvas capabilities."""
-        toolbar = getattr(self, "structure_toolbar", None)
-        if toolbar is None or not hasattr(toolbar, "set_arrow_enabled"):
-            return
-        if supports_structure_arrows(getattr(self, "show_struct_widget", None)):
-            toolbar.set_arrow_enabled(True)
-            return
-        toolbar.set_arrow_enabled(
-            False,
-            self.tr("Arrow overlay is available only for vispy structure canvas."),
-        )
-
-    def _get_completer_max_items(self) -> int:
-        try:
-            return int(Config.getint("widget", "completer_max_items", 50000))
-        except Exception:
-            return 50000
-
-    def _track_worker_thread(self, thread: QThread) -> None:
-        """Keep background threads alive until they finish."""
-        self._worker_threads.append(thread)
-        thread.finished.connect(self._on_worker_thread_finished)
-
-    @Slot()
-    def _on_worker_thread_finished(self) -> None:
-        """Drop a completed worker reference from the GUI thread."""
-        thread = self.sender()
-        try:
-            self._worker_threads.remove(thread)
-        except ValueError:
-            pass
-
-    def _invalidate_background_jobs(self) -> None:
-        """Invalidate in-flight background jobs and clear lightweight UI state."""
-        self._pending_structure_filter_apply = None
-        controller = getattr(self, "structure_filter_controller", None)
-        if controller is not None:
-            controller.invalidate_result()
-
-    def dragEnterEvent(self, event):
-        """Accept drag events carrying file URLs for NEP datasets.
-
-        Parameters
-        ----------
-        event : QDragEnterEvent
-            Drag event forwarded by Qt.
-
-        Returns
-        -------
-        None
-            Updates the event acceptance state depending on payload.
-        """
-        urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
-        for url in urls:
-            try:
-                path = url.toLocalFile()
-            except Exception:
-                continue
-            if path and matches_result_loader(path):
-                event.acceptProposedAction()
-                return
-        event.ignore()
-
-    def dropEvent(self, event):
-        """Handle dropped files by loading the first NEP-compatible path.
-
-        Parameters
-        ----------
-        event : QDropEvent
-            Drop event containing file URLs.
-
-        Returns
-        -------
-        None
-            Updates the working dataset path when a file is provided.
-        """
-        urls = event.mimeData().urls()
-        if not urls:
-            return
-
-        candidates: list[str] = []
-        for url in urls:
-            try:
-                candidates.append(url.toLocalFile())
-            except Exception:
-                continue
-
-        for path in candidates:
-            if path and matches_result_loader(path):
-                self.set_work_path(path)
-                return
-
-        MessageManager.send_info_message(self.tr("unsupported file format"))
-
-    def open_file(self):
-        """Prompt the user to select an XYZ result file to display.
-
-        Returns
-        -------
-        None
-            Updates the working dataset when a file is chosen.
-        """
-        path = call_path_dialog(
-            self,
-            self.tr("Please choose the data file"),
-            "select",
-            file_filter=self.tr(
-                "Supported data files (*.xyz *.extxyz *.traj *.dump *.lammpstrj *.lammpstraj "
-                "OUTCAR OUTCAR* XDATCAR XDATCAR*);;"
-                "Advanced / experimental structure files (*.out *.log *.data *.cfg input.data);;"
-                "All files (*)"
-            ),
-        )
-        if path:
-            self.set_work_path(path)
-
-    def open_ward_labels(self):
-        path = call_path_dialog(self, self.tr("Open XYZ labels for Ward…"), "select",
-                                file_filter="XYZ (*.xyz *.extxyz)")
-        if not path:
-            return
-        orders = {
-            self.tr("GPUMD row-major"): "row_major",
-            self.tr("ASE column-major"): "column_major",
-            self.tr("Use only file declarations"): "",
-        }
-        order, accepted = QInputDialog.getItem(
-            self, self.tr("Ward residual"), self.tr("Virial order for frames without an order declaration"),
-            list(orders), 0, False,
-        )
-        if accepted:
-            self.set_work_path(path, ward_virial_order=orders[order])
-
-    def open_folder(self):
-        """Prompt the user to select a dataset folder (e.g., DeepMD/NPY directory)."""
-        path = call_path_dialog(self, "Please choose the dataset folder", "directory")
-        if path:
-            self.set_work_path(path)
-
-    def export_file(self):
-        """Export the entire dataset (format chosen by the user)."""
-        self.export_all_structures()
-
-    def export_all_structures(self):
-        """Export active and removed structures."""
-        self._export_structures("all")
-
-    def export_active_structures(self):
-        """Export active structures."""
-        self._export_structures("active")
-
-    def export_selected_structures(self):
-        """Export the selected structures."""
-        self._export_structures("selected")
-
-    def export_removed_structures(self):
-        """Export removed structures."""
-        self._export_structures("removed")
-
-    def _export_structures(self, scope: str):
-        if not self._dataset_ready():
-            MessageManager.send_info_message(self.tr("NEP data has not been loaded yet!"))
-            return
-        data = self.nep_result_data
-        if scope == "active" and len(data.structure.now_data) == 0:
-            MessageManager.send_info_message(self.tr("No active structures to export."))
-            return
-        if scope == "selected" and not len(data.select_index):
-            MessageManager.send_info_message(self.tr("Please select some structures first!"))
-            return
-        if scope == "removed" and len(data.structure.remove_data) == 0:
-            MessageManager.send_info_message(self.tr("No removed structures to export."))
-            return
-        choice = self._choose_export_format()
-        if choice is None:
-            return
-        fmt, group_by_config_type, mixed_atom_numb_pad = choice
-        npy = fmt in {"deepmd/npy", "deepmd/npy/mixed"}
-        if npy or scope == "all":
-            path = call_path_dialog(self, "Choose a folder save location", "directory")
-        else:
-            path = call_path_dialog(
-                self,
-                "Choose a file save location" if scope == "active" else "Please choose the XYZ file",
-                "file",
-                file_filter="XYZ files (*.xyz)",
-                default_filename=f"{scope}_structures.xyz",
-            )
-        if not path:
-            return
-        thread = BackgroundTask(self, show_tip=True, title="Exporting data")
-        if npy:
-            thread.start_work(
-                data.prepare_export(scope, npy=True),
-                path,
-                npy_format="mixed" if fmt.endswith("/mixed") else "standard",
-                group_by_config_type=group_by_config_type,
-                mixed_atom_numb_pad=mixed_atom_numb_pad,
-            )
-        else:
-            thread.start_work(data.prepare_export(scope), path)
-
-    def set_work_path(self, path: str, *, ward_virial_order: str | None = None):
-        """Validate and load a NEP dataset from the specified path.
-
-        Parameters
-        ----------
-        path : str
-            File system path to a NEP dataset or result file.
-
-        Returns
-        -------
-        None
-            Starts loading after confirming overwrites.
-        """
-        supported = (matches_result_loader(path) if ward_virial_order is None
-                     else Path(path).suffix.lower() in {".xyz", ".extxyz"})
-        if not supported:
-            MessageManager.send_info_message(self.tr("unsupported file format"))
-            return
-
-
-        url=self.path_label.getUrl().toString()
-        old_path=url.replace("file://","")
-        if sys.platform == "win32":
-            old_path=old_path[1:]
-        else:
-            pass
-        if os.path.exists(old_path):
-            box=MessageBox(
-                self.tr("Confirm"),
-                self.tr("A working directory already exists. Loading a new directory will erase the previous results.\nDo you want to load the new working path?"),
-                self,
-            )
-            box.exec_()
-            if box.result()==0:
-                return
-
-        if ward_virial_order is None:
-            self.check_nep_result(path)
-        else:
-            self.check_nep_result(path, ward_virial_order=ward_virial_order)
-
-    def set_dataset(self, *args, frame_index: int = 0):
-        """Bind the loaded NEP dataset to visual components.
-
-        Parameters
-        ----------
-        *args : tuple
-            Unused arguments required by the signal signature.
-
-        Returns
-        -------
-        None
-            Updates widget limits and triggers initial rendering.
-        """
-        self._invalidate_background_jobs()
-        if self.nep_result_data is None:
-            return
-        if not self.nep_result_data.load_flag :
-            self.nep_result_data=None   # pyright:ignore
-            return
-        self._structure_content_version_seen = getattr(self.nep_result_data, "_content_revision", 0)
-        if not hasattr(self.nep_result_data, "reject_index") or self.nep_result_data.reject_index is None:
-            self.nep_result_data.reject_index = set()
-        structure_count = int(self.nep_result_data.structure.all_data.shape[0])
-        blocked = self.struct_index_spinbox.blockSignals(True)
-        try:
-            self.struct_index_spinbox.setMaximum(max(0, structure_count - 1))
-            self.struct_index_spinbox.setValue(frame_index)
-            self.struct_index_spinbox.lineEdit().setText(str(self.struct_index_spinbox.value()))
-        finally:
-            self.struct_index_spinbox.blockSignals(blocked)
-        self.struct_count_label.setText(
-            self.tr("/ {count:,} frames").format(count=structure_count)
-        )
-        self._structure_analysis_job_id += 1
-        self._structure_analysis_cache.clear()
-        self._phase_evidence_dataset_id = None
-        self._phase_evidence_lookup.clear()
-        self.graph_toolbar.set_reference_only(isinstance(self.nep_result_data, WardReferenceResultData))
-        self.graph_widget.set_dataset(self.nep_result_data)
-        self.structure_filter_controller.set_dataset(self.nep_result_data)
-        self._update_structure_filter_suggestions()
-        self.structure_filter_bar.set_selection_count(len(self.nep_result_data.select_index))
-        self.structure_filter_bar.set_stale()
-        self.graph_widget.canvas.clear_search_highlight()
-        # Avoid duplicate signal connections for cached datasets
-        if not getattr(self.nep_result_data, "_info_connected", False):
-            self.nep_result_data.updateInfoSignal.connect(self.update_dataset_info)
-            self.nep_result_data._info_connected = True
-        self.nep_result_data.updateInfoSignal.emit()
-        # Keep the identity of the weights actually opened by the calculator.
-        info = getattr(getattr(self.nep_result_data, "nep_calc", None), "model_info", None)
-        digest = getattr(info, "sha256", None) or getattr(self.nep_result_data, "_loaded_model_hash", None)
-        self.nep_result_data._loaded_model_hash = digest
-        nep_path = getattr(self.nep_result_data, "nep_txt_path", None)
-        if (
-            _can_store_result_in_cache(self.nep_result_data)
-            and isinstance(nep_path, Path)
-            and digest
-            and digest == _model_file_digest(nep_path)
-        ):
-            try:
-                cache_key = _result_cache_key(self.nep_result_data, nep_path)
-                self._nep_result_cache[cache_key] = self.nep_result_data
-            except Exception:
-                pass
-        try:
-            self._structure_mask_version_seen = int(self.nep_result_data.structure.data.version)
-        except Exception:
-            self._structure_mask_version_seen = None
-        reset_camera_fit = getattr(self.show_struct_widget, "reset_camera_fit", None)
-        if callable(reset_camera_fit):
-            reset_camera_fit()
-        if self.nep_result_data.structure.num:
-            self.show_current_structure(self.struct_index_spinbox.value())
-        self._associate_model_version()
-
-    def _associate_model_version(self) -> None:
-        """Associate opened bytes with an existing version without saving anything."""
-        self._validation_model_id = None
-        self._validation_draft = None
-        self._validation_hash = None
-        self._validation_library_root = None
-        self._validation_library_changed = False
-        data = self.nep_result_data
-        model_path = getattr(data, "nep_txt_path", None)
-        if (
-            data is None
-            or model_path is None
-            or getattr(data, "uses_imported_predictions", False)
-        ):
-            self.refresh_validation_chip()
-            return
-        try:
-            from NepTrainKit.core.validation import ValidationService
-            from NepTrainKit.core.validation.service import ModelDraft
-
-            digest = getattr(data, "_loaded_model_hash", None)
-            if Path(model_path).is_file():
-                draft = ModelDraft.from_file(model_path)
-                if digest is None or draft.content_hash == digest:
-                    self._validation_draft = draft
-                    digest = draft.content_hash
-            self._validation_hash = digest
-            service = ValidationService()
-            record = service.find_model_by_hash(digest) if digest else None
-            self._validation_model_id = record["id"] if record else None
-            self._validation_library_root = service.library.root
-        except Exception:
-            # Validation bookkeeping must never interrupt viewing a dataset.
-            logger.debug(traceback.format_exc())
-        self.refresh_validation_chip()
-
     def _set_path_label_text(self, template: str, **values: str) -> None:
         """Show the translated label, eliding only the dataset name when the footer is narrow."""
         self._path_label_template = (template, values)
         full = template.format(**values)
         self.path_label.setToolTip(full)
         # Slack beyond the eliding margin so a name that fits is never shortened by rounding.
-        self.path_label.setMaximumWidth(self.path_label.fontMetrics().horizontalAdvance(full) + 2 * _PATH_LABEL_PADDING)
+        self.path_label.setMaximumWidth(
+            self.path_label.fontMetrics().horizontalAdvance(full) + 2 * _PATH_LABEL_PADDING
+        )
         self._elide_path_label()
 
     def _elide_path_label(self) -> None:
@@ -1697,188 +569,146 @@ class ShowNepWidget(QWidget):
             self._elide_path_label()
         return super().eventFilter(watched, event)
 
-    def _validation_service(self):
-        """Resolve the library without carrying database-local IDs across libraries."""
-        from NepTrainKit.core.validation import ValidationService
-
-        service = ValidationService()
-        if self._validation_library_root is not None and self._validation_library_root != service.library.root:
-            self._validation_model_id = None
-            self._validation_draft = None
-            self._validation_hash = None
-            self._validation_status = None
-            self._validation_starred = False
-            self._validation_library_changed = True
-        elif self._validation_hash:
-            # SQLite can reuse a deleted version's ID in the same library.
-            record = service.find_model_by_hash(self._validation_hash, preferred_id=self._validation_model_id)
-            self._validation_model_id = record["id"] if record else None
-            self._validation_library_root = service.library.root
-        return service
-
-    def refresh_validation_chip(self) -> None:
-        """Update the validation badge, tooltip and the menu's status line.
-
-        Badge: a red count for regressions, a grey dot when something is left
-        to do (not set up, not run, no baseline), nothing when all is well.
-        """
-        status, has_sets, starred, saved = None, False, False, False
-        if self._validation_model_id is not None or self._validation_hash:
+    def dragEnterEvent(self, event):
+        """Accept drag events carrying file URLs for NEP datasets."""
+        urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
+        for url in urls:
             try:
-                from NepTrainKit.ui.views.model_library import CONFIG_SUITE, summarize_model_status
-
-                service = self._validation_service()
-                preferred = Config.getint("validation", CONFIG_SUITE, 0) or None
-                if self._validation_model_id is not None:
-                    status = summarize_model_status(service, self._validation_model_id, preferred)
-                    has_sets = status is not None or bool(service.sets())
-                    record = service.get_model(self._validation_model_id)
-                    starred = bool(record["starred"])
-                    saved = record["project_id"] is not None
+                path = url.toLocalFile()
             except Exception:
-                self._validation_model_id = None
-                logger.debug(traceback.format_exc())
-        self._validation_status = status
-        self._validation_starred = starred
-        hint = ""
-        badge: int | str | None = None
-        if self._validation_library_changed:
-            text = self.tr("Validation: library changed")
-            hint = self.tr("Reopen the NEP model to associate it with the current library")
-            badge = "dot"
-        elif self._validation_model_id is None and self._validation_draft is not None:
-            text = self.tr("Validation: unsaved model")
-            hint = self.tr("Save to a project, or open the scorecard for temporary validation")
-            badge = "dot"
-        elif self._validation_model_id is None:
-            text = self.tr("Validation: no NEP model open")
-            hint = self.tr("Open a NEP model to validate it, or browse the validation scorecard")
-        elif status is None:
-            text = self.tr("Validation: no matching set") if has_sets else self.tr("Validation: not set up")
-            hint = self.tr("Open the scorecard to import a reference dataset and choose a validation type")
-            badge = "dot"
-        else:
-            if not status["evaluated"] and not status["failed_sets"]:
-                text, badge = self.tr("Validation: {suite} · not run"), "dot"
-            elif not status["complete"]:
-                text = self.tr("Validation: {suite} · {done}/{total} sets complete · {failed} failed")
-                badge = status["regressions"] or "dot"
-            elif not status["has_ranked_metrics"]:
-                text = self.tr("Validation: {suite} · diagnostics complete (unranked)")
-            elif status["is_baseline"]:
-                text = self.tr("Validation: {suite} · baseline model")
-            elif not status["has_baseline"]:
-                text, badge = self.tr("Validation: {suite} · no baseline model"), "dot"
-            elif not status["comparison_complete"]:
-                text, badge = self.tr("Validation: {suite} · baseline model comparison incomplete"), status["regressions"] or "dot"
-            else:
-                text = self.tr("Validation: {suite} · {count} regressions")
-                badge = status["regressions"] or None
-            text = text.format(suite=status["suite_name"], count=status["regressions"],
-                               done=status["completed_sets"], total=status["total_sets"], failed=status["failed_sets"])
-        if self._validation_model_id is not None and not saved:
-            text = self.tr("Temporary · {status}").format(status=text)
-        self.validation_status_action.setText(text)
-        self.validation_button.setToolTip(f"{text}\n{hint}" if hint else text)
-        self._show_validation_badge(badge)
-        self.validation_save_action.setEnabled(self._validation_draft is not None)
-        self.validation_star_action.setEnabled(saved)
-        self.validation_star_action.setText(
-            self.tr("Unstar this version") if starred else self.tr("Star this version")
-        )
-        # A starred version is a state the user chose to keep, so show it as a
-        # filled red heart instead of relying on the label alone.
-        self.validation_star_action.setIcon(
-            FluentIcon.HEART.icon(color=palette.FAVOURITE) if starred else FluentIcon.HEART.icon()
-        )
-        # With nothing open the scorecard would land on whichever plan was used
-        # last, which has no relation to what the viewer is showing.
-        self.validation_scorecard_action.setEnabled(
-            self._validation_model_id is not None or self._validation_draft is not None
-        )
-
-    def _show_validation_badge(self, badge: int | str | None) -> None:
-        count = isinstance(badge, int)
-        if count:
-            self.validation_count_badge.setText(str(badge))
-            self.validation_count_badge.adjustSize()
-        self.validation_count_badge.setVisible(count)
-        self.validation_dot_badge.setVisible(badge == "dot")
-
-    def open_validation_scorecard(self) -> None:
-        """Open the scorecard for the model currently shown in the viewer."""
-        self.refresh_validation_chip()
-        status = self._validation_status
-        if hasattr(self._parent, "open_model_scorecard"):
-            suite_id = status["suite_id"] if status is not None else None
-            if self._validation_model_id is None and self._validation_draft is not None:
-                self._parent.open_model_scorecard(suite_id, draft=self._validation_draft)
-            elif self._validation_hash:
-                self._parent.open_model_scorecard(
-                    suite_id, self._validation_model_id, draft=self._validation_draft, expected_hash=self._validation_hash
-                )
-            else:
-                self._parent.open_model_scorecard(suite_id, self._validation_model_id)
-
-    def save_validation_model(self) -> None:
-        from NepTrainKit.ui.widgets.validation_dialogs import save_model_to_project
-
-        try:
-            service = self._validation_service()
-            if self._validation_draft is None:
-                self.refresh_validation_chip()
+                continue
+            if path and matches_result_loader(path):
+                event.acceptProposedAction()
                 return
-            record = save_model_to_project(self.window(), service, self._validation_draft)
-            if record is None:
-                return
-            self._validation_library_root = Path(record["library_root"])
-            self._validation_model_id = record["id"]
-            self.refresh_validation_chip()
-            self.modelRegistryChanged.emit(record["id"])
-            MessageManager.send_success_message(self.tr("Saved to project"))
-        except Exception as error:
-            MessageManager.send_error_message(str(error))
+        event.ignore()
 
-    def toggle_validation_star(self) -> None:
-        """Star or unstar the opened version; starred versions survive library clean-up."""
-        try:
-            service = self._validation_service()
-            if self._validation_model_id is None:
-                self.refresh_validation_chip()
-                return
-            service.star_model(self._validation_model_id, not self._validation_starred, expected_hash=self._validation_hash)
-            self.modelRegistryChanged.emit(self._validation_model_id)
-        except Exception as error:
-            MessageManager.send_error_message(str(error))
+    def dropEvent(self, event):
+        """Handle dropped files by loading the first NEP-compatible path."""
+        urls = event.mimeData().urls()
+        if not urls:
             return
-        if self._validation_starred:
-            MessageManager.send_info_message(self.tr("Removed the star from this version"))
-        else:
-            MessageManager.send_success_message(
-                self.tr("Starred this version; library clean-up will keep it")
-            )
-        self.refresh_validation_chip()
-
-    def _update_structure_filter_suggestions(self) -> None:
-        """Reuse the loaded search caches in the composite filter editor."""
-        data = getattr(self, "nep_result_data", None)
-        if data is None:
-            self.structure_filter_bar.set_suggestions({})
-            return
-        max_items = self._get_completer_max_items()
-        suggestions = {}
-        for search_type in (
-            SearchType.TAG,
-            SearchType.FORMULA,
-            SearchType.ELEMENTS,
-            SearchType.EXPRESSION,
-        ):
+        candidates: list[str] = []
+        for url in urls:
             try:
-                if data.has_completer_cache(search_type, max_items=max_items):
-                    suggestions[search_type] = data.get_completer_cache(search_type, max_items=max_items)
+                candidates.append(url.toLocalFile())
             except Exception:
-                logger.debug(traceback.format_exc())
-        self.structure_filter_bar.set_suggestions(suggestions)
+                continue
+        for path in candidates:
+            if path and matches_result_loader(path):
+                self.set_work_path(path)
+                return
+        MessageManager.send_info_message(self.tr("unsupported file format"))
+
+    # ------------------------------------------------------------------
+    # Thin UI hooks shared with loader / actions modules
+    # ------------------------------------------------------------------
+
+    def _confirm_replace_work_path(self) -> bool:
+        box = MessageBox(
+            self.tr("Confirm"),
+            self.tr("A working directory already exists. Loading a new directory will erase the previous results.\nDo you want to load the new working path?"),
+            self,
+        )
+        box.exec_()
+        return box.result() != 0
+
+    def _set_frame_count_label(self, structure_count: int) -> None:
+        self.struct_count_label.setText(
+            self.tr("/ {count:,} frames").format(count=structure_count)
+        )
+
+    def _publish_loaded_path_label(self, *, in_memory: bool, file_name: str, show_path: str) -> None:
+        if in_memory:
+            self._set_path_label_text(self.tr("Current dataset: {name}"), name=file_name)
+            self.path_label.setUrl(QUrl())
+        else:
+            self._set_path_label_text(self.tr("Current file: {file_name}"), file_name=file_name)
+            self.path_label.setUrl(QUrl.fromLocalFile(show_path))
+
+    def _report_model_switch_error(self, error: Exception) -> None:
+        MessageManager.send_error_message(self.tr("Failed to switch NEP model") + f": {error}")
+
+    def _validate_export_scope(self, scope: str) -> bool:
+        if not self._dataset_ready():
+            MessageManager.send_info_message(self.tr("NEP data has not been loaded yet!"))
+            return False
+        data = self.nep_result_data
+        if scope == "active" and len(data.structure.now_data) == 0:
+            MessageManager.send_info_message(self.tr("No active structures to export."))
+            return False
+        if scope == "selected" and not len(data.select_index):
+            MessageManager.send_info_message(self.tr("Please select some structures first!"))
+            return False
+        if scope == "removed" and len(data.structure.remove_data) == 0:
+            MessageManager.send_info_message(self.tr("No removed structures to export."))
+            return False
+        return True
+
+    def _confirm_drop_rejected(self, count: int) -> bool:
+        box = MessageBox(
+            self.tr("Confirm"),
+            self.tr("This will delete {count} structures marked as bad.\nDo you want to continue?").format(count=count),
+            self,
+        )
+        box.exec_()
+        return box.result() != 0
+
+    # ------------------------------------------------------------------
+    # Loader delegations (ui/views/show_nep/loader.py)
+    # ------------------------------------------------------------------
+
+    def _is_busy(self) -> bool:
+        return _loader.is_busy(self)
+
+    def _dataset_ready(self) -> bool:
+        return _loader.dataset_ready(self)
+
+    def _track_worker_thread(self, thread: QThread) -> None:
+        _loader.track_worker_thread(self, thread)
+
+    @Slot()
+    def _on_worker_thread_finished(self) -> None:
+        _loader.on_worker_thread_finished(self)
+
+    def _invalidate_background_jobs(self) -> None:
+        _loader.invalidate_background_jobs(self)
+
+    def _reload_with_nep_file(self, xyz_path, nep_file):
+        _loader.reload_with_nep_file(self, xyz_path, nep_file)
+
+    def _restore_selection(self, indices):
+        _loader.restore_selection(self, indices)
+
+    def _restore_reject(self, indices):
+        _loader.restore_reject(self, indices)
+
+    def open_file(self):
+        """Prompt the user to select an XYZ result file to display."""
+        _loader.open_file(
+            self,
+            title=self.tr("Please choose the data file"),
+            file_filter=self.tr(
+                "Supported data files (*.xyz *.extxyz *.traj *.dump *.lammpstrj *.lammpstraj "
+                "OUTCAR OUTCAR* XDATCAR XDATCAR*);;"
+                "Advanced / experimental structure files (*.out *.log *.data *.cfg input.data);;"
+                "All files (*)"
+            ),
+        )
+
+    def open_ward_labels(self):
+        _loader.open_ward_labels(self)
+
+    def open_folder(self):
+        """Prompt the user to select a dataset folder (e.g., DeepMD/NPY directory)."""
+        _loader.open_folder(self)
+
+    def set_work_path(self, path: str, *, ward_virial_order: str | None = None):
+        """Validate and load a NEP dataset from the specified path."""
+        _loader.set_work_path(self, path, ward_virial_order=ward_virial_order)
+
+    def set_dataset(self, *args, frame_index: int = 0):
+        """Bind the loaded NEP dataset to visual components."""
+        _loader.set_dataset(self, *args, frame_index=frame_index)
 
     def check_nep_result(
         self,
@@ -1889,244 +719,117 @@ class ShowNepWidget(QWidget):
         source_name: str | None = None,
         ward_virial_order: str | None = None,
     ):
-        """Load NEP metadata and start the background loading thread.
-
-        Parameters
-        ----------
-        path : str, optional
-            Source file or directory containing NEP outputs. May be omitted
-            when ``structures`` provides an in-memory dataset.
-        structures : list[Structure], optional
-            Pre-converted in-memory structures that bypass file parsing.
-        cache_outputs : bool, optional
-            Per-load cache policy. ``None`` follows the global setting.
-        source_name : str, optional
-            User-facing label for an in-memory dataset.
-        ward_virial_order : str, optional
-            Open only XYZ labels, using this order for undeclared virials.
-
-        Returns
-        -------
-        None
-            Schedules dataset loading on a worker thread.
-        """
-        
-        if getattr(self, "_load_relay", None) is not None:
-            self._queue_after_load(lambda: self.check_nep_result(
-                path, structures=structures, cache_outputs=cache_outputs, source_name=source_name,
-                ward_virial_order=ward_virial_order,
-            ))
-            return
-        self._stop_playback()
-        self._invalidate_background_jobs()
-        # Set flag to prevent model change during initial load
-        self._initial_loading = True
-        self._refresh_export_actions()
-
-        in_memory = structures is not None and path is None
-        if path is None and structures is None:
-            raise ValueError("path is required when structures are not provided")
-        logical_path = "make_dataset.xyz" if path is None else os.fspath(path)
-        file_name = source_name or os.path.basename(logical_path)
-        show_path = (
-            ""
-            if in_memory
-            else logical_path
-            if os.path.isdir(logical_path)
-            else os.path.dirname(logical_path)
+        """Load NEP metadata and start the background loading thread."""
+        _loader.check_nep_result(
+            self,
+            path,
+            structures=structures,
+            cache_outputs=cache_outputs,
+            source_name=source_name,
+            ward_virial_order=ward_virial_order,
         )
-
-        # Each explicit load starts a new dataset, even in the same directory.
-        self._nep_result_cache.clear()
-        
-        load_error = None
-        result_data = None
-        try:
-            if ward_virial_order is not None:
-                result_data = WardReferenceResultData(Path(logical_path), ward_virial_order)
-            elif structures is None:
-                result_data = load_result_data(logical_path, nep_model_options=self._nep_options_for_open)
-            else:
-                result_data = NepTrainResultData.from_path(
-                    logical_path,
-                    structures=list(structures),
-                    cache_outputs=cache_outputs,
-                    **self._nep_options_for_open(None),
-                )
-        except DumpImportCancelled:
-            self._initial_loading = False
-            self._refresh_export_actions()
-            MessageManager.send_info_message(self.tr("LAMMPS dump import cancelled."))
-            return
-        except Exception as error:
-            load_error = error
-            logger.debug(traceback.format_exc())
-            MessageManager.send_error_message(
-                f"Failed to load dataset: {error}. "
-                "If official NEP .out files already exist, keep a complete set "
-                "of energy, force, virial, and stress or mforce outputs in the "
-                "dataset directory."
-            )
-
-        if result_data is None:
-            self._initial_loading = False
-            self._refresh_export_actions()
-            if load_error is None:
-                MessageManager.send_warning_message(
-                    self.tr("unsupported file format")
-                )
-            return
-        result_data.set_cache_outputs_override(cache_outputs)
-        result_data._loaded_model_hash = _model_file_digest(
-            getattr(result_data, "nep_txt_path", None)
-        )
-
-        def publish_context():
-            if in_memory:
-                self._set_path_label_text(self.tr("Current dataset: {name}"), name=file_name)
-                self.path_label.setUrl(QUrl())
-            else:
-                self._set_path_label_text(self.tr("Current file: {file_name}"), file_name=file_name)
-                self.path_label.setUrl(QUrl.fromLocalFile(show_path))
-        
-            self._next_nep_file = None
-            self._update_nep_model_combo()
-
-        tip = StateToolTip(self.tr("Loading"), self.tr("Please wait patiently..."), self)
-        tip.show()
-        self._start_result_load(result_data, tip, (publish_context, self.set_dataset))
 
     def _queue_after_load(self, callback):
-        self.stop_loading()
-        self._pending_load = callback
+        _loader.queue_after_load(self, callback)
 
     def _start_result_load(self, result_data, tip, callbacks):
-        self._stop_playback()
-        self._invalidate_background_jobs()
-        thread = QThread(self)
-        self.load_thread = thread
-        self._loading_data = result_data
-        self._load_cancel_requested = False
-
-        def is_current():
-            closing = getattr(getattr(self.window(), "_thread_shutdown", None), "closing", False)
-            return self._load_relay is relay and not self._load_cancel_requested and not closing
-
-        def publish():
-            if result_data.load_flag:
-                self.nep_result_data = result_data
-                for callback in callbacks:
-                    callback()
-
-        relay = _LoadCompletionRelay(tip, result_data, (publish,), self,
-            is_current=is_current, on_finished=lambda: self._finish_result_load(thread, relay))
-        self._load_relay = relay
-
-        def cancel_current():
-            if self._load_relay is relay and thread.isRunning():
-                self.stop_loading()
-
-        tip.closedSignal.connect(cancel_current)
-        result_data.move_to_load_thread(thread)
-        thread.finished.connect(relay.handle_finished)
-        result_data.loadFinishedSignal.connect(thread.quit)
-        result_data.predictionStatusSignal.connect(relay.update_content)
-        thread.started.connect(result_data.load)
-        thread.start()
-        self._refresh_export_actions()
+        _loader.start_result_load(self, result_data, tip, callbacks)
 
     def _finish_result_load(self, thread, relay):
-        if self._load_relay is not relay:
-            thread.deleteLater()
-            return
-        self._load_relay = None
-        self._loading_data = None
-        self.load_thread = None
-        self._initial_loading = False
-        thread.deleteLater()
-        pending, self._pending_load = self._pending_load, None
-        if pending is None:
-            self._select_loaded_model()
-        self._refresh_export_actions()
-        closing = getattr(getattr(self.window(), "_thread_shutdown", None), "closing", False)
-        if pending is not None and not closing:
-            pending()
+        _loader.finish_result_load(self, thread, relay)
 
     def stop_loading(self):
         """Request cancellation; the finished signal safely releases worker state."""
-        self._invalidate_background_jobs()
-        self._stop_playback()
-        self._pending_load = None
-        self._load_cancel_requested = True
-        data = getattr(self, "_loading_data", None)
-        if data is not None:
-            data.request_cancel()
-        thread = getattr(self, "load_thread", None)
-        if thread is not None and thread.isRunning():
-            thread.requestInterruption()
-            thread.quit()
-        self._refresh_export_actions()
+        _loader.stop_loading(self)
 
-    def _navigation_indices(self):
-        if not self._dataset_ready() or self._is_busy():
-            return np.empty(0, dtype=np.int64)
-        data = self.nep_result_data
-        active = np.asarray(data.structure.group_array.now_data, dtype=np.int64)
-        selected = np.intersect1d(list(data.select_index), active)
-        return np.sort(selected if selected.size else active)
+    # ------------------------------------------------------------------
+    # Model switcher & validation delegations (ui/views/show_nep/validation_bridge.py)
+    # ------------------------------------------------------------------
 
-    def to_last_structure(self):
-        indices = self._navigation_indices()
-        if not indices.size:
-            return
-        position = np.searchsorted(indices, self.struct_index_spinbox.value(), side="left")
-        self.struct_index_spinbox.setValue(int(indices[max(0, position - 1)]))
+    def _on_nep_model_changed(self, index):
+        _validation_bridge.on_nep_model_changed(self, index)
 
-    def to_next_structure(self):
-        """Advance once and report whether playback has reached its end."""
-        indices = self._navigation_indices()
-        position = np.searchsorted(indices, self.struct_index_spinbox.value(), side="right")
-        if position >= indices.size:
-            return True
-        self.struct_index_spinbox.setValue(int(indices[position]))
-        return position == indices.size - 1
+    def _checked_potential(self, path: Path) -> Path:
+        return _validation_bridge.checked_potential(self, path)
 
-    def _stop_playback(self):
-        button = getattr(self, "auto_switch_button", None)
-        if button is not None:
-            button.setChecked(False)
-            self.start_play()
+    def _preferred_potential(self) -> Path:
+        return _validation_bridge.preferred_potential(self)
 
-    def start_play(self):
-        """Toggle automatic iteration of structures in the viewer.
+    def _nep_options_for_open(self, path: Path | None) -> dict[str, Path | bool]:
+        return _validation_bridge.nep_options_for_open(self, path)
 
-        Returns
-        -------
-        None
-            Starts or stops the play timer based on the toggle state.
-        """
-        if self.auto_switch_button.isChecked() and self._navigation_indices().size:
-            self.auto_switch_button.setIcon(FluentIcon.PAUSE)
-            self.auto_switch_button.setToolTip(self.tr("Pause structures"))
-            self.auto_switch_button.setAccessibleName(self.tr("Pause structures"))
-            self.play_timer.start(50)
-        else:
-            self.auto_switch_button.setChecked(False)
-            self.auto_switch_button.setIcon(FluentIcon.PLAY)
-            self.auto_switch_button.setToolTip(self.tr("Play structures"))
-            self.auto_switch_button.setAccessibleName(self.tr("Play structures"))
-            self.play_timer.stop()
+    def _update_nep_model_combo(self, *, include_library=True):
+        _validation_bridge.update_nep_model_combo(self, include_library=include_library)
 
-    def play_show_structures(self):
-        """Advance playback and stop when the end of the dataset is reached.
+    def _select_loaded_model(self):
+        _validation_bridge.select_loaded_model(self)
 
-        Returns
-        -------
-        None
-            Stops autoplay when there are no further structures.
-        """
-        if self.to_next_structure():
-            self._stop_playback()
+    def _update_default_model_button(self):
+        _validation_bridge.update_default_model_button(self)
+
+    def _toggle_default_potential(self):
+        _validation_bridge.toggle_default_potential(self)
+
+    def _associate_model_version(self) -> None:
+        _validation_bridge.associate_model_version(self)
+
+    def _validation_service(self):
+        return _validation_bridge.validation_service(self)
+
+    def refresh_validation_chip(self) -> None:
+        """Update the validation badge, tooltip and the menu's status line."""
+        _validation_bridge.refresh_validation_chip(self)
+
+    def _show_validation_badge(self, badge: int | str | None) -> None:
+        _validation_bridge.show_validation_badge(self, badge)
+
+    def open_validation_scorecard(self) -> None:
+        """Open the scorecard for the model currently shown in the viewer."""
+        _validation_bridge.open_validation_scorecard(self)
+
+    def save_validation_model(self) -> None:
+        _validation_bridge.save_validation_model(self)
+
+    def toggle_validation_star(self) -> None:
+        """Star or unstar the opened version; starred versions survive library clean-up."""
+        _validation_bridge.toggle_validation_star(self)
+
+    # ------------------------------------------------------------------
+    # Dataset actions, exports, navigation, inspection & audit delegations
+    # (ui/views/show_nep/actions.py)
+    # ------------------------------------------------------------------
+
+    def _default_export_format(self) -> str:
+        return _actions.default_export_format(self)
+
+    def _choose_export_format(self) -> tuple[str, bool, int | None] | None:
+        return _actions.choose_export_format(self)
+
+    def _refresh_export_actions(self) -> None:
+        _actions.refresh_export_actions(self)
+
+    def export_file(self):
+        """Export the entire dataset (format chosen by the user)."""
+        self.export_all_structures()
+
+    def export_all_structures(self):
+        """Export active and removed structures."""
+        self._export_structures("all")
+
+    def export_active_structures(self):
+        """Export active structures."""
+        self._export_structures("active")
+
+    def export_selected_structures(self):
+        """Export the selected structures."""
+        self._export_structures("selected")
+
+    def export_removed_structures(self):
+        """Export removed structures."""
+        self._export_structures("removed")
+
+    def _export_structures(self, scope: str):
+        _actions.export_structures(self, scope)
 
     def export_single_struct(self):
         """Backward-compatible handler used by the structure toolbar export button."""
@@ -2134,338 +837,82 @@ class ShowNepWidget(QWidget):
 
     def _export_current_xyz(self, save_file_path: str, atoms) -> None:
         """Write a single structure to an XYZ file (runs in background thread)."""
-        atomic_float_digits = get_export_significant_digits()
-        write_structures_extxyz_atomic(
-            save_file_path,
-            [atoms],
-            atomic_float_digits=atomic_float_digits,
-        )
+        _actions.write_current_structure_xyz(save_file_path, atoms)
         MessageManager.send_info_message(
             self.tr("File exported to: {save_file_path}").format(save_file_path=save_file_path)
         )
 
     def export_current_structure(self):
         """Export the currently displayed structure in either XYZ or deepmd/npy."""
-        if not self._dataset_ready():
-            MessageManager.send_info_message(self.tr("NEP data has not been loaded yet!"))
-            return
-        data = self.nep_result_data
-        index = int(self.struct_index_spinbox.value())
-        choice = self._choose_export_format()
-        if choice is None:
-            return
-        fmt, group_by_config_type, mixed_atom_numb_pad = choice
-        if fmt in {"deepmd/npy", "deepmd/npy/mixed"}:
-            path = call_path_dialog(self, "Choose a folder save location", "directory")
-            if not path:
-                return
-            thread = BackgroundTask(self, show_tip=True, title="Exporting data")
-            thread.start_work(
-                data.prepare_export("current", npy=True, index=index),
-                path,
-                npy_format="mixed" if fmt.endswith("/mixed") else "standard",
-                group_by_config_type=group_by_config_type,
-                mixed_atom_numb_pad=mixed_atom_numb_pad,
-            )
-            return
+        _actions.export_current_structure(self)
 
-        path = call_path_dialog(
-            self,
-            "Choose a file save location",
-            "file",
-            file_filter="XYZ files (*.xyz)",
-            default_filename=f"structure_{index}.xyz",
-        )
-        if not path:
-            return
-        thread = BackgroundTask(self, show_tip=True, title="Exporting data")
-        thread.start_work(self._export_current_xyz, path, data.get_atoms(index).copy())
+    def _navigation_indices(self):
+        return _actions.navigation_indices(self)
+
+    def to_last_structure(self):
+        _actions.to_last_structure(self)
+
+    def to_next_structure(self):
+        """Advance once and report whether playback has reached its end."""
+        return _actions.to_next_structure(self)
+
+    def _stop_playback(self):
+        _actions.stop_playback(self)
+
+    def start_play(self):
+        """Toggle automatic iteration of structures in the viewer."""
+        _actions.start_play(self)
+
+    def play_show_structures(self):
+        """Advance playback and stop when the end of the dataset is reached."""
+        _actions.play_show_structures(self)
+
+    def _update_structure_arrow_availability(self) -> None:
+        _actions.update_structure_arrow_availability(self)
 
     def _get_arrow_source_dataset(self, candidate_names: tuple[str, ...]):
-        data = getattr(self, "nep_result_data", None)
-        if data is None:
-            return None
-        for name in candidate_names:
-            try:
-                dataset = getattr(data, name, None)
-            except Exception:
-                dataset = None
-            if dataset is None:
-                continue
-            try:
-                rows = np.asarray(dataset.all_data)
-                if rows.ndim == 2 and int(getattr(dataset, "cols", 0) or 0) == 3 and rows.shape[1] >= 6:
-                    return dataset
-            except Exception:
-                continue
-        return None
+        return _actions.get_arrow_source_dataset(self, candidate_names)
 
     def _arrow_vector_lookup(self, dataset):
-        cache = getattr(self, "_arrow_vector_lookup_cache", None)
-        if cache is None:
-            cache = {}
-            self._arrow_vector_lookup_cache = cache
-        rows = np.asarray(dataset.all_data)
-        groups = np.asarray(dataset.group_array.all_data, dtype=np.int64).reshape(-1)
-        key = (
-            id(dataset),
-            id(getattr(dataset.data, "all_data", None)),
-            id(getattr(dataset.group_array, "all_data", None)),
-            getattr(dataset.data, "version", 0),
-            getattr(dataset.group_array, "version", 0),
-            rows.shape,
-            groups.shape,
-        )
-        cached = cache.get(key)
-        if cached is not None:
-            return cached
-        lookup = {
-            "rows": rows,
-            "groups": groups,
-            "sorted": bool(np.all(groups[:-1] <= groups[1:])) if groups.size > 1 else True,
-        }
-        dataset_id = id(dataset)
-        for old_key in list(cache):
-            if old_key[0] == dataset_id and old_key != key:
-                cache.pop(old_key, None)
-        cache[key] = lookup
-        return lookup
+        return _actions.arrow_vector_lookup(self, dataset)
 
     def _extract_arrow_vector_pair(self, dataset, structure_index: int, atom_count: int):
-        try:
-            lookup = self._arrow_vector_lookup(dataset)
-            rows = lookup["rows"]
-            groups = lookup["groups"]
-        except Exception:
-            return None
-        if rows.ndim != 2 or rows.shape[0] != groups.size or rows.shape[1] < 6:
-            return None
-        if lookup.get("sorted", False):
-            target = int(structure_index)
-            left = int(np.searchsorted(groups, target, side="left"))
-            right = int(np.searchsorted(groups, target, side="right"))
-            selected = rows[left:right]
-        else:
-            selected = rows[groups == int(structure_index)]
-        try:
-            dft = np.asarray(selected[:, dataset.x_cols], dtype=np.float32).reshape(-1, 3)
-            ml = np.asarray(selected[:, dataset.y_cols], dtype=np.float32).reshape(-1, 3)
-        except Exception:
-            return None
-        if dft.shape != ml.shape or dft.ndim != 2 or dft.shape[1] != 3:
-            return None
-        return dft, ml
-
-    @staticmethod
-    def _expand_arrow_vector_pair(structure, dft: np.ndarray, ml: np.ndarray):
-        atom_count = len(structure)
-        if dft.shape == ml.shape == (atom_count, 3):
-            return dft, ml
-        props = getattr(structure, "atomic_properties", {}) or {}
-        force_mag = props.get("force_mag")
-        if force_mag is None:
-            force_mag = props.get("mforce")
-        if force_mag is None:
-            return None
-        try:
-            mag = np.asarray(force_mag, dtype=np.float32).reshape(atom_count, 3)
-        except Exception:
-            return None
-        mask = ~np.all(mag == 0, axis=1)
-        if int(np.sum(mask)) != int(dft.shape[0]):
-            return None
-        expanded_dft = np.zeros((atom_count, 3), dtype=np.float32)
-        expanded_ml = np.zeros((atom_count, 3), dtype=np.float32)
-        expanded_dft[mask] = dft
-        expanded_ml[mask] = ml
-        return expanded_dft, expanded_ml
+        return _actions.extract_arrow_vector_pair(self, dataset, structure_index, atom_count)
 
     def _inject_ml_arrow_vectors(self, structure, structure_index: int) -> None:
-        atom_count = len(structure)
-        for candidate_names, prop_names in _ARROW_VECTOR_SOURCES:
-            dataset = self._get_arrow_source_dataset(candidate_names)
-            if dataset is None:
-                continue
-            pair = self._extract_arrow_vector_pair(dataset, int(structure_index), atom_count)
-            if pair is None:
-                continue
-            dft, ml = pair
-            expanded_pair = self._expand_arrow_vector_pair(structure, dft, ml)
-            if expanded_pair is None:
-                continue
-            dft, ml = expanded_pair
-            dft_prop, ml_prop, err_prop = prop_names
-            structure.atomic_properties[dft_prop] = dft
-            structure.atomic_properties[ml_prop] = ml
-            structure.atomic_properties[err_prop] = ml - dft
-
-    @staticmethod
-    def _copy_structure_for_display(structure):
-        display_structure = copy(structure)
-        display_structure.atomic_properties = dict(getattr(structure, "atomic_properties", {}) or {})
-        display_structure.properties = list(getattr(structure, "properties", []) or [])
-        display_structure.additional_fields = dict(getattr(structure, "additional_fields", {}) or {})
-        return display_structure
-
-    @staticmethod
-    def _arrow_display_names(props: list[str]) -> tuple[list[str], dict[str, str]]:
-        labels: list[str] = []
-        label_to_prop: dict[str, str] = {}
-        for prop in props:
-            label = _ARROW_VECTOR_LABELS.get(prop, prop)
-            if label in label_to_prop:
-                label = prop
-            labels.append(label)
-            label_to_prop[label] = prop
-        return labels, label_to_prop
+        _actions.inject_ml_arrow_vectors(self, structure, structure_index)
 
     def show_arrow_dialog(self):
-        """Configure vector arrow overlays for the current structure.
-
-        Returns
-        -------
-        None
-            Updates arrow display based on user selections.
-        """
+        """Configure vector arrow overlays for the current structure."""
         if not supports_structure_arrows(getattr(self, "show_struct_widget", None)):
             MessageManager.send_info_message(
                 self.tr("Arrow overlay is unavailable for current structure canvas backend.")
             )
             return
-        structure = getattr(self.show_struct_widget, "structure", None)
-        if structure is None:
+        props = _actions.available_arrow_vector_properties(self)
+        if props is None:
             return
-        props = [
-            name for name, arr in structure.atomic_properties.items()
-            if isinstance(arr, np.ndarray) and arr.ndim == 2 and arr.shape[1] == 3
-        ]
         if not props:
             MessageManager.send_info_message(self.tr("No vector data available"))
             return
-        labels, label_to_prop = self._arrow_display_names(props)
-        box = ArrowMessageBox(self, labels)
-        cfg = getattr(self.show_struct_widget, "arrow_config", None)
-        if cfg and cfg.get("prop_name") in props:
-            box.propCombo.setCurrentText(_ARROW_VECTOR_LABELS.get(cfg["prop_name"], cfg["prop_name"]))
-            box.scaleSpin.setValue(cfg["scale"])
-            box.colorCombo.setCurrentText(cfg["cmap"])
-            box.showCheck.setChecked(True)
-        if not box.exec():
-            return
-        if box.showCheck.isChecked():
-            label = box.propCombo.currentText()
-            prop = label_to_prop.get(label, label)
-            scale = box.scaleSpin.value()
-            cmap = box.colorCombo.currentText()
-            self.show_struct_widget.show_arrow(prop, scale, cmap, label)
-        else:
-            self.show_struct_widget.clear_arrow()
+        _actions.open_arrow_dialog(self, props)
 
-    
-    # @timeit
-
-    def show_current_structure(self,current_index):
-        """Render the requested structure index and refresh auxiliary views.
-
-        Parameters
-        ----------
-        current_index : int
-            Index within the loaded dataset to display.
-
-        Returns
-        -------
-        None
-            Updates the 3D view, bond statistics, and info panel.
-        """
-
-        # Sync reject toggle early so it updates even if rendering hits an exception.
-        try:
-            self._sync_reject_toolbar_state(int(current_index))
-        except Exception:
-            pass
-
-        self.graph_widget.canvas.plot_current_point(current_index)
-        self._pending_structure_index = int(current_index)
-        if not self._structure_update_scheduled:
-            self._structure_update_scheduled = True
-            QTimer.singleShot(0, self._flush_current_structure_update)
+    def show_current_structure(self, current_index):
+        """Render the requested structure index and refresh auxiliary views."""
+        _actions.show_current_structure(self, current_index)
 
     def _flush_current_structure_update(self):
-        """Render the pending structure after the plot highlight has had a UI tick."""
-        self._structure_update_scheduled = False
-        current_index = self._pending_structure_index
-        self._pending_structure_index = None
-        if current_index is None:
-            return
-
-        try:
-            atoms=self.nep_result_data.get_atoms(current_index)
-        except Exception:
-            logger.debug(traceback.format_exc())
-            MessageManager.send_message_box("The index is invalid, perhaps the structure has been deleted")
-            return
-
-        display_atoms = self._copy_structure_for_display(atoms)
-        self._inject_ml_arrow_vectors(display_atoms, int(current_index))
-        self.show_struct_widget.show_structure(display_atoms)
-        self.struct_info_widget.show_structure_info(atoms)
-        if hasattr(self, "_structure_analysis_cache"):
-            self._schedule_structure_analysis(atoms, int(current_index))
-        self._refresh_export_actions()
+        _actions.flush_current_structure_update(self)
 
     def set_phase_inventory(self, inventory, result_data=None) -> None:
         """Reuse completed Audit phase evidence in the per-frame inspector."""
-        data = getattr(self, "nep_result_data", None)
-        if data is None or (result_data is not None and result_data is not data):
-            return
-        lookup = {
-            int(structure.source_index): structure
-            for point in getattr(inventory, "composition_points", ())
-            for structure in getattr(point, "structures", ())
-        }
-        self._phase_evidence_dataset_id = id(data)
-        self._phase_evidence_lookup = lookup
-        for key, (inspection, phase) in list(self._structure_analysis_cache.items()):
-            if key[0] != id(data) or key[1] not in lookup:
-                continue
-            self._structure_analysis_cache[key] = (inspection, lookup[key[1]])
-        try:
-            current_index = int(self.struct_index_spinbox.value())
-        except Exception:
-            return
-        phase = lookup.get(current_index)
-        if phase is not None:
-            self.struct_info_widget.show_phase_evidence(phase)
+        _actions.set_phase_inventory(self, inventory, result_data=result_data)
 
     def _phase_evidence_for_index(self, structure_index: int):
-        data = getattr(self, "nep_result_data", None)
-        if data is None or self._phase_evidence_dataset_id != id(data):
-            return None
-        return self._phase_evidence_lookup.get(int(structure_index))
+        return _actions.phase_evidence_for_index(self, structure_index)
 
     def _schedule_structure_analysis(self, atoms, structure_index: int) -> None:
-        """Debounce expensive frame analysis and reject stale worker results."""
-        data = getattr(self, "nep_result_data", None)
-        if data is None:
-            return
-        dataset_id = id(data)
-        cache_key = (dataset_id, int(structure_index))
-        cached = self._structure_analysis_cache.get(cache_key)
-        if cached is not None:
-            self.struct_info_widget.show_analysis(*cached)
-            return
-
-        self._structure_analysis_job_id += 1
-        job_id = self._structure_analysis_job_id
-        QTimer.singleShot(
-            100,
-            lambda: self._start_structure_analysis(
-                atoms,
-                int(structure_index),
-                dataset_id,
-                job_id,
-            ),
-        )
+        _actions.schedule_structure_analysis(self, atoms, structure_index)
 
     def _start_structure_analysis(
         self,
@@ -2474,374 +921,78 @@ class ShowNepWidget(QWidget):
         dataset_id: int,
         job_id: int,
     ) -> None:
-        if job_id != self._structure_analysis_job_id:
-            return
-        data = getattr(self, "nep_result_data", None)
-        if data is None or id(data) != dataset_id:
-            return
-        cached_phase = self._phase_evidence_for_index(structure_index)
-        radius_coefficient = Config.getfloat("widget", "radius_coefficient", 0.7)
-
-        def compute():
-            inspection = inspect_structure(
-                atoms,
-                radius_coefficient=radius_coefficient,
-            )
-            phase = cached_phase
-            if phase is None:
-                try:
-                    phase = analyze_structure_phase(
-                        atoms,
-                        source_index=structure_index,
-                    )
-                except Exception:
-                    logger.debug(traceback.format_exc())
-                    phase = None
-            return inspection, phase
-
-        def apply_result(payload) -> None:
-            self._structure_analysis_cache[(dataset_id, structure_index)] = payload
-            if job_id != self._structure_analysis_job_id:
-                return
-            current = getattr(self, "nep_result_data", None)
-            if current is None or id(current) != dataset_id:
-                return
-            if int(self.struct_index_spinbox.value()) != structure_index:
-                return
-            self.struct_info_widget.show_analysis(*payload)
-
-        def report_error(_message: str) -> None:
-            if job_id != self._structure_analysis_job_id:
-                return
-            current = getattr(self, "nep_result_data", None)
-            if current is None or id(current) != dataset_id:
-                return
-            if int(self.struct_index_spinbox.value()) == structure_index:
-                self.struct_info_widget.show_analysis_unavailable()
-
-        thread = run_in_thread(
-            self,
-            compute,
-            on_finished=apply_result,
-            on_error=report_error,
-        )
-        self._track_worker_thread(thread)
+        _actions.start_structure_analysis(self, atoms, structure_index, dataset_id, job_id)
 
     def _active_reject_indices(self) -> set[int]:
-        """Return rejected indices that are still active in the dataset."""
-        if not self._dataset_ready():
-            return set()
-        reject = set(getattr(self.nep_result_data, "reject_index", set()))
-        try:
-            active = set(int(i) for i in self.nep_result_data.structure.group_array.now_data.tolist())
-        except Exception:
-            active = set()
-        return reject & active
+        return _actions.active_reject_indices(self)
 
     def _sync_reject_toolbar_state(self, structure_index: int) -> None:
-        """Update the structure toolbar reject toggle to match the current index."""
-        if not self._dataset_ready():
-            return
-        reject = set(getattr(self.nep_result_data, "reject_index", set()))
-        checked = int(structure_index) in reject
-        try:
-            if hasattr(self.structure_toolbar, "set_reject_checked"):
-                self.structure_toolbar.set_reject_checked(checked)
-        except Exception:
-            pass
+        _actions.sync_reject_toolbar_state(self, structure_index)
 
     def _toggle_reject_current(self, checked: bool) -> None:
-        """Mark/unmark the current structure as rejected without changing navigation."""
-        if not self._dataset_ready():
-            return
-        idx = int(self.struct_index_spinbox.value())
-        if not hasattr(self.nep_result_data, "reject_index") or self.nep_result_data.reject_index is None:
-            self.nep_result_data.reject_index = set()
-
-        if checked:
-            self.nep_result_data.reject_index.add(idx)
-        else:
-            try:
-                self.nep_result_data.reject_index.discard(idx)
-            except Exception:
-                pass
-
-        try:
-            setter = getattr(self.graph_widget.canvas, "set_reject_highlight", None)
-            if setter is not None:
-                setter([idx], bool(checked))
-        except Exception:
-            pass
-        self.update_dataset_info()
+        _actions.toggle_reject_current(self, checked)
 
     def _drop_all_reject(self) -> None:
         """Delete all currently rejected active structures."""
-        if not self._dataset_ready():
-            MessageManager.send_info_message(self.tr("NEP data has not been loaded yet!"))
-            return
-
-        reject_active = self._active_reject_indices()
-        if not reject_active:
-            MessageManager.send_info_message(self.tr("No bad structures tagged."))
-            return
-
-        n = len(reject_active)
-        box = MessageBox(
-            self.tr("Confirm"),
-            self.tr("This will delete {count} structures marked as bad.\nDo you want to continue?").format(count=n),
+        status = _actions.drop_all_reject(
             self,
+            confirm_callback=self._confirm_drop_rejected,
+            notify=False,
         )
-        box.exec_()
-        if box.result() == 0:
-            return
-
-        try:
-            self.nep_result_data.remove(list(reject_active))
-        except Exception:
-            logger.debug(traceback.format_exc())
+        if status == "not_loaded":
+            MessageManager.send_info_message(self.tr("NEP data has not been loaded yet!"))
+        elif status == "empty":
+            MessageManager.send_info_message(self.tr("No bad structures tagged."))
+        elif status == "failed":
             MessageManager.send_error_message(self.tr("Failed to delete rejected structures."))
-            return
 
-        # Clear tags after delete (chosen default).
-        try:
-            self.nep_result_data.reject_index.clear()
-        except Exception:
-            self.nep_result_data.reject_index = set()
+    def _get_completer_max_items(self) -> int:
+        return _actions.get_completer_max_items(self)
 
-        # Full refresh (keeps UI/spinbox in sync).
-        try:
-            self.graph_widget.canvas.plot_nep_result()
-        except Exception:
-            pass
-        self.update_dataset_info()
+    def _update_structure_filter_suggestions(self) -> None:
+        _actions.update_structure_filter_suggestions(self)
 
     def _on_structure_filter_spec_changed(self, spec) -> None:
-        """Invalidate the old preview whenever the typed query changes."""
-        self._pending_structure_filter_apply = None
-        canvas = getattr(getattr(self, "graph_widget", None), "canvas", None)
-        if canvas is not None:
-            canvas.clear_search_highlight()
-        if spec.is_empty():
-            self.structure_filter_controller.clear()
-            # A blank row is an editor draft, not a request to delete the
-            # filter UI.  Only an actually empty condition list clears it.
-            if not spec.conditions:
-                self.structure_filter_bar.clear_state()
-            else:
-                self.structure_filter_bar.set_stale()
-            return
-        self.structure_filter_controller.set_spec(spec)
-        self.structure_filter_bar.set_stale()
+        _actions.on_structure_filter_spec_changed(self, spec)
 
     def _preview_structure_filter(self) -> None:
-        """Evaluate the current query asynchronously without changing selection."""
-        if self.structure_filter_bar.spec.is_empty():
-            return
-        self.structure_filter_controller.preview()
+        _actions.preview_structure_filter(self)
 
     def _on_structure_filter_state_changed(self, state) -> None:
-        self.structure_filter_bar.set_running(bool(state.running))
-        if state.stale:
-            self.structure_filter_bar.set_stale()
+        _actions.on_structure_filter_state_changed(self, state)
 
     def _on_structure_filter_preview_ready(self, result) -> None:
-        canvas = getattr(getattr(self, "graph_widget", None), "canvas", None)
-        if canvas is not None:
-            canvas.set_search_highlight(result.indices)
-        self.structure_filter_bar.set_result(
-            len(result.indices),
-            result.active_count,
-            result.elapsed_ms,
-        )
-        mode = getattr(self, "_pending_structure_filter_apply", None)
-        if mode is not None:
-            self._pending_structure_filter_apply = None
-            self._apply_structure_filter_result(mode)
+        _actions.on_structure_filter_preview_ready(self, result)
 
     def _on_structure_filter_preview_failed(self, error) -> None:
-        self._pending_structure_filter_apply = None
-        self.structure_filter_bar.set_error(error)
-        if not self.structure_filter_bar.editor_is_open:
-            MessageManager.send_warning_message(
-                self.tr("Filter failed: {message}").format(message=translate_runtime_error(error.message))
-            )
+        _actions.on_structure_filter_preview_failed(self, error)
 
     def _apply_structure_filter_result(self, mode: str) -> None:
-        """Apply cached matches as one undoable selection operation."""
-        data = getattr(self, "nep_result_data", None)
-        canvas = getattr(getattr(self, "graph_widget", None), "canvas", None)
-        if data is None or canvas is None:
-            return
-        if mode == "clear":
-            self._pending_structure_filter_apply = None
-            canvas.apply_selection_result((), "clear")
-            self.structure_filter_bar.set_selection_count(len(data.select_index))
-            return
-        if not self.structure_filter_controller.result_is_current():
-            if self.structure_filter_bar.spec.is_empty():
-                return
-            # Recompute the stale preview once, then apply it from previewReady.
-            self._pending_structure_filter_apply = mode
-            self.structure_filter_bar.set_stale()
-            self.structure_filter_controller.preview()
-            return
-        result = self.structure_filter_controller.state.result
-        if result is None:
-            return
-        canvas.apply_selection_result(result.indices, mode)
-        self.structure_filter_bar.set_selection_count(len(data.select_index))
+        _actions.apply_structure_filter_result(self, mode)
 
     def _on_filter_edit_clicked(self):
-        """Open the composite filter editor (Ctrl+F)."""
-        self.structure_filter_bar.open_editor(None, add_if_empty=True)
+        _actions.on_filter_edit_clicked(self)
 
     def open_training_set_audit(self):
         """Open Training Set Audit for the currently loaded dataset."""
-        if self.nep_result_data is None or not getattr(self.nep_result_data, "load_flag", False):
-            MessageManager.send_info_message(
-                self.tr("Please load a dataset before running Training Set Audit.")
-            )
-            return
-        if hasattr(self._parent, "open_training_set_audit"):
-            self._parent.open_training_set_audit(self.nep_result_data)
-            return
-        MessageManager.send_warning_message(
-            self.tr("Training Set Audit page is not available.")
-        )
+        _actions.open_training_set_audit(self)
 
     def open_training_set_distribution(self):
         """Open the unified audit page directly on numeric distributions."""
-        if self.nep_result_data is None or not getattr(self.nep_result_data, "load_flag", False):
-            MessageManager.send_info_message(
-                self.tr("Please load a dataset before running Training Set Audit.")
-            )
-            return
-        if hasattr(self._parent, "open_training_set_audit"):
-            self._parent.open_training_set_audit(
-                self.nep_result_data,
-                initial_section="distribution",
-            )
-            return
-        MessageManager.send_warning_message(
-            self.tr("Training Set Audit page is not available.")
-        )
+        _actions.open_training_set_distribution(self)
 
     def run_distribution_analysis(self, request):
         """Run the existing distribution engine for the unified audit explorer."""
-        if self.nep_result_data is None:
-            return {}
-        return self.graph_widget._run_distribution_analysis_task(  # noqa: SLF001
-            self.nep_result_data,
-            request,
-        )
+        return _actions.run_distribution_analysis(self, request)
 
     def apply_distribution_selection(self, indices, mode) -> None:
         """Apply a distribution-bin selection through the Dataset Display canvas."""
-        if self.nep_result_data is None:
-            return
-        self.graph_widget._apply_distribution_selection(  # noqa: SLF001
-            self.nep_result_data,
-            list(indices),
-            str(mode),
-        )
+        _actions.apply_distribution_selection(self, indices, mode)
 
     def select_structure_indices(self, indices):
         """Replace the current selection with structure indices from Training Set Audit."""
-        if self.nep_result_data is None:
-            return
-        current = list(getattr(self.nep_result_data, "select_index", set()))
-        if current:
-            self.graph_widget.canvas.select_index(current, True)
-        clean = sorted({int(index) for index in indices if int(index) >= 0})
-        if clean:
-            self.graph_widget.canvas.select_index(clean, False)
-        self._refresh_export_actions()
+        _actions.select_structure_indices(self, indices)
 
-    def update_dataset_info(self ):
-        """Update the dataset status label with current selection metrics.
-
-        Returns
-        -------
-        None
-            Renders aggregated counts in the footer label.
-        """
-        if not self._dataset_ready():
-            return
-        revision = getattr(self.nep_result_data, "_content_revision", 0)
-        if revision != getattr(self, "_structure_content_version_seen", 0):
-            self._structure_content_version_seen = revision
-            self._nep_result_cache.clear()
-            self._structure_analysis_job_id += 1
-            self._structure_analysis_cache.clear()
-            self._arrow_vector_lookup_cache.clear()
-            self._phase_evidence_dataset_id = None
-            self._phase_evidence_lookup.clear()
-            self.graph_widget.canvas.plot_nep_result(preserve_selection=True)
-            self._update_structure_filter_suggestions()
-        rej = 0
-        try:
-            rej = len(self._active_reject_indices())
-        except Exception:
-            rej = 0
-        now = self.nep_result_data.structure.now_data.shape[0]
-        selected = len(self.nep_result_data.select_index)
-        counts = dict(
-            orig=self.nep_result_data.atoms_num_list.shape[0],
-            now=now,
-            removed=self.nep_result_data.structure.remove_data.shape[0],
-            selected=selected,
-            unselected=now - selected,
-            rejected=rej,
-        )
-        # Short labels keep large counts on one line; the tooltip spells
-        # everything out, including the derived unselected count.
-        info = self.tr(
-            "Orig {orig} | Now {now} | Rm {removed} | Sel {selected} | Rej {rejected}"
-        ).format(**counts)
-        parts = [part.strip() for part in info.split("|")]
-        if len(parts) == 5:
-            badge_styles = (
-                (palette.TEXT_PRIMARY, palette.SURFACE_SUBTLE),
-                (palette.ACCENT_PRESSED, palette.ACCENT_SOFT),
-                (palette.WARNING if counts["removed"] > 0 else palette.TEXT_SECONDARY,
-                 palette.WARNING_SOFT if counts["removed"] > 0 else palette.SURFACE_SUBTLE),
-                ("#C2410C" if counts["selected"] > 0 else palette.TEXT_SECONDARY,
-                 "#FFF4E6" if counts["selected"] > 0 else palette.SURFACE_SUBTLE),
-                (palette.DANGER if counts["rejected"] > 0 else palette.TEXT_SECONDARY,
-                 palette.DANGER_SOFT if counts["rejected"] > 0 else palette.SURFACE_SUBTLE),
-            )
-            styled_parts = [
-                f"<span style='background-color:{bg}; color:{fg}; "
-                f"font-weight:600; padding:2px 6px; border-radius:4px;'>{part}</span>"
-                for part, (fg, bg) in zip(parts, badge_styles)
-            ]
-            self.dataset_info_label.setText(" &nbsp;".join(styled_parts))
-        else:
-            self.dataset_info_label.setText(info)
-        info_tooltip = self.tr(
-            "Original structures: {orig}\nCurrently shown: {now}\n"
-            "Removed: {removed}\nSelected: {selected}\n"
-            "Unselected: {unselected}\nMarked bad: {rejected}"
-        ).format(**counts)
-        provenance_lines = _provenance_tooltip_lines(self.nep_result_data)
-        if provenance_lines:
-            info_tooltip = f"{info_tooltip}\n{provenance_lines}"
-        self.dataset_info_label.setToolTip(info_tooltip)
-        self.empty_hint.hide()
-        if hasattr(self, "structure_filter_bar"):
-            self.structure_filter_bar.set_selection_count(len(self.nep_result_data.select_index))
-        self._refresh_export_actions()
-        # Active-mask changes invalidate cached filter indices.
-        try:
-            current_ver = int(self.nep_result_data.structure.data.version)
-        except Exception:
-            current_ver = None
-        if current_ver is not None and current_ver != self._structure_mask_version_seen:
-            self._structure_mask_version_seen = current_ver
-            if hasattr(self, "structure_filter_controller"):
-                self.structure_filter_controller.invalidate_result()
-            if hasattr(self, "structure_filter_bar"):
-                self.structure_filter_bar.set_stale()
-            canvas = getattr(getattr(self, "graph_widget", None), "canvas", None)
-            if canvas is not None:
-                canvas.clear_search_highlight()
+    def update_dataset_info(self):
+        """Update the dataset status label with current selection metrics."""
+        _actions.update_dataset_info(self)

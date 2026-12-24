@@ -387,10 +387,10 @@ class ValidationService:
             for row in rows:
                 try:
                     if row.model_type.upper() != "NEP":
-                        raise ValueError("验证目前仅支持 NEP 模型。")
+                        raise ValueError("Validation currently supports NEP models only.")
                     source = row.model_path or ""
                     if not source or "://" in source:
-                        raise ValueError("请提供本地 NEP 文件或包含 nep.txt 的目录。")
+                        raise ValueError("Provide a local NEP file or a directory containing nep.txt.")
                     path = Path(source).expanduser()
                     if path.is_dir():
                         path = path / "nep.txt"
@@ -621,7 +621,7 @@ class ValidationService:
         """Create a saved plan by default; session-only trials require explicit opt-in."""
         from .protocols.diagnostic import encode_experiment
         if not name.strip() or not experiments:
-            raise ValueError("请填写方案名称并选择至少一项实验。")
+            raise ValueError("Enter a plan name and select at least one experiment.")
         prepared = []
         protocol = get_protocol("diagnostic")
         for seed, spec in experiments:
@@ -636,7 +636,7 @@ class ValidationService:
                           elements=sorted(set(seed.get_chemical_symbols())), archived=False)
             prepared.append((record, data))
         suite_id = min([0, *self._temporary_suites]) - 1
-        suite = dict(id=suite_id, name=name.strip() + " · 临时", notes="无参考诊断", baseline_model_id=None,
+        suite = dict(id=suite_id, name=name.strip() + " · Temporary", notes="Reference-free diagnostic", baseline_model_id=None,
                      baseline_note="", temporary=True, set_ids=list(dict.fromkeys(r["id"] for r, _ in prepared)))
         existing_keys = set(self._temporary_sets)
         for record, data in prepared:
@@ -659,14 +659,14 @@ class ValidationService:
     def save_diagnostic_plan(self, suite_id, name):
         """Save as a new plan atomically; existing plans and baselines are never overwritten."""
         if suite_id not in self._temporary_suites or not name.strip():
-            raise ValueError("请选择临时诊断方案并填写新名称。")
+            raise ValueError("Select a temporary diagnostic plan and enter a new name.")
         records = self.suite_sets(suite_id)
         with self.db.write_session() as session:
             if session.scalars(select(BenchmarkSuite).where(BenchmarkSuite.name == name.strip())).first():
-                raise ValueError("已有同名方案，请使用新名称。")
+                raise ValueError("A plan with this name already exists; choose a different name.")
             temporary = self._temporary_suite(session, suite_id)
             baseline_id = temporary["baseline_model_id"]
-            suite = BenchmarkSuite(name=name.strip(), notes="无参考诊断", baseline_model_id=baseline_id,
+            suite = BenchmarkSuite(name=name.strip(), notes="Reference-free diagnostic", baseline_model_id=baseline_id,
                                    baseline_note=temporary["baseline_note"])
             if baseline_id is not None:
                 session.get(ModelVersion, baseline_id).auto_captured = False

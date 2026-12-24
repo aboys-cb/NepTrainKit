@@ -842,7 +842,11 @@ class ValidationWorkspace(ModelLibraryWidget):
             self.refresh()
             reason = getattr(self, "_unavailable_models", {}).get(model_id)
             if reason:
-                MessageManager.send_info_message("模型已登记，但暂不能用于验证：" + reason)
+                MessageManager.send_info_message(
+                    self.tr("Model registered, but it cannot be used for validation yet: {reason}").format(
+                        reason=translate_runtime_message(reason)
+                    )
+                )
 
     def _choose_model_role(self, key, role, *, reveal=True):
         row = self.model.row(self.model.row_of_model(key))
@@ -1231,9 +1235,9 @@ class ValidationWorkspace(ModelLibraryWidget):
         if value is not None:
             display = format_metric(value, metric.better) + (" " + metric.unit if metric.unit else "")
             if cell.get("verdict") == "better":
-                display += " ↓改善"
+                display = self.tr("{value} ↓ Improved").format(value=display)
             elif cell.get("verdict") == "worse":
-                display += " ↑退化"
+                display = self.tr("{value} ↑ Regressed").format(value=display)
             return display, cell
         status = (cell or {}).get("status", "missing")
         return ("—" if status in ("missing", "succeeded") else self._status_text(status)), cell
@@ -1265,7 +1269,7 @@ class ValidationWorkspace(ModelLibraryWidget):
             m_row = self.model.row(idx)
             m_name = m_row["name"] if m_row else self.service().get_model(mid)["name"]
             if mid == baseline:
-                m_name += " (基准)"
+                m_name = self.tr("{name} (Baseline)").format(name=m_name)
             extra_headers.append(m_name)
 
         self.item_table.blockSignals(True)

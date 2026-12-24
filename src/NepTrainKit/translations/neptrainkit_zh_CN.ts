@@ -9344,6 +9344,206 @@ Fixed periodic reference structures; keep input magnetic order and moment magnit
         <source>Use the structures brought in from show_nep, or import XYZ / POSCAR / CIF; energy and force labels are not required.</source>
         <translation>可直接使用 show_nep 带入的结构，或导入 XYZ / POSCAR / CIF；无需能量和力标签。</translation>
     </message>
+    <message>
+        <source>Back to workbench</source>
+        <translation>返回工作台</translation>
+    </message>
+    <message>
+        <source>New diagnostic plan</source>
+        <translation>新建诊断方案</translation>
+    </message>
+    <message>
+        <source>No DFT required · Start from an initial structure</source>
+        <translation>无需 DFT · 从一个初始结构开始</translation>
+    </message>
+    <message>
+        <source>1  Initial structure</source>
+        <translation>1  初始结构</translation>
+    </message>
+    <message>
+        <source>Plan name</source>
+        <translation>方案名称</translation>
+    </message>
+    <message>
+        <source>Choose a configuration as the scan starting point</source>
+        <translation>选择一个构型作为扫描起点</translation>
+    </message>
+    <message>
+        <source>Import structure…</source>
+        <translation>导入结构…</translation>
+    </message>
+    <message>
+        <source>Initial configuration</source>
+        <translation>初始构型</translation>
+    </message>
+    <message>
+        <source>2  Choose experiments and scan range</source>
+        <translation>2  选择实验与扫描范围</translation>
+    </message>
+    <message>
+        <source>Reset defaults</source>
+        <translation>恢复默认</translation>
+    </message>
+    <message>
+        <source>Scale the cell uniformly to check energy and pressure response</source>
+        <translation>均匀缩放晶胞，检查能量与压力响应</translation>
+    </message>
+    <message>
+        <source>Displace one atom to check local energy and force</source>
+        <translation>移动一个原子，检查局部能量与力</translation>
+    </message>
+    <message>
+        <source>Rotate one magnetic moment to check angular response and magnetic force</source>
+        <translation>转动一个磁矩，检查角度响应与磁力</translation>
+    </message>
+    <message>
+        <source>Scale one magnetic moment to check longitudinal magnetic response</source>
+        <translation>缩放一个磁矩，检查纵向磁性响应</translation>
+    </message>
+    <message>
+        <source>×</source>
+        <translation> 倍</translation>
+    </message>
+    <message>
+        <source>Volume response</source>
+        <translation>体积响应</translation>
+    </message>
+    <message>
+        <source>Local displacement</source>
+        <translation>局部位移</translation>
+    </message>
+    <message>
+        <source>Local spin rotation</source>
+        <translation>局部磁矩转角</translation>
+    </message>
+    <message>
+        <source>Local spin magnitude</source>
+        <translation>局部磁矩幅值</translation>
+    </message>
+    <message>
+        <source>Start</source>
+        <translation>起点</translation>
+    </message>
+    <message>
+        <source>End</source>
+        <translation>终点</translation>
+    </message>
+    <message>
+        <source>Sample points</source>
+        <translation>采样点数</translation>
+    </message>
+    <message>
+        <source>{kind} {field}</source>
+        <translation>{kind}{field}</translation>
+    </message>
+    <message>
+        <source>{kind} derivative step</source>
+        <translation>{kind}差分步长</translation>
+    </message>
+    <message>
+        <source>Target atom (1-based)</source>
+        <translation>目标原子（从 1 开始）</translation>
+    </message>
+    <message>
+        <source>Target atom index</source>
+        <translation>目标原子编号</translation>
+    </message>
+    <message>
+        <source>Displacement / rotation axis</source>
+        <translation>位移 / 转动轴</translation>
+    </message>
+    <message>
+        <source>Displacement direction or rotation axis</source>
+        <translation>位移方向或转动轴</translation>
+    </message>
+    <message>
+        <source>Model supports continuously variable magnetic moment magnitudes</source>
+        <translation>模型支持连续可变磁矩幅值</translation>
+    </message>
+    <message>
+        <source>Confirm that the model supports this; when undeclared, the magnitude experiment is skipped at runtime.</source>
+        <translation>需确认模型支持；未声明时，幅值实验运行时会跳过。</translation>
+    </message>
+    <message>
+        <source>Zero external field and no time-reversal-breaking terms: check time reversal</source>
+        <translation>零外场且无时间反演破缺项：检查时间反演</translation>
+    </message>
+    <message>
+        <source>No SOC and no spin anisotropy: check global spin rotation</source>
+        <translation>同时无 SOC 和自旋各向异性：检查整体自旋旋转</translation>
+    </message>
+    <message>
+        <source>Advanced settings · Derivative step and tolerances</source>
+        <translation>高级设置 · 差分步长与容差</translation>
+    </message>
+    <message>
+        <source>Absolute tolerance (eV / x-axis unit)</source>
+        <translation>绝对容差（eV / 横轴单位）</translation>
+    </message>
+    <message>
+        <source>Relative tolerance</source>
+        <translation>相对容差</translation>
+    </message>
+    <message>
+        <source>Creates and saves the structure, parameters, and run results; temporary trial plans are cleared on restart.</source>
+        <translation>创建后保存结构、参数和运行结果；仅临时试用的方案会在重启后清除。</translation>
+    </message>
+    <message>
+        <source>Temporary trial only</source>
+        <translation>仅临时试用</translation>
+    </message>
+    <message>
+        <source>Create and save</source>
+        <translation>创建并保存</translation>
+    </message>
+    <message>
+        <source>{name} · Temporary</source>
+        <translation>{name} · 临时</translation>
+    </message>
+    <message>
+        <source>{name} (copy)</source>
+        <translation>{name}（副本）</translation>
+    </message>
+    <message>
+        <source>Select initial structure</source>
+        <translation>选择初始结构</translation>
+    </message>
+    <message>
+        <source>Structure files (*.xyz *.extxyz *.vasp *.cif POSCAR CONTCAR);;All files (*)</source>
+        <translation>结构文件 (*.xyz *.extxyz *.vasp *.cif POSCAR CONTCAR);;所有文件 (*)</translation>
+    </message>
+    <message>
+        <source>Failed to read structure: {error}</source>
+        <translation>结构读取失败：{error}</translation>
+    </message>
+    <message>
+        <source>{index} · {formula} · {count} atoms</source>
+        <translation>{index} · {formula} · {count} 原子</translation>
+    </message>
+    <message>
+        <source>vector magnetic moments present; magnetic experiments available</source>
+        <translation>含矢量磁矩，可配置磁性实验</translation>
+    </message>
+    <message>
+        <source>no vector magnetic moments; magnetic experiments require spin or magnetic moment data</source>
+        <translation>未提供矢量磁矩；磁性实验需要包含 spin 或磁矩数据的结构</translation>
+    </message>
+    <message>
+        <source>{symbol} · moment ({mx:.2f}, {my:.2f}, {mz:.2f})</source>
+        <translation>{symbol} · 磁矩 ({mx:.2f}, {my:.2f}, {mz:.2f})</translation>
+    </message>
+    <message>
+        <source>Empty structure</source>
+        <translation>空结构</translation>
+    </message>
+    <message>
+        <source>{experiments} experiments · {count} scan structures (including initial state) · finite-difference and symmetry checks run at evaluation time</source>
+        <translation>{experiments} 项实验 · {count} 个扫描结构（含初始状态）· 运行时另做差分 / 对称性检查</translation>
+    </message>
+    <message>
+        <source>{note}; magnitude experiment applicability is undeclared and will be skipped at runtime</source>
+        <translation>{note}；幅值实验尚未声明适用条件，运行时将跳过</translation>
+    </message>
 </context>
 <context>
     <name>DirectionInput</name>
@@ -12333,6 +12533,30 @@ Theoretical outputs before limit: {theoretical} · max_outputs: {maximum} · Exp
 
 
 
+    <message>
+        <source>Diagnostic experiment</source>
+        <translation>诊断实验</translation>
+    </message>
+    <message>
+        <source>Run status</source>
+        <translation>运行状态</translation>
+    </message>
+    <message>
+        <source>Volume response</source>
+        <translation>体积响应</translation>
+    </message>
+    <message>
+        <source>Local displacement</source>
+        <translation>局部位移</translation>
+    </message>
+    <message>
+        <source>Local spin rotation</source>
+        <translation>局部磁矩转角</translation>
+    </message>
+    <message>
+        <source>Local spin magnitude</source>
+        <translation>局部磁矩幅值</translation>
+    </message>
 </context>
 <context>
     <name>ImportValidationPackageDialog</name>
@@ -17016,6 +17240,134 @@ Done {done}    Pending {pending}    Failed {failed}    Unsupported {unsupported}
 
 
 
+    <message>
+        <source>New reference-free diagnostic…</source>
+        <translation>新建无参考诊断…</translation>
+    </message>
+    <message>
+        <source>Edit copy of selected diagnostic…</source>
+        <translation>编辑所选诊断实验的副本…</translation>
+    </message>
+    <message>
+        <source>Save diagnostic plan…</source>
+        <translation>保存诊断方案…</translation>
+    </message>
+    <message>
+        <source>Save model version to project…</source>
+        <translation>保存势版本到项目…</translation>
+    </message>
+    <message>
+        <source>Validate current model only</source>
+        <translation>仅验证当前势</translation>
+    </message>
+    <message>
+        <source>Validate all compatible models in library (all projects)</source>
+        <translation>验证全库兼容势（含其他项目）</translation>
+    </message>
+    <message>
+        <source>Current property · All groups</source>
+        <translation>当前性质 · 全部组</translation>
+    </message>
+    <message>
+        <source>Current property · Selected groups</source>
+        <translation>当前性质 · 选中组</translation>
+    </message>
+    <message>
+        <source>Entire plan · All properties</source>
+        <translation>整个方案 · 所有性质</translation>
+    </message>
+    <message>
+        <source>Validation scope</source>
+        <translation>验证范围</translation>
+    </message>
+    <message>
+        <source>Show curves</source>
+        <translation>查看曲线</translation>
+    </message>
+    <message>
+        <source>Hide curves</source>
+        <translation>收起曲线</translation>
+    </message>
+    <message>
+        <source>Validation property</source>
+        <translation>验证性质</translation>
+    </message>
+    <message>
+        <source>Retry failed</source>
+        <translation>重试失败项</translation>
+    </message>
+    <message>
+        <source>Select a plan and model version</source>
+        <translation>选择方案与势版本</translation>
+    </message>
+    <message>
+        <source>Select a plan and model version, then click "Show curves" to load existing results; validation runs must be started manually.</source>
+        <translation>选择方案和势版本后，点击“查看曲线”读取已有结果；验证计算需手动运行。</translation>
+    </message>
+    <message>
+        <source>{name} · Temporary</source>
+        <translation>{name} · 临时</translation>
+    </message>
+    <message>
+        <source>Reference-free diagnostic</source>
+        <translation>无参考诊断</translation>
+    </message>
+    <message>
+        <source>Validation is running; finish or stop it before switching plans or model versions.</source>
+        <translation>验证正在运行，请完成或停止后再切换方案与势版本。</translation>
+    </message>
+    <message>
+        <source>Select a model version to run</source>
+        <translation>选择势版本后运行</translation>
+    </message>
+    <message>
+        <source>, </source>
+        <translation>、</translation>
+    </message>
+    <message>
+        <source>Sharing reference-free diagnostics will be supported in a future release; save the plan locally for now.</source>
+        <translation>无参考诊断分享将在下一阶段支持；当前可保存本地方案。</translation>
+    </message>
+    <message>
+        <source>Save the diagnostic plan currently being edited (structure and parameters)</source>
+        <translation>保存当前编辑的诊断方案（结构与参数）</translation>
+    </message>
+    <message>
+        <source>Save the temporary diagnostic plan and existing results</source>
+        <translation>保存临时诊断方案及已有结果</translation>
+    </message>
+    <message>
+        <source>Diagnostic plan saved. It will remain available after restart, and run results are saved automatically.</source>
+        <translation>诊断方案已保存，重启后可继续使用；运行结果将自动保存。</translation>
+    </message>
+    <message>
+        <source>Save as a new diagnostic plan; existing plans and baseline models will not be overwritten.</source>
+        <translation>保存为新的诊断方案；不会覆盖已有方案或基准势。</translation>
+    </message>
+    <message>
+        <source>Diagnostic plan and existing run results saved.</source>
+        <translation>诊断方案及已有运行结果已保存。</translation>
+    </message>
+    <message>
+        <source>{suite} · {models} models × {experiments} experiments</source>
+        <translation>{suite} · {models} 个势 × {experiments} 项实验</translation>
+    </message>
+    <message>
+        <source>Stopped</source>
+        <translation>已停止</translation>
+    </message>
+    <message>
+        <source>Finished</source>
+        <translation>运行结束</translation>
+    </message>
+    <message>
+        <source>{heading} · {label} · Completed {done}/{total} · Succeeded {succeeded} / Failed {failed} / Unsupported {unsupported}</source>
+        <translation>{heading} · {label} · 完成 {done}/{total} · 计算成功 {succeeded} / 失败 {failed} / 不支持 {unsupported}</translation>
+    </message>
+    <message>
+        <source>{summary} · Succeeded does not mean diagnostic passed</source>
+        <translation>{summary} · 计算成功不代表诊断通过</translation>
+    </message>
 </context>
 <context>
     <name>NepDipoleResultData</name>
@@ -20747,6 +21099,22 @@ Dataset SHA-256: {data}</source>
         <source>Curves are model predictions. Passing an internal consistency check does not imply external accuracy, and a negative curvature is not automatically an error.</source>
         <translation>曲线为模型预测；内部自洽不代表外部精度，负曲率也不自动判错。</translation>
     </message>
+    <message>
+        <source>Layered diagnosis and comparison verdict</source>
+        <translation>分层诊断与比较结论</translation>
+    </message>
+    <message>
+        <source>Send to card workflow for sampling</source>
+        <translation>送入卡片工作流补采样</translation>
+    </message>
+    <message>
+        <source>Response energy span</source>
+        <translation>响应能量跨度</translation>
+    </message>
+    <message>
+        <source>Consistency check failures</source>
+        <translation>一致性检查异常</translation>
+    </message>
 </context>
 <context>
     <name>RuntimeMessage</name>
@@ -22359,6 +22727,138 @@ Dataset SHA-256: {data}</source>
         <source>Moment sampling requires non-zero input magnetic moments.</source>
         <translation>磁矩采样需要非零的输入磁矩。</translation>
     </message>
+    <message>
+        <source>Choose a supported diagnostic type.</source>
+        <translation>请选择支持的诊断类型。</translation>
+    </message>
+    <message>
+        <source>Parameters and direction must be finite numbers, and the direction cannot be zero.</source>
+        <translation>参数和方向必须是有限数值，方向不能为零。</translation>
+    </message>
+    <message>
+        <source>The scan range must include the initial state, with the lower bound smaller than the upper bound.</source>
+        <translation>扫描范围须包含初始状态，且下限小于上限。</translation>
+    </message>
+    <message>
+        <source>The number of sample points must be between 3 and 101.</source>
+        <translation>采样点数须为 3–101。</translation>
+    </message>
+    <message>
+        <source>The derivative step and absolute tolerance must be positive, and the relative tolerance must be within [0, 1].</source>
+        <translation>差分步长和绝对容差须为正，相对容差须在 0–1 内。</translation>
+    </message>
+    <message>
+        <source>The input structure is empty or contains non-finite coordinates.</source>
+        <translation>输入结构为空或包含非有限坐标。</translation>
+    </message>
+    <message>
+        <source>Periodic structures require a nonsingular cell.</source>
+        <translation>周期结构需要非奇异晶胞。</translation>
+    </message>
+    <message>
+        <source>The target atom index is out of range.</source>
+        <translation>目标原子编号超出范围。</translation>
+    </message>
+    <message>
+        <source>Volume scans require a valid cell and a positive volume scale factor.</source>
+        <translation>体积扫描需要有效晶胞，体积缩放比例须大于零。</translation>
+    </message>
+    <message>
+        <source>Magnetic diagnostics require explicit 3D magnetic moments, and the target atom moment cannot be zero.</source>
+        <translation>磁性诊断需要明确的三维磁矩；目标原子磁矩不能为零。</translation>
+    </message>
+    <message>
+        <source>The rotation axis is parallel to the target magnetic moment; choose another rotation axis.</source>
+        <translation>旋转轴与目标磁矩平行，请更换旋转轴。</translation>
+    </message>
+    <message>
+        <source>Moment magnitude scaling must be non-negative, and the derivative step must be less than 1.</source>
+        <translation>磁矩幅值缩放须非负，差分步长须小于 1。</translation>
+    </message>
+    <message>
+        <source>CIF space-group information is incomplete or invalid and cannot be completed safely; provide a space-group number or name.</source>
+        <translation>CIF 空间群信息不完整或无效，不能安全补全；请提供空间群编号或名称。</translation>
+    </message>
+    <message>
+        <source>Each diagnostic experiment must have exactly one fixed initial structure.</source>
+        <translation>每项诊断实验须有一个固定初始结构。</translation>
+    </message>
+    <message>
+        <source>Diagnostic parameters are missing. Create the experiment via New reference-free diagnostic.</source>
+        <translation>缺少诊断参数。请通过新建无参考诊断创建实验。</translation>
+    </message>
+    <message>
+        <source>The model returned an unexpected number of energies or non-finite values.</source>
+        <translation>模型返回的能量数量不符或包含非有限值。</translation>
+    </message>
+    <message>
+        <source>This model does not support magnetic inputs and cannot run spin-response diagnostics.</source>
+        <translation>该势不支持磁性输入，无法运行磁矩响应。</translation>
+    </message>
+    <message>
+        <source>Magnetic models require explicit 3D magnetic moments; default moments are never filled in automatically.</source>
+        <translation>磁性势需要明确的三维磁矩；不会自动填入默认磁矩。</translation>
+    </message>
+    <message>
+        <source>Variable magnetic moment magnitude support has not been declared for this model; the magnitude experiment was skipped.</source>
+        <translation>尚未声明模型支持可变磁矩幅值，已跳过幅值实验。</translation>
+    </message>
+    <message>
+        <source>The model returned non-finite forces, virials, or magnetic forces.</source>
+        <translation>模型返回非有限力、维里或磁力。</translation>
+    </message>
+    <message>
+        <source>The finite-difference derivative is not finite; adjust the step size or narrow the scan range.</source>
+        <translation>差分导数非有限，请调整步长或缩小扫描范围。</translation>
+    </message>
+    <message>
+        <source>Reference-free diagnostic plans are not supported in v1 sharing packages yet; save the plan locally instead. Reference validation suites can still be shared.</source>
+        <translation>无参考诊断方案暂不支持 v1 分享包，请先保存到本地；旧参考验证方案仍可分享。</translation>
+    </message>
+    <message>
+        <source>v1 sharing packages do not support the reference-free diagnostic protocol.</source>
+        <translation>v1 分享包不支持无参考诊断协议。</translation>
+    </message>
+    <message>
+        <source>Validation currently supports NEP models only.</source>
+        <translation>验证目前仅支持 NEP 模型。</translation>
+    </message>
+    <message>
+        <source>Provide a local NEP file or a directory containing nep.txt.</source>
+        <translation>请提供本地 NEP 文件或包含 nep.txt 的目录。</translation>
+    </message>
+    <message>
+        <source>Enter a plan name and select at least one experiment.</source>
+        <translation>请填写方案名称并选择至少一项实验。</translation>
+    </message>
+    <message>
+        <source>Select a temporary diagnostic plan and enter a new name.</source>
+        <translation>请选择临时诊断方案并填写新名称。</translation>
+    </message>
+    <message>
+        <source>A plan with this name already exists; choose a different name.</source>
+        <translation>已有同名方案，请使用新名称。</translation>
+    </message>
+    <message>
+        <source>Selected experiments have different initial structures or shared conditions; focus one experiment before editing a copy.</source>
+        <translation>所选实验的初始结构或共享条件不同，请先放大一项实验，再编辑其副本。</translation>
+    </message>
+    <message>
+        <source>This experiment uses a custom direction; the editor currently supports +X, +Y, and +Z directions only.</source>
+        <translation>此实验使用自定义方向；当前编辑器支持 X、Y、Z 正方向。</translation>
+    </message>
+    <message>
+        <source>Enter a plan name and choose an initial structure.</source>
+        <translation>请填写方案名称并选择初始结构。</translation>
+    </message>
+    <message>
+        <source>Select at least one experiment.</source>
+        <translation>请至少选择一项实验。</translation>
+    </message>
+    <message>
+        <source>Select or focus a reference-free diagnostic experiment first.</source>
+        <translation>请先选择或放大一项无参考诊断实验。</translation>
+    </message>
 </context>
 <context>
     <name>SOCTextureResponseCard</name>
@@ -22945,6 +23445,14 @@ Dataset SHA-256: {data}</source>
 
 
 
+    <message>
+        <source>Response energy span</source>
+        <translation>响应能量跨度</translation>
+    </message>
+    <message>
+        <source>Consistency check failures</source>
+        <translation>一致性检查异常</translation>
+    </message>
 </context>
 <context>
     <name>SetMagneticMomentsCard</name>
@@ -33934,6 +34442,22 @@ Type: {kind} · Elements: {elements}</source>
         <source>Update needed</source>
         <translation>待更新</translation>
     </message>
+    <message>
+        <source>Model registered, but it cannot be used for validation yet: {reason}</source>
+        <translation>模型已登记，但暂不能用于验证：{reason}</translation>
+    </message>
+    <message>
+        <source>{value} ↓ Improved</source>
+        <translation>{value} ↓改善</translation>
+    </message>
+    <message>
+        <source>{value} ↑ Regressed</source>
+        <translation>{value} ↑退化</translation>
+    </message>
+    <message>
+        <source>{name} (Baseline)</source>
+        <translation>{name} (基准)</translation>
+    </message>
 </context>
 <context>
     <name>ModelColorButton</name>
@@ -34133,6 +34657,257 @@ Validation records to delete: {runs}</source>
     <message>
         <source>Confirm deletion</source>
         <translation>确认删除</translation>
+    </message>
+</context>
+<context>
+    <name>DiagnosticPlot</name>
+    <message>
+        <source>Pass</source>
+        <translation>通过</translation>
+    </message>
+    <message>
+        <source>Fail</source>
+        <translation>异常</translation>
+    </message>
+    <message>
+        <source>Undetermined</source>
+        <translation>待确认</translation>
+    </message>
+    <message>
+        <source>N/A</source>
+        <translation>不适用</translation>
+    </message>
+    <message>
+        <source>Volume response</source>
+        <translation>体积响应</translation>
+    </message>
+    <message>
+        <source>Local displacement</source>
+        <translation>局部位移</translation>
+    </message>
+    <message>
+        <source>Local spin rotation</source>
+        <translation>局部磁矩转角</translation>
+    </message>
+    <message>
+        <source>Local spin magnitude</source>
+        <translation>局部磁矩幅值</translation>
+    </message>
+    <message>
+        <source>Displacement (Å)</source>
+        <translation>位移 (Å)</translation>
+    </message>
+    <message>
+        <source>Angle (°)</source>
+        <translation>转角 (°)</translation>
+    </message>
+    <message>
+        <source>Moment scale factor</source>
+        <translation>磁矩缩放系数</translation>
+    </message>
+    <message>
+        <source>Energy–generalized force consistency</source>
+        <translation>能量—广义力一致性</translation>
+    </message>
+    <message>
+        <source>Global translational invariance</source>
+        <translation>整体平移不变性</translation>
+    </message>
+    <message>
+        <source>Time-reversal symmetry</source>
+        <translation>时间反演对称性</translation>
+    </message>
+    <message>
+        <source>Global spin-rotation invariance</source>
+        <translation>整体自旋旋转不变性</translation>
+    </message>
+    <message>
+        <source>The backend did not provide forces, virials, or magnetic forces for this coordinate.</source>
+        <translation>后端未提供该坐标对应的力、维里或磁力。</translation>
+    </message>
+    <message>
+        <source>The derivative did not converge after halving the step size; adjust the step size and rerun.</source>
+        <translation>减半步长后导数尚未收敛；请调整步长并重跑。</translation>
+    </message>
+    <message>
+        <source>Compares the central finite difference of total energy at the initial state against the model analytic derivative; external accuracy is not evaluated.</source>
+        <translation>初始状态的总能量中心差分与模型解析导数比较；不判断外部准确性。</translation>
+    </message>
+    <message>
+        <source>Fixed cell and moments; translate all atoms; tolerance 1e-5 eV/atom.</source>
+        <translation>固定晶胞、磁矩不变，平移所有原子；容差 1e-5 eV/atom。</translation>
+    </message>
+    <message>
+        <source>Applicability condition not declared. Checked only under the assumption of zero external field and no explicit time-reversal-breaking terms.</source>
+        <translation>未声明适用条件。仅在零外场且无显式时间反演破缺项的假设下检查。</translation>
+    </message>
+    <message>
+        <source>Checked only under the assumption of zero external field and no explicit time-reversal-breaking terms. Tolerance 1e-5 eV/atom.</source>
+        <translation>仅在零外场且无显式时间反演破缺项的假设下检查。容差 1e-5 eV/atom。</translation>
+    </message>
+    <message>
+        <source>Applicability condition not declared. Checked only under the assumption of no SOC, zero external field, and no spin-anisotropy terms.</source>
+        <translation>未声明适用条件。仅在无 SOC、零外场、无自旋各向异性项的假设下检查。</translation>
+    </message>
+    <message>
+        <source>Checked only under the assumption of no SOC, zero external field, and no spin-anisotropy terms. Tolerance 1e-5 eV/atom.</source>
+        <translation>仅在无 SOC、零外场、无自旋各向异性项的假设下检查。容差 1e-5 eV/atom。</translation>
+    </message>
+    <message>
+        <source>eV / Displacement (Å)</source>
+        <translation>eV / 位移 (Å)</translation>
+    </message>
+    <message>
+        <source>eV / Angle (°)</source>
+        <translation>eV / 转角 (°)</translation>
+    </message>
+    <message>
+        <source>eV / Moment scale factor</source>
+        <translation>eV / 磁矩缩放系数</translation>
+    </message>
+    <message>
+        <source>Not provided</source>
+        <translation>未提供</translation>
+    </message>
+    <message>
+        <source>Analytic derivative</source>
+        <translation>解析导数</translation>
+    </message>
+    <message>
+        <source>Finite-difference derivative</source>
+        <translation>差分导数</translation>
+    </message>
+    <message>
+        <source>Derivative step</source>
+        <translation>差分步长</translation>
+    </message>
+    <message>
+        <source>Halved-step drift</source>
+        <translation>减半步长漂移</translation>
+    </message>
+    <message>
+        <source>Comparison tolerance</source>
+        <translation>比较容差</translation>
+    </message>
+    <message>
+        <source>Residual</source>
+        <translation>残差</translation>
+    </message>
+    <message>
+        <source>Unit</source>
+        <translation>单位</translation>
+    </message>
+    <message>
+        <source>Not run yet</source>
+        <translation>尚未运行</translation>
+    </message>
+    <message>
+        <source>{label}: {value}</source>
+        <translation>{label}：{value}</translation>
+    </message>
+    <message>
+        <source>Derivative residual</source>
+        <translation>导数残差</translation>
+    </message>
+    <message>
+        <source>● Analytic   ▲ Scan difference (approximate)   ■ Origin difference (h/4)</source>
+        <translation>● 解析值　▲ 扫描差分（近似）　■ 原点差分（h/4）</translation>
+    </message>
+    <message>
+        <source>● Analytic − scan difference   ■ Analytic − origin difference</source>
+        <translation>● 解析值 − 扫描差分　■ 解析值 − 原点差分</translation>
+    </message>
+    <message>
+        <source>Model response  ·  {count} experiments</source>
+        <translation>模型响应  ·  {count} 项实验</translation>
+    </message>
+    <message>
+        <source>Reference-free diagnostic · Internal consistency only · External accuracy not verified</source>
+        <translation>无参考诊断 · 仅检查内部自洽性 · 未验证外部精度</translation>
+    </message>
+    <message>
+        <source>Curves are model predictions. Passing an internal consistency check does not imply external accuracy, and a negative curvature is not automatically an error.</source>
+        <translation>曲线为模型预测；内部自洽不代表外部精度，负曲率也不自动判错。</translation>
+    </message>
+    <message>
+        <source>Spin</source>
+        <translation>磁</translation>
+    </message>
+    <message>
+        <source>Cell</source>
+        <translation>晶</translation>
+    </message>
+    <message>
+        <source>{formula} · {count} pts</source>
+        <translation>{formula} · {count} 点</translation>
+    </message>
+    <message>
+        <source>Fixed fractional coordinates</source>
+        <translation>固定分数坐标</translation>
+    </message>
+    <message>
+        <source>Atom {atom} · direction {axis}</source>
+        <translation>原子 {atom} · 方向 {axis}</translation>
+    </message>
+    <message>
+        <source>Reset the axes to fit the visible curves</source>
+        <translation>重置坐标轴：适应可见曲线</translation>
+    </message>
+    <message>
+        <source>Back to all experiments</source>
+        <translation>返回全部实验</translation>
+    </message>
+    <message>
+        <source>Enlarge this experiment</source>
+        <translation>放大这项实验</translation>
+    </message>
+    <message>
+        <source>Scan difference</source>
+        <translation>扫描差分</translation>
+    </message>
+    <message>
+        <source>Origin difference</source>
+        <translation>原点差分</translation>
+    </message>
+    <message>
+        <source>Consistency checks</source>
+        <translation>一致性检查</translation>
+    </message>
+    <message>
+        <source>{count} {status}</source>
+        <translation>{count} {status}</translation>
+    </message>
+    <message>
+        <source>{count} pending</source>
+        <translation>{count} 个版本待运行</translation>
+    </message>
+    <message>
+        <source>{count} unavailable</source>
+        <translation>{count} 个版本不可用</translation>
+    </message>
+    <message>
+        <source>Select models to run</source>
+        <translation>选择势后运行</translation>
+    </message>
+    <message>
+        <source>Summarises the checks for the selected model versions; expand a version for detail.</source>
+        <translation>汇总所选势版本的检查条目；详情按版本展开。</translation>
+    </message>
+    <message>
+        <source>Details</source>
+        <translation>详情</translation>
+    </message>
+    <message>
+        <source>Collapse</source>
+        <translation>收起</translation>
+    </message>
+    <message>
+        <source>View the check results, applicability conditions, and numeric evidence by model version</source>
+        <translation>按势版本查看检查结果、适用条件和数值依据</translation>
+    </message>
+    <message>
+        <source>Check results will appear after running.</source>
+        <translation>运行后显示检查结果。</translation>
     </message>
 </context>
 </TS>

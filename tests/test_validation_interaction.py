@@ -99,7 +99,7 @@ def test_all_failed_reports_failures_and_retry_uses_original_jobs(scored):
     assert not w.import_action.isEnabled() and not w.refresh_button.isEnabled()
     assert not w.model_combo.isEnabled() and not w.scope_combo.isEnabled()
     assert _wait_until(lambda: w._run_task is None)
-    assert '计算成功 0 / 失败 2 / 不支持 0' in w.run_summary.text()
+    assert 'Succeeded 0 / Failed 2 / Unsupported 0' in w.run_summary.text()
     assert 'inference failed' in w.run_summary.text()
     assert len(w._failed_jobs) == 2 and not w.retry_button.isHidden()
     # Changing the view must not retarget a retry to other models/experiments.
@@ -110,7 +110,7 @@ def test_all_failed_reports_failures_and_retry_uses_original_jobs(scored):
         w.retry_failed()
         assert _wait_until(lambda: w._run_task is None)
         assert {c.args for c in evaluate.call_args_list} == {(scored.fresh['id'], b['id']) for b in (scored.eos, scored.efv)}
-    assert '计算成功 2 / 失败 0' in w.run_summary.text() and w.retry_button.isHidden()
+    assert 'Succeeded 2 / Failed 0' in w.run_summary.text() and w.retry_button.isHidden()
     w.close()
 
 
@@ -125,7 +125,7 @@ def test_top_save_targets_editor_then_temporary_plan_then_model(toolbar, monkeyp
     w.set_diagnostic_seeds([bulk('PbTe', 'rocksalt', a=6.46)])
     w.diagnostic_editor.name.setText('toolbar plan')
     assert host.save_dir_button.button.isEnabled()
-    assert '诊断方案' in host.save_dir_button.toolTip()
+    assert 'diagnostic plan' in host.save_dir_button.toolTip()
     host.save_dir_button.button.click()
     assert w.editor_scroll.isHidden() and w.current_suite_id() > 0
     assert calls == []
@@ -133,7 +133,7 @@ def test_top_save_targets_editor_then_temporary_plan_then_model(toolbar, monkeyp
     w.show_diagnostic_editor()
     w.diagnostic_editor.name.setText('trial plan')
     w.diagnostic_editor.temporary_button.click()
-    assert w.current_suite_id() < 0 and '临时诊断方案' in host.save_dir_button.toolTip()
+    assert w.current_suite_id() < 0 and 'temporary diagnostic plan' in host.save_dir_button.toolTip()
     from NepTrainKit.ui.widgets import GetStrMessageBox
     monkeypatch.setattr(GetStrMessageBox, 'exec', lambda *_: 1)
     host.save_dir_button.button.click()
@@ -163,7 +163,7 @@ def test_failed_unsupported_and_success_are_reported_separately(scored):
     with patch.object(s, 'evaluate', side_effect=result):
         w.run_selected()
         assert _wait_until(lambda: w._run_task is None)
-    assert '计算成功 1 / 失败 1 / 不支持 1' in w.run_summary.text()
+    assert 'Succeeded 1 / Failed 1 / Unsupported 1' in w.run_summary.text()
     assert w._failed_jobs == [(scored.fresh['id'], scored.eos['id'])]
     w.close()
 

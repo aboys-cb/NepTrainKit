@@ -12,6 +12,7 @@ from typing import Any
 from loguru import logger
 
 from .result import (
+    ChemMagCouplingBin,
     CompositionMagneticEvidence,
     CompositionPhaseEvidence,
     ElementMagneticEvidence,
@@ -19,6 +20,7 @@ from .result import (
     ElementPairMagneticEvidence,
     ElementPairMagneticSummary,
     MagneticInventory,
+    MagneticSroPair,
     PhaseInventory,
     StructureMagneticEvidence,
     StructurePhaseEvidence,
@@ -131,6 +133,34 @@ def _element_pair_summary(payload: dict[str, Any]) -> ElementPairMagneticSummary
     )
 
 
+def _magnetic_sro_pair(payload: dict[str, Any]) -> MagneticSroPair:
+    return MagneticSroPair(
+        shell=int(payload["shell"]),
+        element_a=str(payload["element_a"]),
+        element_b=str(payload["element_b"]),
+        pair_count=int(payload["pair_count"]),
+        correlation=float(payload["correlation"]),
+        parallel_fraction=float(payload["parallel_fraction"]),
+        antiparallel_fraction=float(payload["antiparallel_fraction"]),
+        mean_chirality=float(payload["mean_chirality"]),
+        coupling_label=str(payload["coupling_label"]),
+    )
+
+
+def _chem_mag_coupling_bin(payload: dict[str, Any]) -> ChemMagCouplingBin:
+    return ChemMagCouplingBin(
+        element=str(payload["element"]),
+        unlike_neighbor_count=int(payload["unlike_neighbor_count"]),
+        dominant_ligand=str(payload.get("dominant_ligand", "")),
+        atom_count=int(payload["atom_count"]),
+        mean_coordination=float(payload["mean_coordination"]),
+        mean_moment=float(payload["mean_moment"]),
+        moment_std=float(payload["moment_std"]),
+        mean_local_correlation=float(payload["mean_local_correlation"]),
+        local_pair_count=int(payload.get("local_pair_count", 0)),
+    )
+
+
 def _magnetic_structure(payload: dict[str, Any]) -> StructureMagneticEvidence:
     return StructureMagneticEvidence(
         source_index=int(payload["source_index"]),
@@ -157,6 +187,14 @@ def _magnetic_structure(payload: dict[str, Any]) -> StructureMagneticEvidence:
             for item in payload.get("element_pair_evidence", ())
         ),
         order_subtype=str(payload.get("order_subtype", "")),
+        shell_magnetic_pairs=tuple(
+            _magnetic_sro_pair(item)
+            for item in payload.get("shell_magnetic_pairs", ())
+        ),
+        chem_mag_coupling=tuple(
+            _chem_mag_coupling_bin(item)
+            for item in payload.get("chem_mag_coupling", ())
+        ),
     )
 
 
@@ -182,6 +220,14 @@ def _magnetic_point(
             for item in payload.get("element_pair_summaries", ())
         ),
         structures=structures,
+        shell_magnetic_pairs=tuple(
+            _magnetic_sro_pair(item)
+            for item in payload.get("shell_magnetic_pairs", ())
+        ),
+        chem_mag_coupling=tuple(
+            _chem_mag_coupling_bin(item)
+            for item in payload.get("chem_mag_coupling", ())
+        ),
     )
 
 

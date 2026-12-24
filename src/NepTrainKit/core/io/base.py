@@ -2030,17 +2030,18 @@ class ResultData(DistributionAnalysisMixin, QObject):
                         chunk_max_atoms=Config.getint("nep", "chunk_max_atoms", 100000),
                     )
                 else:
-                    # Factory is responsible for creating a calculator compatible with this ResultData subclass
+                    # Factory is responsible for creating a calculator compatible with this ResultData subclass.
+                    # Never silently fall back to NepCalculator when an explicit custom factory fails.
                     try:
                         self.nep_calc = self.calculator_factory(self.nep_txt_path.as_posix())
-                    except Exception:
-                        logger.debug(traceback.format_exc())
-                        MessageManager.send_warning_message("Failed to create custom calculator; falling back to NEP.")
-                        self.nep_calc = NepCalculator(
-                            model_file=self.nep_txt_path.as_posix(),
-                            backend=calculation_backend,
-                            chunk_max_atoms=Config.getint("nep", "chunk_max_atoms", 100000),
-                        )
+                    except NepAdaptersError:
+                        self.nep_calc = None
+                        raise
+                    except Exception as error:
+                        self.nep_calc = None
+                        raise RuntimeError(
+                            f"Failed to initialize custom calculator ({self.nep_txt_path.name}): {error}"
+                        ) from error
                 selection = getattr(self.nep_calc, "selection", None)
                 if self.FORCE_CPU_BACKEND:
                     MessageManager.send_info_message(
@@ -2133,6 +2134,97 @@ class ResultData(DistributionAnalysisMixin, QObject):
     def angles(self) -> npt.NDArray[np.float32]:
         """Return the cached lattice angles (alpha, beta, gamma) for all structures."""
         return self._angles
+
+    @staticmethod
+    def _format_model_name(path: Path | None) -> str | None:
+        """Return a concise display name for a model path."""
+        if path is None:
+            return None
+        name = Path(path).name
+        if name.lower() == "nep89.txt":
+            return "NEP89"
+        return name
+
+    @property
+    def uses_imported_predictions(self) -> bool:
+        """Return whether displayed predictions come from imported offline files."""
+        return False
+
+    @property
+    def nep_switch_updates_descriptors_only(self) -> bool:
+        """Return whether switching NEP models updates only descriptors."""
+        return False
+
+    @property
+    def prediction_source(self) -> str:
+        """Identify the origin of displayed energy/force/virial predictions."""
+        if getattr(self, "outputs_only", False):
+            return "nep_outputs_only"
+        if getattr(self, "nep_calc", None) is None and self.nep_txt_path is not None:
+            return "nep_cached"
+        if self.nep_txt_path is not None:
+            return "nep"
+        return "none"
+
+    @property
+    def prediction_fallback_to_nep(self) -> bool:
+        """Return whether offline predictions fell back to NEP calculation."""
+        return False
+
+    @property
+    def prediction_fallback_reason(self) -> str | None:
+        """Return why NEP fallback occurred, if applicable."""
+        return None
+
+    @property
+    def prediction_model_path(self) -> Path | None:
+        """Return the model file responsible for predictions, if any."""
+        if self.uses_imported_predictions:
+            return None
+        return self.nep_txt_path
+
+    @property
+    def prediction_model_name(self) -> str | None:
+        """Return a display label for the prediction source model."""
+        return self._format_model_name(self.prediction_model_path)
+
+    @property
+    def descriptor_source(self) -> str:
+        """Return whether descriptors came from disk, NEP calculation, or are absent."""
+        return str(getattr(self, "_descriptor_source", "none"))
+
+    @property
+    def descriptor_model_path(self) -> Path | None:
+        """Return the NEP model file associated with descriptors."""
+        return self.nep_txt_path
+
+    @property
+    def descriptor_model_name(self) -> str | None:
+        """Return a display label for the descriptor model."""
+        return self._format_model_name(self.descriptor_model_path)
+
+    @property
+    def provenance_summary(self) -> dict[str, Any]:
+        """Return structured provenance describing prediction and descriptor sources."""
+        return {
+            "uses_imported_predictions": self.uses_imported_predictions,
+            "prediction_source": self.prediction_source,
+            "prediction_fallback_to_nep": self.prediction_fallback_to_nep,
+            "prediction_fallback_reason": self.prediction_fallback_reason,
+            "prediction_model_path": (
+                self.prediction_model_path.as_posix()
+                if self.prediction_model_path is not None
+                else None
+            ),
+            "prediction_model_name": self.prediction_model_name,
+            "descriptor_source": self.descriptor_source,
+            "descriptor_model_path": (
+                self.descriptor_model_path.as_posix()
+                if self.descriptor_model_path is not None
+                else None
+            ),
+            "descriptor_model_name": self.descriptor_model_name,
+        }
 
     def get_reference_per_atom_energy_array(self, use_active: bool = False) -> npt.NDArray[np.float64]:
         """Return reference per-atom energies as a flat float64 array."""
@@ -2925,6 +3017,7 @@ class ResultData(DistributionAnalysisMixin, QObject):
     def _load_descriptors(self):
         """Load cached descriptors or generate them with the calculator."""
         desc_array = np.array([])
+        loaded_from_disk = False
         if self.descriptor_path.exists() and self._cached_descriptors_are_usable():
             try:
                 desc_array = read_nep_out_file(self.descriptor_path, dtype=np.float32, ndmin=2)
@@ -2936,14 +3029,19 @@ class ResultData(DistributionAnalysisMixin, QObject):
             if desc_array.shape[0] == np.sum(self.atoms_num_list):
                 atomic_desc_array = np.asarray(desc_array, dtype=np.float32)
                 desc_array = aggregate_per_atom_to_structure(desc_array, self.atoms_num_list, map_func=np.mean, axis=0)
+                loaded_from_disk = True
             elif desc_array.shape[0] == self.atoms_num_list.shape[0]:
-                pass
+                loaded_from_disk = True
             else:
                 desc_array = np.array([])
 
+        wrote_to_disk = False
         if desc_array.size == 0:
             if getattr(self, "nep_calc", None) is None:
+                self._descriptor_source = "none"
+                self._descriptor_origin = "none"
                 self._descriptor_raw_all = np.array([], dtype=np.float32)
+                self._descriptor_atom_all = np.array([], dtype=np.float32)
                 self._descriptor_dataset = NepPlotData(
                     [],
                     title="descriptor",
@@ -2953,21 +3051,35 @@ class ResultData(DistributionAnalysisMixin, QObject):
                 return
             desc_array = self._generate_missing_descriptors()
             if desc_array.size != 0 and self.cache_outputs_enabled():
-                np.savetxt(self.descriptor_path, desc_array, fmt='%.6g')
+                try:
+                    np.savetxt(self.descriptor_path, desc_array, fmt='%.6g')
+                    wrote_to_disk = True
+                except OSError:
+                    logger.debug(traceback.format_exc())
+                    wrote_to_disk = False
         # Cache raw (pre-PCA) per-structure descriptors to avoid reloading later
         # This enables advanced sampling to use original descriptor space when requested.
         if desc_array.size != 0:
+            self._descriptor_source = "disk" if loaded_from_disk else "nep"
+            self._descriptor_origin = "disk" if (loaded_from_disk or wrote_to_disk) else "memory"
             # Ensure float32 and store an immutable copy for later masking
             self._descriptor_raw_all = np.asarray(desc_array, dtype=np.float32)
             self._descriptor_atom_all = atomic_desc_array
         else:
+            self._descriptor_source = "none"
+            self._descriptor_origin = "none"
             self._descriptor_raw_all = np.array([], dtype=np.float32)
             self._descriptor_atom_all = np.array([], dtype=np.float32)
 
         # Prepare reduced (PCA) descriptors for plotting
         reduced = self._descriptor_raw_all
         if reduced.size != 0 and reduced.shape[1] > 2:
-            reduced = self._load_or_compute_descriptor_pca(reduced)
+            reduced = self._load_or_compute_descriptor_pca(
+                reduced,
+                descriptor_origin=self._descriptor_origin,
+                allow_disk_read=loaded_from_disk,
+                allow_disk_write=loaded_from_disk or wrote_to_disk,
+            )
         self._descriptor_dataset = NepPlotData(
             reduced,
             title="descriptor",
@@ -3082,34 +3194,127 @@ class ResultData(DistributionAnalysisMixin, QObject):
             ),
         )
 
+    _DESCRIPTOR_PCA_CACHE_VERSION = 2
+    _DESCRIPTOR_PCA_CACHE_REQUIRED_KEYS = (
+        "cache_version",
+        "descriptor_origin",
+        "descriptor_path",
+        "descriptor_size",
+        "descriptor_mtime_ns",
+        "descriptor_shape",
+        "descriptor_content_hash",
+        "descriptor_model_id",
+        "atoms_num_hash",
+    )
+
+    @staticmethod
+    def _descriptor_content_hash(desc_array: npt.NDArray[Any]) -> str:
+        """Hash descriptor values using a canonical little-endian float32 byte layout."""
+        normalized = np.ascontiguousarray(desc_array, dtype="<f4")
+        if normalized.size != 0 and np.any((normalized == 0) & np.signbit(normalized)):
+            normalized = normalized.copy()
+            normalized[normalized == 0] = np.float32(0.0)
+        return hashlib.sha256(normalized.tobytes()).hexdigest()
+
+    def _descriptor_model_identity(self) -> str:
+        """Identify the model associated with the current descriptor space."""
+        nep_calc = getattr(self, "nep_calc", None)
+        model_info = getattr(nep_calc, "model_info", None)
+        calc_sha = getattr(model_info, "sha256", None)
+        if isinstance(calc_sha, str) and calc_sha:
+            return f"sha256:{calc_sha}"
+
+        nep_path = getattr(self, "nep_txt_path", None)
+        if nep_path is not None:
+            path = Path(nep_path)
+            if path.is_file():
+                try:
+                    hasher = hashlib.sha256()
+                    with path.open("rb") as handle:
+                        for chunk in iter(lambda: handle.read(65536), b""):
+                            hasher.update(chunk)
+                    return f"sha256:{hasher.hexdigest()}"
+                except OSError:
+                    pass
+
+        loaded_hash = getattr(self, "_loaded_model_hash", None)
+        if isinstance(loaded_hash, str) and loaded_hash:
+            return f"sha256:{loaded_hash}"
+
+        if nep_path is not None:
+            return f"path:{Path(nep_path).as_posix()}"
+        return "none"
+
     def _descriptor_pca_cache_paths(self) -> tuple[Path, Path]:
         cache_path = self.descriptor_path.with_suffix(".pca2.npy")
         meta_path = self.descriptor_path.with_suffix(".pca2.json")
         return cache_path, meta_path
 
-    def _descriptor_pca_cache_metadata(self, desc_array: npt.NDArray[Any]) -> dict[str, Any] | None:
+    def _descriptor_pca_cache_metadata(
+        self,
+        desc_array: npt.NDArray[Any],
+        *,
+        descriptor_origin: str = "disk",
+    ) -> dict[str, Any] | None:
+        if descriptor_origin != "disk":
+            return None
         try:
             stat = self.descriptor_path.stat()
         except OSError:
             return None
+        arr = np.asarray(desc_array)
         atoms = np.asarray(getattr(self, "atoms_num_list", []), dtype=np.int64)
         return {
+            "cache_version": self._DESCRIPTOR_PCA_CACHE_VERSION,
+            "descriptor_origin": descriptor_origin,
             "descriptor_path": self.descriptor_path.name,
             "descriptor_size": int(stat.st_size),
             "descriptor_mtime_ns": int(stat.st_mtime_ns),
-            "descriptor_shape": [int(v) for v in np.asarray(desc_array).shape],
+            "descriptor_shape": [int(v) for v in arr.shape],
+            "descriptor_content_hash": self._descriptor_content_hash(arr),
+            "descriptor_model_id": self._descriptor_model_identity(),
             "atoms_num_hash": hashlib.sha256(atoms.tobytes()).hexdigest(),
         }
 
-    def _load_or_compute_descriptor_pca(self, desc_array: npt.NDArray[Any]) -> npt.NDArray[Any]:
-        metadata = self._descriptor_pca_cache_metadata(desc_array)
+    def _descriptor_pca_cache_matches(
+        self,
+        cached_meta: Any,
+        expected_meta: dict[str, Any],
+    ) -> bool:
+        """Return whether a cached PCA metadata payload matches ``expected_meta``."""
+        if not isinstance(cached_meta, dict):
+            return False
+        if cached_meta.get("cache_version") != self._DESCRIPTOR_PCA_CACHE_VERSION:
+            return False
+        for key in self._DESCRIPTOR_PCA_CACHE_REQUIRED_KEYS:
+            if key not in cached_meta or cached_meta.get(key) != expected_meta.get(key):
+                return False
+        return True
+
+    def _load_or_compute_descriptor_pca(
+        self,
+        desc_array: npt.NDArray[Any],
+        *,
+        descriptor_origin: str = "disk",
+        allow_disk_read: bool = True,
+        allow_disk_write: bool = True,
+    ) -> npt.NDArray[Any]:
+        metadata = self._descriptor_pca_cache_metadata(
+            desc_array,
+            descriptor_origin=descriptor_origin,
+        )
         cache_path, meta_path = self._descriptor_pca_cache_paths()
-        if metadata is not None and cache_path.exists() and meta_path.exists():
+        if (
+            allow_disk_read
+            and metadata is not None
+            and cache_path.exists()
+            and meta_path.exists()
+        ):
             try:
                 cached_meta = json.loads(meta_path.read_text(encoding="utf8"))
-                if cached_meta == metadata:
+                if self._descriptor_pca_cache_matches(cached_meta, metadata):
                     cached = np.load(cache_path)
-                    if cached.shape[0] == desc_array.shape[0] and cached.shape[1] == 2:
+                    if cached.ndim == 2 and cached.shape[0] == desc_array.shape[0] and cached.shape[1] == 2:
                         return np.asarray(cached, dtype=np.float32)
             except Exception:
                 logger.debug(traceback.format_exc())
@@ -3120,7 +3325,7 @@ class ResultData(DistributionAnalysisMixin, QObject):
             MessageManager.send_error_message("PCA dimensionality reduction fails")
             return np.array([], dtype=np.float32)
 
-        if metadata is not None and self.cache_outputs_enabled():
+        if allow_disk_write and metadata is not None and self.cache_outputs_enabled():
             try:
                 np.save(cache_path, np.asarray(reduced, dtype=np.float32))
                 meta_path.write_text(json.dumps(metadata, indent=2), encoding="utf8")

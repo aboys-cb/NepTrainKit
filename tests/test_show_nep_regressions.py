@@ -245,6 +245,131 @@ def test_imported_deepmd_outputs_allow_selecting_the_same_potential_for_calculat
         viewer.deleteLater()
 
 
+def test_tace_model_switch_preserves_predictions_isolates_cache_and_updates_descriptors(tmp_path):
+    from qfluentwidgets import ComboBox
+    from NepTrainKit.core.io.tace import TaceResultData
+
+    xyz_path = tmp_path / "predict.xyz"
+    shutil.copy(Path(__file__).parent / "data/tace/predict_no_mforce.xyz", xyz_path)
+    model_a = tmp_path / "nep_a.txt"
+    model_b = tmp_path / "nep_b.txt"
+    model_a.write_text("nep4 model A\n", encoding="utf-8")
+    model_b.write_text("nep4 model B\n", encoding="utf-8")
+
+    tace_a = TaceResultData.from_path(xyz_path, nep_txt_path=model_a)
+    tace_a.calculator_factory = lambda _: SimpleNamespace(
+        descriptors=lambda frames, **kw: np.full((len(frames), 2), 1.0, dtype=np.float32),
+        predict=lambda _frames: (_ for _ in ()).throw(AssertionError("TACE must never call NEP predict")),
+    )
+    tace_a.load()
+    assert tace_a.load_flag
+    tace_a._loaded_model_hash = show_nep._model_file_digest(model_a)
+
+    viewer = LoadHarness()
+    viewer.nep_result_data = tace_a
+    viewer.nep_model_combo = ComboBox(viewer)
+    viewer.nep_model_combo.setFixedWidth(220)
+    viewer.default_model_button = Mock()
+    viewer._library_nep_models = {}
+    viewer._available_nep_files = [model_a.resolve(), model_b.resolve()]
+    viewer.nep_model_combo.addItems([model_a.name, model_b.name])
+    viewer._nep_result_cache = {}
+    viewer._updating_nep_combo = False
+    viewer._checked_potential = lambda path: path
+    viewer._reload_with_nep_file = Mock()
+    viewer.refresh_validation_chip = Mock()
+    try:
+        # Imported TACE predictions must not bind a NEP model to validation scorecard.
+        viewer._associate_model_version()
+        assert viewer._validation_draft is None
+        assert viewer._validation_hash is None
+        assert viewer._validation_model_id is None
+
+        # Combo must not falsely select NEP as prediction model, and must explain provenance.
+        viewer._select_loaded_model()
+        assert viewer.nep_model_combo.currentIndex() == -1
+        assert "TACE" in viewer.nep_model_combo.text()
+        assert "imported TACE outputs" in viewer.nep_model_combo.toolTip()
+        assert model_a.name in viewer.nep_model_combo.toolTip()
+
+        # Selecting the same already-loaded descriptor model is a no-op for TACE.
+        viewer._on_nep_model_changed(0)
+        viewer._reload_with_nep_file.assert_not_called()
+
+        # Even if a live NEP result is cached at bare model_b path, TACE must never reuse it.
+        live_nep_stub = SimpleNamespace(
+            nep_txt_path=model_b,
+            data_xyz_path=xyz_path,
+            structure=tace_a.structure,
+            _loaded_model_hash=show_nep._model_file_digest(model_b),
+            uses_imported_predictions=False,
+            nep_switch_updates_descriptors_only=False,
+        )
+        viewer._nep_result_cache[model_b.resolve()] = live_nep_stub
+        viewer._on_nep_model_changed(1)
+        viewer._reload_with_nep_file.assert_called_once_with(str(xyz_path), model_b.resolve())
+        assert show_nep._result_cache_key(tace_a, model_a) != model_a.resolve()
+    finally:
+        viewer.deleteLater()
+
+
+def test_deepmd_fallback_and_imported_status_distinguish_sources_and_cache(tmp_path):
+    from qfluentwidgets import ComboBox
+    from NepTrainKit.core.io.deepmd import DeepmdResultData
+
+    model = tmp_path / "nep_fallback.txt"
+    model.write_text("nep4 fallback\n", encoding="utf-8")
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    fallback_data = DeepmdResultData.from_path(data_dir, structures=[])
+    fallback_data.nep_txt_path = model
+    fallback_data._prediction_fallback_to_nep = True
+    fallback_data._prediction_fallback_reason = "DeepMD prediction output files are missing"
+    fallback_data._loaded_model_hash = show_nep._model_file_digest(model)
+
+    viewer = LoadHarness()
+    viewer.nep_result_data = fallback_data
+    viewer.nep_model_combo = ComboBox(viewer)
+    viewer.nep_model_combo.setFixedWidth(240)
+    viewer.default_model_button = Mock()
+    viewer._library_nep_models = {}
+    viewer._available_nep_files = [model.resolve()]
+    viewer.nep_model_combo.addItems([model.name])
+    viewer._nep_result_cache = {}
+    try:
+        assert show_nep._can_store_result_in_cache(fallback_data) is False
+        viewer._select_loaded_model()
+        assert viewer.nep_model_combo.currentIndex() == 0
+        assert "NEP fallback" in viewer.nep_model_combo.text()
+        assert "not DeepMD outputs" in viewer.nep_model_combo.toolTip()
+        assert "DeepMD prediction output files are missing" in viewer.nep_model_combo.toolTip()
+
+        # Restoring imported DeepMD via _OUTPUTS_ONLY must not pass outputs_only=True to DeepmdResultData.from_path.
+        imported_stub = DeepmdResultData(
+            model,
+            data_dir,
+            tmp_path / "eval.e_peratom.out",
+            tmp_path / "eval.fr.out",
+            tmp_path / "eval.v_peratom.out",
+            tmp_path / "descriptor.out",
+            cached_outputs_only=True,
+        )
+        imported_stub._explicit_nep_model = True
+        imported_stub._force_recalculate_outputs = True
+        imported_stub.load_flag = False
+        imported_stub._atoms_dataset = StructureData([])
+        viewer.nep_result_data = imported_stub
+        viewer.struct_index_spinbox = SimpleNamespace(value=lambda: 0)
+        viewer._start_result_load = Mock()
+        with patch.object(show_nep, "StateToolTip"):
+            viewer._reload_with_nep_file(str(data_dir), show_nep._OUTPUTS_ONLY)
+        reloaded = viewer._start_result_load.call_args.args[0]
+        assert isinstance(reloaded, DeepmdResultData)
+        assert reloaded._explicit_nep_model is False
+    finally:
+        viewer.deleteLater()
+
+
 @pytest.fixture
 def small_data(tmp_path):
     data = ResultData(tmp_path / "nep.txt", tmp_path / "train.xyz", tmp_path / "descriptor.out")

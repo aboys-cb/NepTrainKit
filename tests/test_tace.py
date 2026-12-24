@@ -1,11 +1,16 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 import os
+import shutil
+import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
 
 from NepTrainKit.config import Config
-from NepTrainKit.core.io import load_result_data
+from NepTrainKit.core.io import TaceResultData, load_result_data
 
 
 class TestTaceResultData(unittest.TestCase):
@@ -51,6 +56,74 @@ class TestTaceResultData(unittest.TestCase):
         self.assertIsNotNone(vir)
         self.assertEqual(vir.now_data.shape[0], 2)
         self.assertEqual(vir.now_data.shape[1], 12)
+
+    def test_provenance_marks_imported_predictions_and_descriptor_model(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            xyz_path = Path(tmp) / "predict_no_mforce.xyz"
+            shutil.copy(self.data_dir / "predict_no_mforce.xyz", xyz_path)
+            dataset = TaceResultData.from_path(xyz_path)
+            dataset.calculator_factory = lambda _: SimpleNamespace(
+                descriptors=lambda frames, **kw: np.ones((len(frames), 2), dtype=np.float32),
+                predict=lambda _frames: (_ for _ in ()).throw(AssertionError("TACE must not run NEP predict")),
+            )
+            dataset.set_cache_outputs_override(False)
+            dataset.load()
+
+            self.assertTrue(dataset.load_flag)
+            self.assertTrue(dataset.uses_imported_predictions)
+            self.assertTrue(dataset.nep_switch_updates_descriptors_only)
+            self.assertEqual(dataset.prediction_source, "tace_imported")
+            self.assertFalse(dataset.prediction_fallback_to_nep)
+            self.assertIsNone(dataset.prediction_model_path)
+            self.assertEqual(dataset.prediction_model_name, "TACE")
+            self.assertEqual(dataset.descriptor_source, "nep")
+            self.assertEqual(dataset.descriptor_model_name, "NEP89")
+            summary = dataset.provenance_summary
+            self.assertTrue(summary["uses_imported_predictions"])
+            self.assertEqual(summary["prediction_source"], "tace_imported")
+            self.assertEqual(summary["descriptor_model_name"], "NEP89")
+
+    def test_explicit_nep_model_updates_only_descriptors_and_preserves_tace_predictions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            xyz_path = tmp_dir / "predict_no_mforce.xyz"
+            shutil.copy(self.data_dir / "predict_no_mforce.xyz", xyz_path)
+            default_desc_path = tmp_dir / "descriptor_tace_predict_no_mforce.out"
+            default_desc_path.write_text("9 9\n9 9\n", encoding="utf-8")
+
+            baseline = TaceResultData.from_path(xyz_path)
+            baseline.calculator_factory = lambda _: SimpleNamespace(
+                descriptors=lambda frames, **kw: np.full((len(frames), 2), 1.0, dtype=np.float32),
+                predict=lambda _frames: (_ for _ in ()).throw(AssertionError("TACE must not run NEP predict")),
+            )
+            baseline.load()
+
+            custom_model = tmp_dir / "nep_custom.txt"
+            custom_model.write_text("nep4 custom weights\n", encoding="utf-8")
+            custom_desc_path = tmp_dir / "descriptor_tace_predict_no_mforce_nep_custom.out"
+            custom_desc_path.write_text("7 7\n7 7\n", encoding="utf-8")
+            stale_custom_bytes = custom_desc_path.read_bytes()
+
+            switched = TaceResultData.from_path(xyz_path, nep_txt_path=custom_model)
+            switched.calculator_factory = lambda _: SimpleNamespace(
+                descriptors=lambda frames, **kw: np.array([[2.0, 3.0], [4.0, 5.0]], dtype=np.float32),
+                predict=lambda _frames: (_ for _ in ()).throw(AssertionError("TACE must not run NEP predict")),
+            )
+            switched.load()
+
+            self.assertTrue(switched.load_flag)
+            self.assertTrue(switched.uses_imported_predictions)
+            self.assertEqual(switched.prediction_source, "tace_imported")
+            self.assertEqual(switched.descriptor_model_path, custom_model)
+            self.assertEqual(switched.descriptor_model_name, custom_model.name)
+            self.assertEqual(switched.descriptor_source, "nep")
+            np.testing.assert_allclose(switched.energy.all_data, baseline.energy.all_data)
+            np.testing.assert_allclose(switched.force.all_data, baseline.force.all_data)
+            np.testing.assert_allclose(switched.virial.all_data, baseline.virial.all_data)
+            np.testing.assert_allclose(switched.descriptor.all_data, [[2.0, 3.0], [4.0, 5.0]])
+            # Existing disk descriptor caches remain untouched on explicit model switch.
+            self.assertEqual(custom_desc_path.read_bytes(), stale_custom_bytes)
+            self.assertEqual(default_desc_path.read_text(encoding="utf-8"), "9 9\n9 9\n")
 
 
 if __name__ == "__main__":

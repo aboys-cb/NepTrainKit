@@ -50,15 +50,12 @@ from NepTrainKit.logging_config import DEFAULT_LOG_LEVEL, initialize_logging
 
 
 def _try_import_src_rc() -> None:
+    """Load compiled Qt resources on demand for GUI/UI entry points."""
     try:
         from . import src_rc  # noqa: F401
     except ModuleNotFoundError as exc:
         if exc.name != "PySide6":
             raise
-
-
-if not _is_runtime_health_check:
-    _try_import_src_rc()
 
 if is_nuitka_compiled:
     module_path = _nuitka_binary_dir

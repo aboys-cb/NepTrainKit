@@ -6,7 +6,7 @@ import numpy as np
 from PySide6.QtCore import QCoreApplication, QObject, Signal
 
 from NepTrainKit.core import MessageManager
-from NepTrainKit.core.types import Brushes
+from NepTrainKit.ui.plot_style import Brushes
 from NepTrainKit.ui.views import KitToolBarBase
 
 

@@ -9,16 +9,37 @@ from PySide6.QtWidgets import QWidget
 from NepTrainKit.core.types import CanvasMode
 
 
-def _normalize_canvas_type(canvas_type: object) -> str:
-    """Normalize backend config values into canonical backend strings."""
-    text = str(canvas_type or "").strip().lower()
-    if text in {CanvasMode.AUTO.value, "canvasmode.auto", CanvasMode.AUTO.name.lower()}:
+def normalize_canvas_type(canvas_type: object) -> str:
+    """Normalize backend config values into canonical backend strings.
+
+    Accepts :class:`CanvasMode` members, canonical backend names, and legacy
+    ``CanvasMode.<NAME>`` strings. Unknown or invalid values safely fall back
+    to :data:`CanvasMode.PYQTGRAPH`.
+    """
+    if isinstance(canvas_type, CanvasMode):
+        return canvas_type.value
+    if canvas_type is None:
+        return CanvasMode.PYQTGRAPH.value
+    try:
+        text = str(canvas_type).strip().lower()
+    except Exception:
+        return CanvasMode.PYQTGRAPH.value
+    if not text:
+        return CanvasMode.PYQTGRAPH.value
+    if "." in text:
+        prefix, suffix = text.rsplit(".", 1)
+        if prefix == "canvasmode":
+            text = suffix.strip()
+    if text in {CanvasMode.AUTO.value, CanvasMode.AUTO.name.lower()}:
         return CanvasMode.AUTO.value
-    if text in {CanvasMode.VISPY.value, "canvasmode.vispy", CanvasMode.VISPY.name.lower()}:
+    if text in {CanvasMode.VISPY.value, CanvasMode.VISPY.name.lower()}:
         return CanvasMode.VISPY.value
-    if text in {CanvasMode.PYQTGRAPH.value, "canvasmode.pyqtgraph", CanvasMode.PYQTGRAPH.name.lower()}:
+    if text in {CanvasMode.PYQTGRAPH.value, CanvasMode.PYQTGRAPH.name.lower()}:
         return CanvasMode.PYQTGRAPH.value
     return CanvasMode.PYQTGRAPH.value
+
+
+_normalize_canvas_type = normalize_canvas_type
 
 
 def _create_pyqtgraph_result_canvas(parent: QWidget | None):
@@ -55,7 +76,7 @@ def create_result_canvas(canvas_type: object, parent: QWidget | None = None) -> 
         Canvas object and fallback flag (``True`` if vispy failed and
         pyqtgraph was used instead).
     """
-    mode = _normalize_canvas_type(canvas_type)
+    mode = normalize_canvas_type(canvas_type)
     if mode == CanvasMode.VISPY.value:
         try:
             return _create_vispy_result_canvas(parent), False
@@ -73,7 +94,7 @@ def create_structure_plot(canvas_type: object, parent: QWidget | None = None) ->
         Structure plot object and fallback flag (``True`` if vispy failed and
         pyqtgraph was used instead).
     """
-    mode = _normalize_canvas_type(canvas_type)
+    mode = normalize_canvas_type(canvas_type)
     if mode == CanvasMode.VISPY.value:
         try:
             return _create_vispy_structure_plot(parent), False

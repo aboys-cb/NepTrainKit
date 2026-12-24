@@ -74,14 +74,13 @@ from NepTrainKit.config import Config
 from NepTrainKit.core.types import (
     SearchType,
     CanvasMode,
-    Brushes,
-    Pens,
     DistributionGroupMode,
     DistributionScope,
     DistributionValueView,
     DistributionSelectMode,
     DistributionCurveStyle,
 )
+from NepTrainKit.ui.plot_style import Brushes, Pens
 from NepTrainKit.core.io.base import DistributionRequest, NepPlotData
 from NepTrainKit.ui.canvas.canvas_factory import create_result_canvas, resolve_canvas_host_widget
 from NepTrainKit.ui.canvas.distribution_factory import create_distribution_plot_adapter

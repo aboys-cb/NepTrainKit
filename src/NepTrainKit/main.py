@@ -47,6 +47,10 @@ from qfluentwidgets import (
 )
 from loguru import logger
 
+from NepTrainKit import _try_import_src_rc
+
+_try_import_src_rc()
+
 from NepTrainKit.core.audit import build_training_set_audit
 from NepTrainKit.core.audit.engine import complete_structure_evidence
 from NepTrainKit.core.io.importers import ase_atoms_to_structure
@@ -96,6 +100,14 @@ def _set_macos_dock_icon(app: QApplication, icon: QIcon) -> None:
 
 
 
+def _register_gui_integrations() -> None:
+    """Register Qt-backed callbacks with the headless core package."""
+    from NepTrainKit.core.io.registry import set_dump_import_prompt_handler
+    from NepTrainKit.ui.widgets.dump_import_dialog import DumpImportDialog
+
+    set_dump_import_prompt_handler(DumpImportDialog.ask_on_gui_thread)
+
+
 class NepTrainKitMainWindow(FluentWindow):
     """Main application window providing navigation between NepTrainKit pages."""
 
@@ -109,6 +121,8 @@ class NepTrainKitMainWindow(FluentWindow):
     @timeit
     def init_ui(self) -> None:
         """Initialise interface elements and navigation."""
+        _try_import_src_rc()
+        _register_gui_integrations()
         MessageManager._createInstance(self)
         self.init_menu()
         self.init_widget()
@@ -749,6 +763,8 @@ def _load_theme_stylesheet() -> str:
 
 def configure_app(app: QApplication) -> None:
     """Apply the same theme, font, stylesheet, and translator used by the desktop app."""
+    _try_import_src_rc()
+    _register_gui_integrations()
     setThemeColor(colors.ACCENT, save=False)
     set_light_theme(app)
     app.setApplicationName("NepTrainKit")

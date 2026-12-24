@@ -15,7 +15,11 @@ from NepTrainKit.ui.messages import format_sampling_coverage
 from NepTrainKit.ui.dialogs import call_path_dialog
 from NepTrainKit.core import MessageManager
 from NepTrainKit.config import Config
-from NepTrainKit.ui.canvas.canvas_factory import create_result_canvas, resolve_canvas_host_widget
+from NepTrainKit.ui.canvas.canvas_factory import (
+    create_result_canvas,
+    normalize_canvas_type,
+    resolve_canvas_host_widget,
+)
 
 from NepTrainKit.ui.widgets import (
     GetIntMessageBox,
@@ -95,12 +99,7 @@ class NepResultPlotWidget(QWidget):
     @staticmethod
     def _canvas_mode_value(canvas_type: object) -> str:
         """Return a supported canvas mode string from config-like values."""
-        text = str(canvas_type or "").strip().lower()
-        if text in {CanvasMode.AUTO.value, "canvasmode.auto", CanvasMode.AUTO.name.lower()}:
-            return CanvasMode.AUTO.value
-        if text in {CanvasMode.VISPY.value, "canvasmode.vispy", CanvasMode.VISPY.name.lower()}:
-            return CanvasMode.VISPY.value
-        return CanvasMode.PYQTGRAPH.value
+        return normalize_canvas_type(canvas_type)
 
     @staticmethod
     def _canvas_dataset_index(canvas, axes, dataset) -> int | None:

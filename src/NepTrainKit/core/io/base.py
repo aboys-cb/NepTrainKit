@@ -47,7 +47,6 @@ from .distribution import (
     FieldSpec,
 )
 from NepTrainKit.core.types import (
-    Brushes,
     SearchType,
     NepBackend,
     get_configured_nep_backend,

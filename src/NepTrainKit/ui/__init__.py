@@ -7,3 +7,8 @@ It currently provides compatibility re-exports so existing modules can
 incrementally switch to `NepTrainKit.ui.*` imports.
 """
 
+from NepTrainKit import _is_runtime_health_check, _try_import_src_rc
+
+if not _is_runtime_health_check:
+    _try_import_src_rc()
+

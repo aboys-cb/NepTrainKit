@@ -13,8 +13,10 @@ os.environ["LOCALAPPDATA"] = str(Path(__file__).resolve().parent / "_localappdat
 
 from NepTrainKit.config import Config
 from NepTrainKit.core.io.base import NepPlotData
-from NepTrainKit.core.types import Brushes, CanvasMode, Pens
+from NepTrainKit.core.types import CanvasMode
+from NepTrainKit.ui.plot_style import Brushes, Pens
 import NepTrainKit.ui.canvas.canvas_factory as canvas_factory
+import NepTrainKit.ui.canvas.distribution_factory as distribution_factory
 import NepTrainKit.ui.canvas.vispy.canvas as vispy_canvas
 import NepTrainKit.ui.canvas.vispy.structure as vispy_structure
 
@@ -50,6 +52,54 @@ class TestCanvasFactory(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls._app = QApplication.instance() or QApplication([])
+
+    def test_normalize_canvas_type_handles_enums_legacy_and_invalid_values(self):
+        class _BrokenStr:
+            def __str__(self):
+                raise RuntimeError("unprintable")
+
+        self.assertIs(canvas_factory._normalize_canvas_type, canvas_factory.normalize_canvas_type)
+        cases = [
+            (CanvasMode.AUTO, "auto"),
+            (CanvasMode.VISPY, "vispy"),
+            (CanvasMode.PYQTGRAPH, "pyqtgraph"),
+            ("auto", "auto"),
+            ("  AUTO  ", "auto"),
+            ("CanvasMode.AUTO", "auto"),
+            ("canvasmode.auto", "auto"),
+            ("vispy", "vispy"),
+            ("VISPY", "vispy"),
+            ("CanvasMode.VISPY", "vispy"),
+            ("pyqtgraph", "pyqtgraph"),
+            ("CanvasMode.PYQTGRAPH", "pyqtgraph"),
+            ("", "pyqtgraph"),
+            (None, "pyqtgraph"),
+            ("unknown-backend", "pyqtgraph"),
+            (123, "pyqtgraph"),
+            (_BrokenStr(), "pyqtgraph"),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(canvas_factory.normalize_canvas_type(raw), expected)
+
+    def test_distribution_factory_and_nep_view_use_shared_canvas_normalizer(self):
+        from NepTrainKit.ui.views.nep import NepResultPlotWidget
+
+        self.assertEqual(NepResultPlotWidget._canvas_mode_value("CanvasMode.VISPY"), "vispy")
+        self.assertEqual(NepResultPlotWidget._canvas_mode_value("CanvasMode.AUTO"), "auto")
+        self.assertEqual(NepResultPlotWidget._canvas_mode_value("invalid"), "pyqtgraph")
+
+        with patch.object(
+            distribution_factory,
+            "normalize_canvas_type",
+            wraps=canvas_factory.normalize_canvas_type,
+        ) as normalizer:
+            adapter, fallback = distribution_factory.create_distribution_plot_adapter(
+                CanvasMode.AUTO, None
+            )
+        normalizer.assert_called_once_with(CanvasMode.AUTO)
+        self.assertEqual(type(adapter).__name__, "PyqtgraphDistributionPlot")
+        self.assertFalse(fallback)
 
     def test_create_result_canvas_pyqtgraph_default(self):
         canvas, fallback = canvas_factory.create_result_canvas(CanvasMode.PYQTGRAPH, None)

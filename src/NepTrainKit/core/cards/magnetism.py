@@ -2033,14 +2033,29 @@ class CorrelatedRandomSpinOperation(StructureOperation):
         base_moments: np.ndarray,
         field: np.ndarray,
         cone_angle: float,
-        rng: np.random.Generator,
+        rng: np.random.Generator | None = None,
     ) -> np.ndarray:
+        del rng  # Both tilt magnitude and azimuth are driven by the correlated field.
         base_hat = cls.normalize_rows(base_moments)
-        transverse = np.asarray(field, dtype=float) - np.sum(field * base_hat, axis=1)[:, None] * base_hat
-        transverse = cls.normalize_rows(transverse, fallback=np.asarray([orthonormal_frame(axis)[0] for axis in base_hat], dtype=float))
+        if len(base_hat) == 0:
+            return base_hat
+        field_arr = np.asarray(field, dtype=float)
+        transverse_vec = field_arr - np.sum(field_arr * base_hat, axis=1)[:, None] * base_hat
+        transverse_sq = np.sum(transverse_vec * transverse_vec, axis=1)
+        fallback = np.asarray(
+            [orthonormal_frame(axis)[0] for axis in base_hat],
+            dtype=float,
+        ).reshape(-1, 3)
+        transverse = cls.normalize_rows(transverse_vec, fallback=fallback)
         max_angle = max(0.0, min(float(cone_angle), 180.0))
+        if max_angle <= 0.0:
+            return base_hat
         cos_min = math.cos(math.radians(max_angle))
-        cos_theta = rng.uniform(cos_min, 1.0, size=len(base_hat))
+        # A 3D standard Gaussian field projected onto the 2D plane perpendicular
+        # to base_hat has squared norm ~ chi^2_2, so u = 1 - exp(-||f_perp||^2 / 2)
+        # is marginally Uniform(0, 1) while inheriting the field's spatial correlation.
+        u = -np.expm1(-0.5 * transverse_sq)
+        cos_theta = np.clip(1.0 - u * (1.0 - cos_min), cos_min, 1.0)
         sin_theta = np.sqrt(np.clip(1.0 - cos_theta * cos_theta, 0.0, 1.0))
         dirs = cos_theta[:, None] * base_hat + sin_theta[:, None] * transverse
         return cls.normalize_rows(dirs, fallback=base_hat)

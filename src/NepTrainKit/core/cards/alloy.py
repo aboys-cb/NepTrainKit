@@ -1711,7 +1711,10 @@ class FiniteCellAlloyOccupancyOperation(StructureOperation):
                 atoms.set_chemical_symbols(symbols.tolist())
 
                 if atoms.get_chemical_symbols() != structure.get_chemical_symbols():
-                    _invalidate_species_change_labels(atoms)
+                    _invalidate_species_change_labels(
+                        atoms,
+                        clear_species_initialization=True,
+                    )
 
                 arrangement_id = self._arrangement_id(assignments, spaces)
                 metadata = {
@@ -2269,7 +2272,10 @@ class CompositionGradientOperation(StructureOperation):
                 symbols[np.asarray(indices, dtype=int)] = assigned
             atoms.set_chemical_symbols(symbols.tolist())
             if atoms.get_chemical_symbols() != structure.get_chemical_symbols():
-                _invalidate_species_change_labels(atoms)
+                _invalidate_species_change_labels(
+                    atoms,
+                    clear_species_initialization=True,
+                )
             append_config_tag(atoms, f"CompGrad(ax={self._axis_name(axis_idx)},b={len(groups)}{seed_tag})")
             outputs.append(atoms)
         return outputs
@@ -3185,7 +3191,10 @@ def replace_atoms_with_conditions(
         new_symbols[int(idx)] = str(elem)
     new_structure.set_chemical_symbols(new_symbols)
     if new_symbols != list(symbols):
-        _invalidate_species_change_labels(new_structure)
+        _invalidate_species_change_labels(
+            new_structure,
+            clear_species_initialization=True,
+        )
     return new_structure, len(shuffled)
 
 

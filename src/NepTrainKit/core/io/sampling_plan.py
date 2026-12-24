@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from collections.abc import Hashable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from math import gcd
 from typing import Any
@@ -36,6 +36,7 @@ from NepTrainKit.core.audit.result import (
     AuditScopeKind,
     MagneticInventory,
     PhaseInventory,
+    StructureMagneticEvidence,
 )
 
 NOT_APPLICABLE_MAGNETIC_ORDER = "not_applicable"
@@ -66,6 +67,11 @@ class PhysicsSamplingPlan:
     phase_counts: tuple[tuple[str, int], ...]
     magnetic_order_counts: tuple[tuple[str, int], ...]
     source_indices: tuple[int, ...] = ()
+    magnetic_evidence: tuple[tuple[int, StructureMagneticEvidence], ...] = field(
+        default=(),
+        compare=False,
+        repr=False,
+    )
 
     @property
     def group_count(self) -> int:
@@ -77,6 +83,10 @@ class PhysicsSamplingPlan:
 
     def group_indices(self) -> dict[PhysicsSamplingStratum, list[int]]:
         return {key: list(indices) for key, indices in self.groups}
+
+    def magnetic_evidence_map(self) -> dict[int, StructureMagneticEvidence]:
+        """Return cached per-source magnetic evidence collected during planning."""
+        return dict(self.magnetic_evidence)
 
     def project(self, source_indices: Sequence[int]) -> PhysicsSamplingPlan:
         """Project a full-scope plan onto requested source rows."""
@@ -99,6 +109,7 @@ class PhysicsSamplingPlan:
                 "The cached physical partitions do not cover source structure "
                 f"{missing[0] + 1}."
             )
+        evidence_by_source = self.magnetic_evidence_map()
         classifications = tuple(
             _StructureClassification(
                 index=local_index,
@@ -106,6 +117,7 @@ class PhysicsSamplingPlan:
                 phase=stratum_by_source[source_index].phase,
                 magnetic_order=stratum_by_source[source_index].magnetic_order,
                 missing_spin=source_index in missing_sources,
+                magnetic_evidence=evidence_by_source.get(source_index),
             )
             for local_index, source_index in enumerate(requested)
         )
@@ -123,6 +135,7 @@ class _StructureClassification:
     phase: str
     magnetic_order: str
     missing_spin: bool
+    magnetic_evidence: StructureMagneticEvidence | None = None
 
 
 def structure_symbols(structure: Any) -> tuple[str, ...]:
@@ -170,6 +183,7 @@ def _classify_structure(
 
     magnetic_order = NOT_APPLICABLE_MAGNETIC_ORDER
     missing_spin = False
+    magnetic_evidence: StructureMagneticEvidence | None = None
     if spin_model:
         magnetic_evidence = analyze_structure_magnetism(
             structure,
@@ -186,6 +200,7 @@ def _classify_structure(
         phase=phase,
         magnetic_order=magnetic_order,
         missing_spin=missing_spin,
+        magnetic_evidence=magnetic_evidence,
     )
 
 
@@ -254,6 +269,14 @@ def _plan_from_classifications(
             )
         ].append(classification.index)
 
+    sources = tuple(int(index) for index in source_indices)
+    magnetic_evidence_items = tuple(
+        (int(sources[classification.index]), classification.magnetic_evidence)
+        for classification in classifications
+        if classification.magnetic_evidence is not None
+        and classification.index < len(sources)
+    )
+
     return PhysicsSamplingPlan(
         groups=tuple(
             (key, tuple(indices))
@@ -263,7 +286,8 @@ def _plan_from_classifications(
         missing_spin_indices=tuple(missing_spin),
         phase_counts=tuple(sorted(phases.items())),
         magnetic_order_counts=tuple(sorted(magnetic_orders.items())),
-        source_indices=tuple(int(index) for index in source_indices),
+        source_indices=sources,
+        magnetic_evidence=magnetic_evidence_items,
     )
 
 
@@ -345,6 +369,7 @@ def build_physics_sampling_plan_from_evidence(
             )
         magnetic_order = NOT_APPLICABLE_MAGNETIC_ORDER
         missing_spin = False
+        magnetic_evidence: StructureMagneticEvidence | None = None
         if spin_model:
             magnetic_evidence = magnetic_by_source.get(source_index)
             if magnetic_evidence is None:
@@ -359,6 +384,7 @@ def build_physics_sampling_plan_from_evidence(
                 phase=phase_partition_label(phase_evidence),
                 magnetic_order=magnetic_order,
                 missing_spin=missing_spin,
+                magnetic_evidence=magnetic_evidence,
             )
         )
     return _plan_from_classifications(
@@ -641,6 +667,39 @@ def build_result_physics_sampling_plan(
         )
     result_data._physics_sampling_full_plan_cache = (memory_key, full_plan)
     return full_plan.project(requested_sources)
+
+
+def load_result_magnetic_inventory(
+    result_data: Any,
+    source_indices: Sequence[int],
+) -> MagneticInventory | None:
+    """Load a persisted MagneticInventory when it covers the requested scope."""
+    structure_data = getattr(result_data, "structure", None)
+    all_structures = getattr(structure_data, "all_data", None)
+    if structure_data is None or all_structures is None:
+        return None
+    scope, indexed_structures = resolve_audit_scope(
+        result_data,
+        AuditScopeKind.ACTIVE,
+    )
+    active_sources = tuple(int(index) for index, _structure in indexed_structures)
+    requested_sources = tuple(int(index) for index in source_indices)
+    if not set(requested_sources).issubset(active_sources):
+        return None
+    persistent = _persistent_sampling_cache(result_data, scope)
+    if persistent is None:
+        return None
+    magnetic_inventory = persistent.load_magnetic(
+        schema_version=MAGNETIC_SCHEMA_VERSION,
+        method_id=MAGNETIC_METHOD_ID,
+        analysis_strategy=MAGNETIC_ANALYSIS_STRATEGY,
+    )
+    if magnetic_inventory is None or not _magnetic_inventory_covers(
+        magnetic_inventory,
+        active_sources,
+    ):
+        return None
+    return magnetic_inventory
 
 
 def _allocate_even(

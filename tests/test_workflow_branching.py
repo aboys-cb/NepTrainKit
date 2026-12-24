@@ -1540,3 +1540,133 @@ def test_page_rejects_shared_downstream_after_unmerged_fork():
     assert downstream.run_outcome == "idle"
     assert "without Merge" in message.call_args.args[0]
     _dispose(page)
+
+
+def test_clipboard_paste_is_transactional_on_validation_failure():
+    import json
+
+    _app()
+    page = MakeDataWidget()
+    existing = page.add_card("SuperCellCard", at_workflow_root=True)
+    assert existing is not None
+    page._workflow_dirty = False
+
+    bad_payload = {
+        "workflow_schema": 2,
+        "cards": [
+            {"class": "PerturbCard", "check_state": True, "params": {"max_num": 5}},
+            {"class": "CellStrainCard", "check_state": "false", "params": {"bogus": 1}},
+        ],
+    }
+    QApplication.clipboard().setText(json.dumps(bad_payload))
+    with patch("NepTrainKit.ui.pages.makedata.MessageManager.send_warning_message") as warning:
+        page.paste_card_config_from_clipboard()
+
+    warning.assert_called_once()
+    assert page.workspace_card_widget.cards == [existing]
+    assert page._workflow_dirty is False
+
+    bad_schema_payload = {
+        "workflow_schema": 999,
+        "cards": [{"class": "PerturbCard", "check_state": True, "params": {}}],
+    }
+    QApplication.clipboard().setText(json.dumps(bad_schema_payload))
+    with patch("NepTrainKit.ui.pages.makedata.MessageManager.send_warning_message") as warning:
+        page.paste_card_config_from_clipboard()
+
+    warning.assert_called_once()
+    assert page.workspace_card_widget.cards == [existing]
+    assert page._workflow_dirty is False
+    _dispose(page)
+
+
+def test_import_file_preserves_existing_workspace_when_any_card_fails(tmp_path):
+    import json
+
+    _app()
+    page = MakeDataWidget()
+    existing = page.add_card("SuperCellCard", at_workflow_root=True)
+    assert existing is not None
+    page._workflow_dirty = False
+
+    bad_file = tmp_path / "bad_workflow.json"
+    bad_file.write_text(
+        json.dumps(
+            {
+                "workflow_schema": 2,
+                "cards": [
+                    {"class": "PerturbCard", "check_state": True, "params": {"max_num": 5}},
+                    {"class": "SuperCellCard", "check_state": True, "params": {"max_atoms": -10}},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with patch("NepTrainKit.ui.pages.makedata.MessageManager.send_warning_message") as warning:
+        page.parse_card_config(str(bad_file))
+
+    warning.assert_called_once()
+    assert page.workspace_card_widget.cards == [existing]
+    assert page._workflow_dirty is False
+
+    # Also verify runtime from_dict failure on the second card rolls back card #1
+    # without clearing the existing workspace.
+    good_file = tmp_path / "failing_deserialise.json"
+    good_file.write_text(
+        json.dumps(
+            {
+                "workflow_schema": 2,
+                "cards": [
+                    {"class": "PerturbCard", "check_state": True, "params": {"max_num": 5}},
+                    {"class": "CellStrainCard", "check_state": True, "params": {}},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with (
+        patch.object(CellStrainCard, "from_dict", side_effect=RuntimeError("boom")),
+        patch("NepTrainKit.ui.pages.makedata.MessageManager.send_error_message") as error,
+    ):
+        page.parse_card_config(str(good_file))
+
+    error.assert_called_once()
+    assert "CellStrainCard" in error.call_args.args[0]
+    assert page.workspace_card_widget.cards == [existing]
+    assert page._workflow_dirty is False
+    _dispose(page)
+
+
+def test_clipboard_paste_supports_valid_legacy_workflow_atomically():
+    import json
+
+    _app()
+    page = MakeDataWidget()
+    legacy_payload = {
+        "workflow_schema": 1,
+        "cards": [
+            {
+                "class": "SuperCellCard",
+                "check_state": True,
+                "super_scale_condition": [2, 2, 1],
+            },
+            {
+                "class": "PerturbCard",
+                "check_state": True,
+                "scaling_condition": [0.15],
+                "num_condition": [4],
+            },
+        ],
+    }
+    QApplication.clipboard().setText(json.dumps(legacy_payload))
+    with patch("NepTrainKit.ui.pages.makedata.MessageManager.send_success_message") as success:
+        page.paste_card_config_from_clipboard()
+
+    success.assert_called_once()
+    assert [card.__class__.__name__ for card in page.workspace_card_widget.cards] == [
+        "SuperCellCard",
+        "PerturbCard",
+    ]
+    assert page.workspace_card_widget.cards[0].get_params().super_scale == (2, 2, 1)
+    assert page.workspace_card_widget.cards[1].get_params().max_num == 4
+    _dispose(page)

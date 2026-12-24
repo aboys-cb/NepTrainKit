@@ -1,41 +1,79 @@
-"""Command line interface for running exported Make Dataset workflows.
+"""Command line interface for NepTrainKit headless subcommands.
 
 The graphical application remains the default entry point. Only when the first
-argument names the ``workflow`` subcommand does this module take over, so
-``NepTrainKit`` and ``nepkit`` keep launching the GUI exactly as before.
+argument names a recognised subcommand (``workflow`` or ``validate``) does this
+module take over, so ``NepTrainKit`` and ``nepkit`` keep launching the GUI
+exactly as before.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 from typing import Any
 
 from .core.cards.errors import CardOperationError
-from .core.workflow import WorkflowError, WorkflowRun, load_workflow
+from .core.workflow import (
+    WorkflowError,
+    WorkflowRun,
+    load_workflow,
+    validate_workflow,
+)
 
-__all__ = ["main", "run_cli"]
+__all__ = ["main", "run_cli", "run_validate_cli", "run_workflow_cli"]
 
 PROG = "nepkit workflow"
-SUBCOMMANDS = frozenset({"workflow"})
+SUBCOMMANDS = frozenset({"workflow", "validate"})
 OUTPUT_FORMAT = "extxyz"
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the workflow CLI and return a process exit code."""
+    """Run the NepTrainKit CLI and return a process exit code."""
     return run_cli(argv)
 
 
 def run_cli(argv: list[str] | None = None) -> int:
+    """Dispatch top-level ``nepkit`` CLI subcommands.
+
+    - ``nepkit validate ...`` forwards to :mod:`NepTrainKit.core.validation.cli`
+      while preserving its 0/1/2 exit codes.
+    - ``nepkit workflow ...`` (or a direct workflow subcommand like
+      ``run_cli(["run", ...])``) runs the headless workflow CLI.
+    """
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] == "validate":
+        return run_validate_cli(args[1:])
+    return run_workflow_cli(args)
+
+
+def run_validate_cli(argv: list[str] | None = None) -> int:
+    """Forward ``nepkit validate ...`` to :mod:`NepTrainKit.core.validation.cli`."""
+    from .core.validation.cli import main as validation_main
+
+    args = list(sys.argv[1:] if argv is None else argv)
+    try:
+        code = validation_main(args)
+    except SystemExit as exc:
+        if exc.code is None:
+            return 0
+        if isinstance(exc.code, int):
+            return exc.code
+        print(exc.code, file=sys.stderr)
+        return 1
+    return 0 if code is None else int(code)
+
+
+def run_workflow_cli(argv: list[str] | None = None) -> int:
     """Dispatch ``workflow`` subcommands.
 
     ``argv`` may either start at the subcommand or repeat the ``workflow``
-    token, so both ``nepkit workflow run ...`` and ``run_cli(["run", ...])``
+    token, so both ``nepkit workflow run ...`` and ``run_workflow_cli(["run", ...])``
     behave the same.
     """
     args = list(sys.argv[1:] if argv is None else argv)
-    while args and args[0] in SUBCOMMANDS:
+    while args and args[0] == "workflow":
         args.pop(0)
     parser = _build_parser()
     try:
@@ -48,10 +86,15 @@ def run_cli(argv: list[str] | None = None) -> int:
     try:
         if namespace.command == "preview":
             return _preview(namespace)
+        if namespace.command == "validate":
+            return _validate(namespace)
         if namespace.command == "run":
             return _run(namespace)
     except (WorkflowError, CardOperationError) as exc:
         _fail(str(exc))
+        return 2
+    except json.JSONDecodeError as exc:
+        _fail(f"invalid JSON at line {exc.lineno}, column {exc.colno}: {exc.msg}")
         return 2
     except FileNotFoundError as exc:
         # A card may raise this for a missing model file with its own wording and
@@ -76,9 +119,9 @@ def run_cli(argv: list[str] | None = None) -> int:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=PROG,
-        description="Run or inspect a workflow exported from the Make Dataset workbench.",
+        description="Run, validate, or inspect a workflow exported from the Make Dataset workbench.",
     )
-    subparsers = parser.add_subparsers(dest="command", metavar="{preview,run}")
+    subparsers = parser.add_subparsers(dest="command", metavar="{preview,validate,run}")
 
     preview = subparsers.add_parser(
         "preview",
@@ -91,9 +134,25 @@ def _build_parser() -> argparse.ArgumentParser:
         help="input structure file; omit to see whether it is required",
     )
 
+    validate = subparsers.add_parser(
+        "validate",
+        help="validate workflow schema, cards, and parameters without running it",
+    )
+    validate.add_argument("workflow", help="exported workflow JSON file")
+    validate.add_argument(
+        "--json",
+        action="store_true",
+        help="print machine-readable JSON validation report",
+    )
+
     run = subparsers.add_parser("run", help="execute a workflow and write structures")
     run.add_argument("workflow", help="exported workflow JSON file")
-    run.add_argument("-i", "--input", required=True, help="input structure file")
+    run.add_argument(
+        "-i",
+        "--input",
+        default=None,
+        help="input structure file (required unless the workflow generates its own structures)",
+    )
     run.add_argument("-o", "--output", help="destination file (default: stdout summary only)")
     run.add_argument(
         "--card",
@@ -115,7 +174,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="only report errors",
     )
 
-    for subparser in (preview, run):
+    for subparser in (preview, validate, run):
         subparser.add_argument(
             "-v",
             "--verbose",
@@ -169,13 +228,59 @@ def _preview(namespace: argparse.Namespace) -> int:
     return 0
 
 
+def _validate(namespace: argparse.Namespace) -> int:
+    report = validate_workflow(Path(namespace.workflow))
+
+    if namespace.json:
+        payload = {"workflow": str(namespace.workflow), **report.to_dict()}
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return 0 if report.valid else 2
+
+    print(f"workflow: {namespace.workflow}")
+    print(f"status: {'valid' if report.valid else 'invalid'}")
+    if report.schema is not None:
+        version_suffix = (
+            f" (saved by {report.software_version})"
+            if report.software_version
+            else ""
+        )
+        print(f"schema: {report.schema}{version_suffix}")
+    if report.valid:
+        print(f"stages: {len(report.stages)}")
+        width = max((len(stage.card_class) for stage in report.stages), default=0)
+        for stage in report.stages:
+            print(f"  {stage.index:>2}. {stage.card_class:<{width}}  {stage.kind}")
+        if report.requires_input:
+            print("input: required")
+        else:
+            print("input: not required (this workflow generates its own structures)")
+    if report.errors:
+        print(f"errors: {len(report.errors)}")
+        for issue in report.errors:
+            card_prefix = f" ({issue.card})" if issue.card else ""
+            print(f"  - [{issue.code}] {issue.path}{card_prefix}: {issue.message}")
+    if report.warnings:
+        print(f"warnings: {len(report.warnings)}")
+        for issue in report.warnings:
+            card_prefix = f" ({issue.card})" if issue.card else ""
+            print(f"  - [{issue.code}] {issue.path}{card_prefix}: {issue.message}")
+    return 0 if report.valid else 2
+
+
 def _run(namespace: argparse.Namespace) -> int:
     run: WorkflowRun = load_workflow(Path(namespace.workflow))
-    structures = _read_structures(namespace.input)
+    requires_input = run.requires_input()
 
-    if not structures:
-        _fail(f"{namespace.input} contains no structures")
+    if namespace.input:
+        structures = _read_structures(namespace.input)
+        if not structures:
+            _fail(f"{namespace.input} contains no structures")
+            return 2
+    elif requires_input:
+        _fail("this workflow requires an input structure file (-i/--input)")
         return 2
+    else:
+        structures = []
 
     # Cards pull in NepTrainKit.config, which re-applies the saved level.
     _configure_logging(getattr(namespace, "verbose", False))

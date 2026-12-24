@@ -1689,15 +1689,3 @@ class MakeDataWidget(QWidget):
                 self.tr("Added {count} card configuration(s).").format(count=len(staged_widgets))
             )
         return True
-
-
-if __name__ == "__main__":
-    import sys
-    app = QApplication(sys.argv)
-    from NepTrainKit.core import Config
-    Config()
-
-    window = MakeDataWidget()
-    window.resize( 800,600)
-    window.show()
-    sys.exit(app.exec())

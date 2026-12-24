@@ -130,6 +130,17 @@ class SettingsWidget(ScrollArea):
             parent=self.personal_group
         )
 
+        opengl_software = bool(Config.getboolean("widget", "opengl_software", False))
+        self.opengl_software_card = SwitchSettingCard(
+            FluentIcon.BRUSH,
+            self.tr("Software OpenGL rendering"),
+            self.tr(
+                "Use software OpenGL fallback for remote desktop or unsupported GPUs (restart required)"
+            ),
+            parent=self.plot_group,
+        )
+        self.opengl_software_card.setValue(opengl_software)
+
         language_config = normalize_language(Config.get("ui", "language", "auto"))
         self.language_card = SettingCard(
             FluentIcon.SETTING,
@@ -532,6 +543,7 @@ class SettingsWidget(ScrollArea):
         self.expand_layout.addWidget(self.personal_group)
         # add plot setting cards into group before adding to layout
         self.plot_group.addSettingCard(self.canvas_card)
+        self.plot_group.addSettingCard(self.opengl_software_card)
         self.plot_group.addSettingCard(self.optimization_forces_card)
         self.plot_group.addSettingCard(self.edge_color_card)
         self.plot_group.addSettingCard(self.face_color_card)
@@ -563,6 +575,9 @@ class SettingsWidget(ScrollArea):
             Hooks persist user choices into the ``Config`` store.
         """
         self.canvas_card.optionChanged.connect(self._on_canvas_mode_changed)
+        self.opengl_software_card.checkedChanged.connect(
+            lambda state: Config.set("widget", "opengl_software", state)
+        )
         self.radius_coefficient_Card.valueChanged.connect(lambda value:Config.set("widget","radius_coefficient",value))
         self.optimization_forces_card.optionChanged.connect(lambda option:Config.set("widget","forces_data",option ))
         self.language_combo.currentIndexChanged.connect(self._on_language_changed)

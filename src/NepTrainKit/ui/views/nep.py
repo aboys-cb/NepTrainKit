@@ -31,7 +31,6 @@ from NepTrainKit.ui.widgets import (
     EditInfoMessageBox,
     ShiftEnergyMessageBox,
     DFTD3MessageBox,
-    DistributionInspectorMessageBox,
     TrainingOverlayDialog,
 )
 from NepTrainKit.core.types import SearchType, CanvasMode
@@ -89,7 +88,6 @@ class NepResultPlotWidget(QWidget):
         canvas_type = Config.get("widget", "canvas_type", CanvasMode.AUTO)
 
         self.last_figure_num = None
-        self._distribution_inspector = None
         self._canvas_fallback_warned = False
         self._vispy_unavailable = False
         self._large_dataset_vispy_override = None
@@ -341,17 +339,6 @@ class NepResultPlotWidget(QWidget):
         self.tool_bar.editInfoSignal.connect(self.edit_structure_info)
         self.tool_bar.forceBalanceSignal.connect(self.check_force_balance)
         self.tool_bar.wardSelectionSignal.connect(self.select_by_ward_residual)
-
-    def closeEvent(self, event):
-        """Ensure auxiliary non-modal inspectors are closed with this widget."""
-        dlg = getattr(self, "_distribution_inspector", None)
-        if dlg is not None:
-            try:
-                dlg.close()
-            except Exception:
-                pass
-            self._distribution_inspector = None
-        super().closeEvent(event)
 
     def find_non_physical_structures(self):
         """Launch a background scan for structures that violate distance constraints."""
@@ -930,61 +917,6 @@ class NepResultPlotWidget(QWidget):
         if current:
             self.canvas.select_index(current, True)
         self.canvas.select_index(indices, False)
-
-    def show_distribution_inspector(self):
-        """Open the unified audit distribution explorer when available."""
-        if hasattr(self._parent, "open_training_set_distribution"):
-            self._parent.open_training_set_distribution()
-            return
-        data = self.canvas.nep_result_data
-        if data is None:
-            MessageManager.send_info_message("NEP data has not been loaded yet!")
-            return
-        dlg = self._distribution_inspector
-        need_recreate = True
-        if dlg is not None:
-            try:
-                need_recreate = getattr(dlg, "_data", None) is not data
-            except RuntimeError:
-                need_recreate = True
-
-        if need_recreate:
-            if dlg is not None:
-                try:
-                    dlg.close()
-                except Exception:
-                    pass
-            host_parent = self._parent if isinstance(self._parent, QWidget) else self
-            dlg = DistributionInspectorMessageBox(
-                parent=host_parent,
-                data=data,
-                run_analysis_callback=lambda req: self._run_distribution_analysis_task(data, req),
-                apply_selection_callback=lambda indices, mode: self._apply_distribution_selection(data, indices, mode),
-                canvas_type=str(Config.get("widget", "canvas_type", CanvasMode.PYQTGRAPH.value)),
-            )
-            dlg.setWindowModality(Qt.WindowModality.NonModal)
-            dlg.setModal(False)
-            dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
-            self._distribution_inspector = dlg
-            try:
-                host_parent.destroyed.connect(lambda *_: dlg.close())
-            except Exception:
-                pass
-
-            # Place inspector near the right side of the parent to avoid covering center plot.
-            try:
-                host = host_parent
-                if host is not None:
-                    geo = host.frameGeometry()
-                    x = geo.x() + max(20, geo.width() - dlg.width() - 24)
-                    y = geo.y() + 72
-                    dlg.move(x, y)
-            except Exception:
-                pass
-
-        dlg.show()
-        dlg.raise_()
-        dlg.activateWindow()
 
     def inverse_select(self):
         """Invert the current structure selection on the canvas."""

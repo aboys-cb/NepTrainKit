@@ -25,6 +25,12 @@ from qfluentwidgets.components.widgets.card_widget import CardSeparator, SimpleC
 from NepTrainKit.core import CardManager, MessageManager
 from NepTrainKit.core.card_manager import build_card_metadata
 from NepTrainKit.core.cards.operation import DatasetOperation, GeneratorOperation, StructureOperation
+from NepTrainKit.core.cards.params import (
+    CARD_ENVELOPE_KEYS,
+    has_legacy_migration,
+    migrate_card_params,
+    params_from_dict,
+)
 from NepTrainKit.core.io.atomic import atomic_text_output
 from NepTrainKit.core.magnetism import prepare_magnetic_extxyz_export
 from NepTrainKit.core.workflow import CARD_REGISTRY, card_operation_type
@@ -1052,6 +1058,40 @@ class MakeDataCard(MakeDataCardWidget):
 
     def set_params(self, params) -> None:
         """Apply UI-independent operation parameters to the card widgets."""
+
+    def _deserialize_params(
+        self,
+        params_cls: type,
+        data_dict: dict[str, Any],
+    ) -> tuple[Any, tuple[str, ...], bool]:
+        """Deserialize current or legacy card parameters via ``core.cards.params``."""
+        if (
+            isinstance(data_dict, dict)
+            and data_dict.get("params") is None
+            and not has_legacy_migration(params_cls)
+            and not any(
+                key not in CARD_ENVELOPE_KEYS and key != "params"
+                for key in data_dict
+            )
+        ):
+            return params_from_dict(params_cls, {}), (), False
+        migrated_params, warnings, was_migrated = migrate_card_params(
+            params_cls,
+            data_dict,
+            card_name=type(self).__name__,
+            allow_flat_empty=True,
+        )
+        return params_from_dict(params_cls, migrated_params), warnings, was_migrated
+
+    def restore_params_from_dict(
+        self,
+        params_cls: type,
+        data_dict: dict[str, Any],
+    ) -> Any:
+        """Deserialize parameters from ``data_dict`` and apply them via ``set_params``."""
+        params, _warnings, _migrated = self._deserialize_params(params_cls, data_dict)
+        self.set_params(params)
+        return params
 
     def create_operation(self):
         """Build the registered operation for a built-in card."""

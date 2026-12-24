@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import itertools
-
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QAbstractItemView, QHBoxLayout, QHeaderView, QVBoxLayout, QWidget
 from qfluentwidgets import CaptionLabel, CheckBox, ComboBox, PushButton, TableWidget
@@ -443,41 +441,11 @@ class RandomSlabCard(MakeDataCard):
         data["params"] = params_to_dict(self.get_params())
         return data
 
-    @staticmethod
-    def _legacy_planes(data) -> tuple[tuple[int, int, int], ...]:
-        ranges = []
-        for key, default in (("h_range", (0, 1, 1)), ("k_range", (0, 1, 1)), ("l_range", (1, 3, 1))):
-            values = tuple(data.get(key, default))
-            if len(values) != 3:
-                raise ValueError(f"{key} must contain start, stop, and step")
-            start, stop, step = (int(value) for value in values)
-            if start > stop:
-                start, stop = stop, start
-            ranges.append(
-                RandomSlabOperation._inclusive_integer_range(
-                    (start, stop, step), code="surface-slab-legacy-range", label=key, minimum=-20
-                )
-            )
-        planes = [hkl for hkl in itertools.product(*ranges) if hkl != (0, 0, 0)]
-        return RandomSlabOperation.canonical_hkl_list(planes)
-
     def from_dict(self, data_dict):
         super().from_dict(data_dict)
-        raw = dict(data_dict.get("params") or {})
-        source = raw if raw else data_dict
-        legacy = "hkl_list" not in source and any(key in source for key in ("h_range", "k_range", "l_range"))
-        defaults = RandomSlabParams()
-        planes = self._legacy_planes(source) if legacy else source.get("hkl_list", defaults.hkl_list)
-        params = RandomSlabParams(
-            hkl_list=planes,
-            layer_range=tuple(source.get("layer_range", defaults.layer_range)),
-            vacuum_range=tuple(source.get("vacuum_range", defaults.vacuum_range)),
-            normal_pbc=bool(source.get("normal_pbc", defaults.normal_pbc)),
-            max_outputs=source.get("max_outputs", defaults.max_outputs),
-            max_generated_atoms=source.get("max_generated_atoms", defaults.max_generated_atoms),
-        )
+        params, warnings, _migrated = self._deserialize_params(RandomSlabParams, data_dict)
         self.set_params(params)
-        if legacy:
+        if any("migrated legacy h/k/l ranges" in warning for warning in warnings):
             message = self.tr(
                 "This saved card used h/k/l ranges. They were converted to the visible plane list, reduced, "
                 "and deduplicated; review the list before running."

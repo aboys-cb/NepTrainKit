@@ -1,8 +1,6 @@
 """Thin UI for linked structural and spin-response grids."""
 
 
-import math
-
 from qfluentwidgets import CaptionLabel, CheckBox, ComboBox, LineEdit
 
 from NepTrainKit.core import CardManager
@@ -23,23 +21,6 @@ from NepTrainKit.ui.widgets import (
 
 def _scaled_scan_text(text: str, factor: float) -> str:
     return ",".join(f"{float(item.strip()) * factor:.12g}" for item in text.split(",") if item.strip())
-
-
-def _legacy_shear_direction(axis) -> tuple[float, float, float]:
-    """Reproduce the hidden shear-direction choice used by legacy workflows."""
-    values = [float(value) for value in axis]
-    norm = math.sqrt(sum(value * value for value in values))
-    if norm <= 1.0e-12:
-        return (0.0, 1.0, 0.0)
-    x, y, z = (value / norm for value in values)
-    reference = (1.0, 0.0, 0.0) if abs(x) < 0.9 else (0.0, 1.0, 0.0)
-    cross = (
-        y * reference[2] - z * reference[1],
-        z * reference[0] - x * reference[2],
-        x * reference[1] - y * reference[0],
-    )
-    cross_norm = math.sqrt(sum(value * value for value in cross))
-    return tuple(value / cross_norm for value in cross)
 
 
 @CardManager.register_card
@@ -339,17 +320,12 @@ class MagnetoelasticResponseCard(MakeDataCard):
         super().from_dict(data_dict)
         self.legacy_notice.clear()
         self.legacy_notice.hide()
-        raw_params = dict(data_dict.get("params", {}))
-        legacy = bool(raw_params) and (
-            "shear_direction" not in raw_params or "bain_axis" not in raw_params
+        params, warnings, _migrated = self._deserialize_params(
+            MagnetoelasticResponseParams,
+            data_dict,
         )
-        if "shear_direction" not in raw_params:
-            raw_params["shear_direction"] = _legacy_shear_direction(
-                raw_params.get("strain_axis", (0.0, 0.0, 1.0))
-            )
-        raw_params.setdefault("bain_axis", "c")
-        self.set_params(MagnetoelasticResponseParams(**raw_params))
-        if legacy:
+        self.set_params(params)
+        if warnings:
             migration_message = self.tr(
                 "Legacy workflow loaded: spin probes now rotate about the saved Cartesian axis. Verify old and new response data before combining them."
             )

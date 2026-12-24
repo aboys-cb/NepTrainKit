@@ -597,6 +597,4 @@ class FiniteCellAlloyOccupancyCard(MakeDataCard):
 
     def from_dict(self, data_dict):
         super().from_dict(data_dict)
-        raw = dict(data_dict.get("params") or {})
-        params = FiniteCellAlloyOccupancyParams(**raw) if raw else FiniteCellAlloyOccupancyParams()
-        self.set_params(params)
+        self.restore_params_from_dict(FiniteCellAlloyOccupancyParams, data_dict)

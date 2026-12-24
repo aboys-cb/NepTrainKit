@@ -413,4 +413,4 @@ class SOCTextureResponseCard(MakeDataCard):
 
     def from_dict(self, data_dict):
         super().from_dict(data_dict)
-        self.set_params(TextureMagneticResponseParams(**data_dict.get("params", {})))
+        self.restore_params_from_dict(TextureMagneticResponseParams, data_dict)

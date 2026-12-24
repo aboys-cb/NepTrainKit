@@ -449,23 +449,4 @@ class FoldedHelixCard(MakeDataCard):
 
     def from_dict(self, data_dict):
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        if raw_params:
-            params = FoldedHelixParams(**raw_params)
-        else:
-            params = FoldedHelixParams(
-                layer_axis=data_dict.get("layer_axis", [0.0, 0.0, 1.0]),
-                plane_normal=data_dict.get("plane_normal", [0.0, 0.0, 1.0]),
-                layer_tolerance=data_dict.get("layer_tolerance", [0.05])[0],
-                half_period_mode=data_dict.get("half_period_mode", "Auto from layer count"),
-                half_period_layers=data_dict.get("half_period_layers", [2, 4, 1]),
-                angle_step_range=data_dict.get("angle_step_range", [15.0, 45.0, 15.0]),
-                phase_range=data_dict.get("phase_range", [0.0, 0.0, 15.0]),
-                sequence_mode=data_dict.get("sequence_mode", "Clockwise then counterclockwise"),
-                magnitude_source=data_dict.get("magnitude_source", "Existing initial magmoms"),
-                magmom_map=data_dict.get("magmom_map", ""),
-                default_moment=data_dict.get("default_moment", [0.0])[0],
-                apply_elements=data_dict.get("apply_elements", ""),
-                max_outputs=data_dict.get("max_outputs", [100])[0],
-            )
-        self.set_params(params)
+        self.restore_params_from_dict(FoldedHelixParams, data_dict)

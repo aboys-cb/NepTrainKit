@@ -368,25 +368,4 @@ class RandomOccupancyCard(MakeDataCard):
 
     def from_dict(self, data_dict):
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        if raw_params:
-            params = RandomOccupancyParams(
-                source=raw_params.get("source", "Auto (Comp tag)"),
-                manual=raw_params.get("manual", ""),
-                mode=raw_params.get("mode", "Exact"),
-                samples=raw_params.get("samples", 1),
-                group_filter=raw_params.get("group_filter", ""),
-                use_seed=raw_params.get("use_seed", False),
-                seed=raw_params.get("seed", 0),
-            )
-        else:
-            params = RandomOccupancyParams(
-                source=data_dict.get("source", "Auto (Comp tag)"),
-                manual=data_dict.get("manual", ""),
-                mode=data_dict.get("mode", "Exact"),
-                samples=data_dict.get("samples", [1])[0],
-                group_filter=data_dict.get("group_filter", ""),
-                use_seed=data_dict.get("use_seed", False),
-                seed=data_dict.get("seed", [0])[0],
-            )
-        self.set_params(params)
+        self.restore_params_from_dict(RandomOccupancyParams, data_dict)

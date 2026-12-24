@@ -363,17 +363,12 @@ class OrderedAlloyPrototypeCard(MakeDataCard):
 
     def from_dict(self, data_dict):
         super().from_dict(data_dict)
-        raw = dict(data_dict.get("params") or {})
-        legacy_expansion = any(key in raw for key in ("auto_supercell", "max_atoms", "rep"))
-        for key in ("auto_supercell", "max_atoms", "rep"):
-            raw.pop(key, None)
-        if raw:
-            raw["a_range"] = tuple(raw.get("a_range", [3.75, 3.75, 0.1]))
-            params = OrderedAlloyPrototypeParams(**raw)
-        else:
-            params = OrderedAlloyPrototypeParams()
+        params, warnings, _migrated = self._deserialize_params(
+            OrderedAlloyPrototypeParams,
+            data_dict,
+        )
         self.set_params(params)
-        if legacy_expansion:
+        if warnings:
             migration_message = self.tr(
                 "This saved Ordered Alloy Prototype used the removed expansion settings. "
                 "They were ignored; add a Super Cell card after it to restore the intended cell size."

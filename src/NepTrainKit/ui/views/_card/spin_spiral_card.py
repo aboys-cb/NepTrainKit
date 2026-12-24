@@ -7,7 +7,6 @@ from qfluentwidgets import BodyLabel, CheckBox, ComboBox, ToolTipFilter, ToolTip
 from NepTrainKit.core import CardManager
 from NepTrainKit.core.cards.magnetism import (
     SpinSpiralParams,
-    coerce_scan_triplet,
     suggest_supercell_multipliers,
 )
 from NepTrainKit.core.cards.operation import params_to_dict
@@ -26,7 +25,6 @@ class SpinSpiralCard(MakeDataCard):
     contributors = [
         {"name": "NepTrainKit", "role": "author"},
     ]
-    _coerce_scan_triplet = staticmethod(coerce_scan_triplet)
     _suggest_supercell_multipliers = staticmethod(suggest_supercell_multipliers)
 
     def __init__(self, parent=None):
@@ -355,25 +353,4 @@ class SpinSpiralCard(MakeDataCard):
 
     def from_dict(self, data_dict):
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        if raw_params:
-            params = SpinSpiralParams(**raw_params)
-        else:
-            params = SpinSpiralParams(
-                axis=data_dict.get("axis", [0.0, 0.0, 1.0]),
-                spiral_parameter_mode=data_dict.get("spiral_parameter_mode", "Period (L_D)"),
-                period_range=data_dict.get("period_range", [20.0, 40.0, 10.0]),
-                angle_gradient_range=data_dict.get("angle_gradient_range", [18.0, 18.0, 1.0]),
-                phase_range=data_dict.get("phase_range", [0.0, 0.0, 15.0]),
-                mz=self._coerce_scan_triplet(data_dict.get("mz", [0.0, 0.0, 0.1]), default_step=0.1),
-                chirality=data_dict.get("chirality", "Both"),
-                phase_mode=data_dict.get("phase_mode", "Continuous by position"),
-                layer_tolerance=data_dict.get("layer_tolerance", [0.05])[0],
-                only_commensurate_periods=data_dict.get("only_commensurate_periods", False),
-                magnitude_source=data_dict.get("magnitude_source", "Existing initial magmoms"),
-                magmom_map=data_dict.get("magmom_map", ""),
-                default_moment=data_dict.get("default_moment", [0.0])[0],
-                apply_elements=data_dict.get("apply_elements", ""),
-                max_outputs=data_dict.get("max_outputs", [100])[0],
-            )
-        self.set_params(params)
+        self.restore_params_from_dict(SpinSpiralParams, data_dict)

@@ -243,29 +243,12 @@ class CrystalPrototypeBuilderCard(MakeDataCard):
 
     def from_dict(self, data_dict):
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        if raw_params:
-            raw_params = dict(raw_params)
-            legacy_expansion = any(
-                key in raw_params for key in ("auto_supercell", "max_atoms", "rep")
-            )
-            for key in ("auto_supercell", "max_atoms", "rep"):
-                raw_params.pop(key, None)
-            raw_params["a_range"] = tuple(raw_params.get("a_range", [3.6, 3.6, 0.1]))
-            params = CrystalPrototypeBuilderParams(**raw_params)
-        else:
-            legacy_expansion = any(
-                key in data_dict for key in ("auto_supercell", "max_atoms", "rep")
-            )
-            params = CrystalPrototypeBuilderParams(
-                lattice=data_dict.get("lattice", "fcc"),
-                element=data_dict.get("element", "Cu"),
-                a_range=tuple(data_dict.get("a_range", [3.6, 3.6, 0.1])),
-                covera=data_dict.get("covera", [1.633])[0],
-                max_outputs=data_dict.get("max_outputs", [200])[0],
-            )
+        params, warnings, _migrated = self._deserialize_params(
+            CrystalPrototypeBuilderParams,
+            data_dict,
+        )
         self.set_params(params)
-        if legacy_expansion:
+        if warnings:
             migration_message = self.tr(
                 "This saved Crystal Prototype Builder used the removed expansion settings. "
                 "They were ignored; add a Super Cell card after it to restore the intended cell size."

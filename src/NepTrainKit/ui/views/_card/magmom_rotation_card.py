@@ -282,19 +282,4 @@ class MagneticMomentRotationCard(MakeDataCard):
 
     def from_dict(self, data_dict):
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        if raw_params:
-            params = MagneticMomentRotationParams(**raw_params)
-        else:
-            params = MagneticMomentRotationParams(
-                elements=data_dict.get("elements", ""),
-                max_angle=data_dict.get("max_angle", [10.0])[0],
-                num_structures=data_dict.get("num_structures", [5])[0],
-                lift_scalar=data_dict.get("lift_scalar", True),
-                axis=data_dict.get("axis", [0.0, 0.0, 1.0]),
-                disturb_magnitude=data_dict.get("disturb_magnitude", True),
-                magnitude_factor=data_dict.get("magnitude_factor", [0.95, 1.05]),
-                use_seed=data_dict.get("use_seed", False),
-                seed=data_dict.get("seed", [0])[0],
-            )
-        self.set_params(params)
+        self.restore_params_from_dict(MagneticMomentRotationParams, data_dict)

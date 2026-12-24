@@ -366,14 +366,4 @@ class CompositionGradientCard(MakeDataCard):
 
     def from_dict(self, data_dict):
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        if raw_params:
-            normalized = dict(raw_params)
-            normalized.setdefault(
-                "target_mode",
-                "listed" if normalized.get("target_elements") else "all",
-            )
-            params = CompositionGradientParams(**normalized)
-        else:
-            params = CompositionGradientParams()
-        self.set_params(params)
+        self.restore_params_from_dict(CompositionGradientParams, data_dict)

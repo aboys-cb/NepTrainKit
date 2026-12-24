@@ -350,33 +350,4 @@ class CompositionSweepCard(MakeDataCard):
 
     def from_dict(self, data_dict):
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        if raw_params:
-            params = CompositionSweepParams(
-                elements=raw_params.get("elements", "Co,Cr,Ni"),
-                order=raw_params.get("order", "2,3"),
-                method=raw_params.get("method", "Grid"),
-                step=raw_params.get("step", 0.1),
-                n_points=raw_params.get("n_points", 50),
-                min_fraction=raw_params.get("min_fraction", 0.0),
-                include_endpoints=raw_params.get("include_endpoints", True),
-                use_seed=raw_params.get("use_seed", False),
-                seed=raw_params.get("seed", 0),
-                max_outputs=raw_params.get("max_outputs", 500),
-                budget_mode=raw_params.get("budget_mode", "Equal+Reflow"),
-            )
-        else:
-            params = CompositionSweepParams(
-                elements=data_dict.get("elements", "Co,Cr,Ni"),
-                order=data_dict.get("order", "2,3"),
-                method=data_dict.get("method", "Grid"),
-                step=data_dict.get("step", [0.1])[0],
-                n_points=data_dict.get("n_points", [50])[0],
-                min_fraction=data_dict.get("min_fraction", [0.0])[0],
-                include_endpoints=data_dict.get("include_endpoints", True),
-                use_seed=data_dict.get("use_seed", False),
-                seed=data_dict.get("seed", [0])[0],
-                max_outputs=data_dict.get("max_outputs", [500])[0],
-                budget_mode=data_dict.get("budget_mode", "Equal+Reflow"),
-            )
-        self.set_params(params)
+        self.restore_params_from_dict(CompositionSweepParams, data_dict)

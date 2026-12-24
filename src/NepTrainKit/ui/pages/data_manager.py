@@ -44,10 +44,15 @@ class _ModelDropPage(QWidget):
         self.layout().insertWidget(0, self.library_error)
 
     def set_library_error(self, message, content):
-        self.library_error.setText(message)
-        self.library_error.setVisible(bool(message))
-        content.setVisible(not message)
-        self.setAcceptDrops(not message)
+        has_error = bool(message)
+        if self.library_error.text() != message:
+            self.library_error.setText(message)
+        if (not self.library_error.isHidden()) != has_error:
+            self.library_error.setVisible(has_error)
+        if (not content.isHidden()) != (not has_error):
+            content.setVisible(not has_error)
+        if self.acceptDrops() != (not has_error):
+            self.setAcceptDrops(not has_error)
 
     def dragEnterEvent(self, event):
         """Accept TXT files or folders containing recognisable NEP model headers."""
@@ -85,6 +90,7 @@ class ValidationPage(_ModelDropPage):
     def __init__(self, parent=None, service: ValidationService | None = None):
         super().__init__(parent)
         self._parent = parent
+        self._opened_database = None
         self.setObjectName("ValidationPage")
         self.setAcceptDrops(True)
         self.library_widget = (
@@ -119,9 +125,17 @@ class ValidationPage(_ModelDropPage):
         try:
             service = self.library_widget._service
             library = service.library if service is not None else get_library()
-            _ = library.database
+            database = library.database
+            if (
+                database is self._opened_database
+                and self.library_error.isHidden()
+                and not self.library_widget.isHidden()
+            ):
+                return True
+            self._opened_database = database
             message = ""
         except (OSError, RuntimeError, ValueError, sqlite3.Error, SQLAlchemyError) as error:
+            self._opened_database = None
             message = _library_open_error_message(error)
         self.set_library_error(message, self.library_widget)
         return not message
@@ -201,11 +215,19 @@ class ValidationPage(_ModelDropPage):
             menu = getattr(self._parent, menu_name, None)
             if menu is None:
                 continue
-            for action in actions:
-                if action in menu.actions():
+            current = list(menu.actions())
+            action_set = set(actions)
+            present = [act for act in current if act in action_set]
+            if active:
+                if present == list(actions):
+                    continue
+                for action in present:
                     menu.removeAction(action)
-                if active:
+                for action in actions:
                     menu.addAction(action)
+            elif present:
+                for action in present:
+                    menu.removeAction(action)
         self.toolbarActionsChanged.emit()
 
     def showEvent(self, event):
@@ -242,6 +264,8 @@ class DataManagerWidget(_ModelDropPage):
         self.setAcceptDrops(True)
         self._db = None
         self._displayed_database = None
+        self._displayed_db_signature = None
+        self._projects_dirty = True
         self._validation_page: ValidationPage | None = None
         self._owns_validation_page = False
         # Finish the native drop before entering the modal import dialog.
@@ -332,7 +356,28 @@ class DataManagerWidget(_ModelDropPage):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self._refresh_projects()
+        if not self.open_library():
+            return
+        if (
+            self._projects_dirty
+            or self._displayed_database is not self._db
+            or self._library_db_signature() != self._displayed_db_signature
+        ):
+            self._refresh_projects()
+
+    def _library_db_signature(self):
+        db = self._db
+        db_path = getattr(db, "path", None)
+        if db_path is None:
+            return None
+        stats = []
+        for candidate in (db_path, db_path.parent / f"{db_path.name}-wal"):
+            try:
+                st = candidate.stat()
+                stats.append((st.st_mtime_ns, st.st_size))
+            except OSError:
+                stats.append(None)
+        return (str(db_path), tuple(stats))
 
     def open_library(self):
         """Open services on first use and restore both pages after a library switch."""
@@ -344,6 +389,7 @@ class DataManagerWidget(_ModelDropPage):
                 if self._db is None:
                     seed_nep_data_git(database, project_service, model_service)
                 self._db = database
+                self._projects_dirty = True
                 self.model_service, self.project_service = model_service, project_service
                 self.tag_service = TagService(database)
                 for widget in (self.project_widget, self.data_item_widget):
@@ -354,6 +400,7 @@ class DataManagerWidget(_ModelDropPage):
                 self.data_item_widget.project = None
             message = ""
         except (OSError, RuntimeError, ValueError, sqlite3.Error, SQLAlchemyError) as error:
+            self._projects_dirty = True
             message = _library_open_error_message(error)
             self.project_dialog.hide()
         self.set_library_error(message, self.data_item_widget)
@@ -400,6 +447,8 @@ class DataManagerWidget(_ModelDropPage):
         picker.setCurrentIndex(next((suite_ids.index(key) for key in preferred if key in suite_ids), 0))
         picker.blockSignals(False)
         self._update_suite_summary()
+        self._projects_dirty = False
+        self._displayed_db_signature = self._library_db_signature()
 
     def _select_project(self, project):
         view = self.data_item_widget
@@ -422,6 +471,9 @@ class DataManagerWidget(_ModelDropPage):
         view.set_suite_results(card["rows"], card["columns"])
 
     def _active_scorecard_changed(self):
+        if not self.isVisible():
+            self._projects_dirty = True
+            return
         if (
             self._validation_page is not None
             and self.data_item_widget.isVisible()
@@ -464,12 +516,18 @@ class DataManagerWidget(_ModelDropPage):
     def compare_registered_model(self, model_id: int) -> None:
         self._set_registry_role(model_id, "compare")
 
-    def registry_changed(self, model_id=None):
+    def _on_local_registry_changed(self, model_id=None):
+        """Apply edits originating from this page or its project dialog immediately."""
+        self.registry_changed(model_id, force_refresh=True)
+
+    def registry_changed(self, model_id=None, *, force_refresh: bool = False):
         """Keep the project counts and validation selectors in sync after edits."""
+        self._projects_dirty = True
         if not self.open_library():
             return
         self.modelRegistryChanged.emit(model_id)
-        self._refresh_projects()
+        if force_refresh or self.isVisible():
+            self._refresh_projects()
 
     def init_ui(self):
         """Keep project organization available without taking width from the registry."""
@@ -507,5 +565,5 @@ class DataManagerWidget(_ModelDropPage):
         self.data_item_widget.compareModelRequested.connect(self.compare_registered_model)
 
         self.gridLayout.addWidget(view)
-        self.data_item_widget.modelsChanged.connect(self.registry_changed)
-        self.project_widget.projectsChanged.connect(self.registry_changed)
+        self.data_item_widget.modelsChanged.connect(self._on_local_registry_changed)
+        self.project_widget.projectsChanged.connect(self._on_local_registry_changed)

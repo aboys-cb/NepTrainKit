@@ -323,7 +323,7 @@ class TrainingSetAuditWidget(QWidget):
             self.no_dataset_hint.minimumWidth(),
         )
         required_height = self.no_dataset_hint.heightForWidth(hint_width)
-        if required_height > 0:
+        if required_height > 0 and self.no_dataset_hint.minimumHeight() != required_height:
             self.no_dataset_hint.setMinimumHeight(required_height)
             self.no_dataset_hint.updateGeometry()
             self.no_dataset_panel.updateGeometry()
@@ -333,7 +333,7 @@ class TrainingSetAuditWidget(QWidget):
         super().showEvent(event)
         if self.no_dataset_panel.isVisible():
             QTimer.singleShot(0, self._reserve_no_dataset_hint_height)
-        if hasattr(self, "cooccurrence_table"):
+        elif hasattr(self, "cooccurrence_table") and self.cooccurrence_table.columnCount() > 0:
             QTimer.singleShot(0, self._resize_overview_matrix)
 
     def open_file(self) -> None:

@@ -125,6 +125,7 @@ class NepTrainKitMainWindow(FluentWindow):
         _try_import_src_rc()
         _register_gui_integrations()
         MessageManager._createInstance(self)
+        self.stackedWidget.setAnimationEnabled(False)
         self.init_menu()
         self.init_widget()
         self.init_navigation()
@@ -775,6 +776,35 @@ def _load_theme_stylesheet() -> str:
     return ""
 
 
+def _platform_fallback_fonts(platform: str | None = None) -> tuple[str, ...]:
+    """Return UI fallback font families ordered for the target platform."""
+    target = sys.platform if platform is None else platform
+    if target == "darwin":
+        return (
+            "PingFang SC",
+            "Helvetica Neue",
+            "Noto Sans CJK SC",
+            "Noto Sans",
+            "Arial",
+        )
+    if target.startswith("win"):
+        return (
+            "Segoe UI",
+            "Microsoft YaHei UI",
+            "PingFang SC",
+            "Noto Sans CJK SC",
+            "Noto Sans",
+            "Arial",
+        )
+    return (
+        "Noto Sans CJK SC",
+        "Noto Sans",
+        "DejaVu Sans",
+        "PingFang SC",
+        "Arial",
+    )
+
+
 def configure_app(app: QApplication) -> None:
     """Apply the same theme, font, stylesheet, and translator used by the desktop app."""
     _try_import_src_rc()
@@ -790,10 +820,7 @@ def configure_app(app: QApplication) -> None:
     # Arial has no CJK glyphs; prefer native UI fonts so Latin and Chinese
     # text render with matching metrics on every platform.
     available_fonts = set(QFontDatabase.families())
-    fallback_fonts = (
-        "Segoe UI", "Microsoft YaHei UI", "PingFang SC",
-        "Noto Sans CJK SC", "Noto Sans", "Arial",
-    )
+    fallback_fonts = _platform_fallback_fonts()
     families = list(dict.fromkeys([
         font.family(), *[name for name in fallback_fonts if name in available_fonts],
     ]))

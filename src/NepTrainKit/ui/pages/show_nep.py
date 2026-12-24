@@ -117,6 +117,35 @@ from NepTrainKit.ui.widgets import (
 _PATH_LABEL_PADDING = 12
 
 
+def _menu_actions_snapshot(menu) -> list:
+    """Return current menu actions for both Qt/Fluent menus and test stubs."""
+    actions_attr = getattr(menu, "actions", None)
+    if callable(actions_attr):
+        return list(actions_attr())
+    if isinstance(actions_attr, list):
+        return list(actions_attr)
+    return []
+
+
+def _library_db_state_signature() -> tuple[object, ...]:
+    """Return a cheap filesystem signature for the active validation library DB."""
+    from NepTrainKit.core.validation.library import resolve_library_root
+
+    try:
+        root = resolve_library_root().resolve()
+    except Exception:
+        return (None,)
+    stats = []
+    for name in ("library.db", "library.db-wal"):
+        path = root / name
+        try:
+            st = path.stat()
+            stats.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            stats.append(None)
+    return (str(root), tuple(stats))
+
+
 def _report_dataset_load_error(error: Exception) -> None:
     """Publish dataset-load error guidance through MessageManager."""
     MessageManager.send_error_message(
@@ -124,6 +153,39 @@ def _report_dataset_load_error(error: Exception) -> None:
         "If official NEP .out files already exist, keep a complete set "
         "of energy, force, virial, and stress or mforce outputs in the "
         "dataset directory."
+    )
+
+
+def _structure_style_signature(viewer) -> tuple[object, object, object]:
+    """Return a lightweight signature for the active structure viewer style."""
+    return (
+        id(getattr(viewer, "show_struct_widget", None)),
+        Config.get("widget", "structure_bg_color", "#FFFFFF"),
+        Config.get("widget", "structure_lattice_color", "#000000"),
+    )
+
+
+def _validation_chip_signature(viewer) -> tuple[object, ...]:
+    """Return a lightweight signature for validation chip refresh invalidation."""
+    return (
+        _library_db_state_signature(),
+        Config.getint("validation", "suite", 0),
+        getattr(viewer, "_validation_hash", None),
+        getattr(viewer, "_validation_model_id", None),
+        getattr(viewer, "_validation_draft", None) is not None,
+    )
+
+
+def _nep_combo_signature(viewer) -> tuple[object, ...]:
+    """Return a lightweight signature for model combo refresh invalidation."""
+    data = getattr(viewer, "nep_result_data", None)
+    return (
+        _library_db_state_signature(),
+        Config.get("nep", _DEFAULT_NEP_MODEL),
+        tuple(sorted(Config.get_section(VIEWER_MODEL_SECTION).items())),
+        id(data) if data is not None else None,
+        getattr(data, "data_xyz_path", None),
+        getattr(data, "nep_txt_path", None),
     )
 
 
@@ -178,6 +240,9 @@ class ShowNepWidget(QWidget):
         self._structure_analysis_cache: dict[tuple[int, int], tuple[object, object]] = {}
         self._phase_evidence_dataset_id: int | None = None
         self._phase_evidence_lookup: dict[int, object] = {}
+        self._applied_structure_style_signature = None
+        self._validation_chip_state_signature = None
+        self._nep_combo_state_signature = None
         self.structure_filter_controller = StructureFilterController(self)
         self._pending_structure_filter_apply: str | None = None
         self.init_action()
@@ -186,46 +251,74 @@ class ShowNepWidget(QWidget):
         self.load_thread: QThread
         self.first_show = True
 
+    @staticmethod
+    def _attach_menu_actions(menu, actions: tuple) -> None:
+        """Attach ``actions`` to ``menu`` without redundant remove/add churn."""
+        existing = _menu_actions_snapshot(menu)
+        action_set = set(actions)
+        present = [act for act in existing if act in action_set]
+        if present == list(actions):
+            return
+        for act in present:
+            try:
+                menu.removeAction(act)
+            except Exception:
+                pass
+        for act in actions:
+            menu.addAction(act)
+
+    @staticmethod
+    def _detach_menu_actions(menu, actions: tuple) -> None:
+        """Remove ``actions`` from ``menu`` only when currently present."""
+        existing_set = set(_menu_actions_snapshot(menu))
+        for act in actions:
+            if act not in existing_set:
+                continue
+            try:
+                menu.removeAction(act)
+            except Exception:
+                pass
+
     def showEvent(self, event):
         """Attach export actions and optionally auto-load the latest dataset."""
         if hasattr(self._parent, "save_menu"):
-            # Ensure we don't accumulate duplicates when the widget is shown repeatedly.
-            for act in (
-                self.export_all_action,
-                self.export_selected_action,
-                self.export_removed_action,
-                self.export_current_action,
-            ):
-                try:
-                    self._parent.save_menu.removeAction(act)  # pyright: ignore[attr-defined]
-                except Exception:
-                    pass
-                self._parent.save_menu.addAction(act)  # pyright:ignore
+            self._attach_menu_actions(
+                self._parent.save_menu,  # pyright: ignore[attr-defined]
+                (
+                    self.export_all_action,
+                    self.export_selected_action,
+                    self.export_removed_action,
+                    self.export_current_action,
+                ),
+            )
 
         if hasattr(self._parent, "load_menu"):
-            for act in (self.open_file_action, self.open_ward_labels_action, self.open_folder_action):
-                try:
-                    self._parent.load_menu.removeAction(act)  # pyright: ignore[attr-defined]
-                except Exception:
-                    pass
-                self._parent.load_menu.addAction(act)  # pyright:ignore
+            self._attach_menu_actions(
+                self._parent.load_menu,  # pyright: ignore[attr-defined]
+                (self.open_file_action, self.open_ward_labels_action, self.open_folder_action),
+            )
 
-        # Refresh structure viewer style (background/lattice colors) from settings.
+        # Refresh structure viewer style (background/lattice colors) only when config changed.
         if hasattr(self, "show_struct_widget") and hasattr(self.show_struct_widget, "apply_style_from_config"):
-            try:
-                self.show_struct_widget.apply_style_from_config()
-            except Exception:
-                logger.debug(traceback.format_exc())
+            style_signature = _structure_style_signature(self)
+            if style_signature != getattr(self, "_applied_structure_style_signature", None):
+                try:
+                    self.show_struct_widget.apply_style_from_config()
+                    self._applied_structure_style_signature = style_signature
+                except Exception:
+                    logger.debug(traceback.format_exc())
 
         if getattr(self, "_validation_hash", None):
             # Evaluations may have run on the model library page meanwhile.
-            self.refresh_validation_chip()
+            if _validation_chip_signature(self) != getattr(self, "_validation_chip_state_signature", None):
+                self.refresh_validation_chip()
         if getattr(self, "nep_result_data", None) is not None or getattr(self, "_library_nep_models", None):
-            self._update_nep_model_combo()
-        auto_load_config = Config.getboolean("widget", "auto_load", False)
-        if not auto_load_config:
-            return
-        if self.first_show:
+            if _nep_combo_signature(self) != getattr(self, "_nep_combo_state_signature", None):
+                self._update_nep_model_combo()
+        if getattr(self, "first_show", False):
+            auto_load_config = Config.getboolean("widget", "auto_load", False)
+            if not auto_load_config:
+                return
             self.first_show = False
             path = list(Path("./").glob("*.xyz"))
             if path:
@@ -234,23 +327,21 @@ class ShowNepWidget(QWidget):
     def hideEvent(self, event):
         """Remove exported actions from the parent menus when hidden."""
         if hasattr(self._parent, "save_menu"):
-            for act in (
-                self.export_all_action,
-                self.export_selected_action,
-                self.export_removed_action,
-                self.export_current_action,
-            ):
-                try:
-                    self._parent.save_menu.removeAction(act)  # pyright:ignore
-                except Exception:
-                    pass
+            self._detach_menu_actions(
+                self._parent.save_menu,  # pyright: ignore[attr-defined]
+                (
+                    self.export_all_action,
+                    self.export_selected_action,
+                    self.export_removed_action,
+                    self.export_current_action,
+                ),
+            )
 
         if hasattr(self._parent, "load_menu"):
-            for act in (self.open_file_action, self.open_ward_labels_action, self.open_folder_action):
-                try:
-                    self._parent.load_menu.removeAction(act)  # pyright:ignore
-                except Exception:
-                    pass
+            self._detach_menu_actions(
+                self._parent.load_menu,  # pyright: ignore[attr-defined]
+                (self.open_file_action, self.open_ward_labels_action, self.open_folder_action),
+            )
 
     def init_action(self):
         """Create reusable actions shared with the host application."""
@@ -760,6 +851,8 @@ class ShowNepWidget(QWidget):
 
     def _update_nep_model_combo(self, *, include_library=True):
         _validation_bridge.update_nep_model_combo(self, include_library=include_library)
+        if include_library:
+            self._nep_combo_state_signature = _nep_combo_signature(self)
 
     def _select_loaded_model(self):
         _validation_bridge.select_loaded_model(self)
@@ -779,6 +872,7 @@ class ShowNepWidget(QWidget):
     def refresh_validation_chip(self) -> None:
         """Update the validation badge, tooltip and the menu's status line."""
         _validation_bridge.refresh_validation_chip(self)
+        self._validation_chip_state_signature = _validation_chip_signature(self)
 
     def _show_validation_badge(self, badge: int | str | None) -> None:
         _validation_bridge.show_validation_badge(self, badge)

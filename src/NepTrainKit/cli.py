@@ -1,9 +1,9 @@
 """Command line interface for NepTrainKit headless subcommands.
 
 The graphical application remains the default entry point. Only when the first
-argument names a recognised subcommand (``workflow`` or ``validate``) does this
-module take over, so ``NepTrainKit`` and ``nepkit`` keep launching the GUI
-exactly as before.
+argument names a recognised subcommand (``workflow``, ``validate``, ``audit``,
+or ``cards``) does this module take over, so ``NepTrainKit`` and ``nepkit``
+keep launching the GUI exactly as before.
 """
 
 from __future__ import annotations
@@ -22,10 +22,19 @@ from .core.workflow import (
     validate_workflow,
 )
 
-__all__ = ["main", "run_cli", "run_validate_cli", "run_workflow_cli"]
+__all__ = [
+    "main",
+    "run_audit_cli",
+    "run_cards_cli",
+    "run_cli",
+    "run_validate_cli",
+    "run_workflow_cli",
+]
 
 PROG = "nepkit workflow"
-SUBCOMMANDS = frozenset({"workflow", "validate"})
+AUDIT_PROG = "nepkit audit"
+CARDS_PROG = "nepkit cards"
+SUBCOMMANDS = frozenset({"workflow", "validate", "audit", "cards"})
 OUTPUT_FORMAT = "extxyz"
 
 
@@ -39,12 +48,18 @@ def run_cli(argv: list[str] | None = None) -> int:
 
     - ``nepkit validate ...`` forwards to :mod:`NepTrainKit.core.validation.cli`
       while preserving its 0/1/2 exit codes.
+    - ``nepkit audit ...`` runs the headless training-set audit CLI.
+    - ``nepkit cards ...`` prints the machine-readable Make Dataset card catalog.
     - ``nepkit workflow ...`` (or a direct workflow subcommand like
       ``run_cli(["run", ...])``) runs the headless workflow CLI.
     """
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] == "validate":
         return run_validate_cli(args[1:])
+    if args and args[0] == "audit":
+        return run_audit_cli(args[1:])
+    if args and args[0] == "cards":
+        return run_cards_cli(args[1:])
     return run_workflow_cli(args)
 
 
@@ -344,6 +359,200 @@ def _write_structures(path: str, structures: list[Any]) -> None:
             [prepare_magnetic_extxyz_export(atoms) for atoms in structures],
             format=OUTPUT_FORMAT,
         )
+
+
+def _write_json_output(path: str, payload: Any) -> None:
+    from .core.io.atomic import atomic_text_output
+
+    destination = Path(path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    rendered = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    with atomic_text_output(destination) as handle:
+        handle.write(rendered)
+
+
+def _build_audit_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog=AUDIT_PROG,
+        description=(
+            "Run Training Set Audit headlessly on an EXTXYZ/XYZ dataset and "
+            "export a privacy-redacted summary."
+        ),
+    )
+    parser.add_argument("dataset", help="EXTXYZ/XYZ dataset file to audit")
+    parser.add_argument(
+        "--model",
+        default=None,
+        metavar="NEP_TXT",
+        help="optional NEP model file (nep.txt) for local-chemistry and pair-contact audits",
+    )
+    parser.add_argument(
+        "--scope",
+        default="active",
+        choices=("active", "all"),
+        help="audit scope recorded in the summary (default: active)",
+    )
+    parser.add_argument(
+        "--no-phase",
+        action="store_true",
+        help="skip structural phase-inventory classification",
+    )
+    parser.add_argument(
+        "--no-magnetism",
+        action="store_true",
+        help="skip magnetic-order inventory classification",
+    )
+    parser.add_argument(
+        "--include-paths",
+        action="store_true",
+        help="retain dataset/model file paths and dataset identifier in output (stripped by default)",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="print machine-readable JSON audit summary to stdout",
+    )
+    parser.add_argument(
+        "-o",
+        "--output",
+        default=None,
+        metavar="OUTPUT_JSON",
+        help="atomically write the JSON audit summary to this file",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="also print library diagnostics to stderr",
+    )
+    return parser
+
+
+def run_audit_cli(argv: list[str] | None = None) -> int:
+    """Run ``nepkit audit ...`` headlessly without importing Qt GUI modules."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    parser = _build_audit_parser()
+    try:
+        namespace = parser.parse_args(args)
+    except SystemExit as exc:
+        return int(exc.code or 0)
+
+    _configure_logging(getattr(namespace, "verbose", False))
+
+    try:
+        from .core.audit.summary_json import (
+            build_audit_summary_payload,
+            format_audit_summary_text,
+            run_headless_audit,
+        )
+
+        audit_run = run_headless_audit(
+            namespace.dataset,
+            model_path=namespace.model,
+            scope=namespace.scope,
+            include_phase=not namespace.no_phase,
+            include_magnetism=not namespace.no_magnetism,
+        )
+        payload = build_audit_summary_payload(
+            audit_run,
+            include_paths=namespace.include_paths,
+            model_path=namespace.model,
+        )
+        if namespace.output:
+            _write_json_output(namespace.output, payload)
+
+        if namespace.json:
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+        else:
+            print(format_audit_summary_text(payload))
+            if namespace.output:
+                print(f"written: {namespace.output}")
+        return 0
+    except FileNotFoundError as exc:
+        detail = str(exc)
+        if exc.filename and str(exc.filename) not in detail:
+            detail = f"file not found: {exc.filename}" if detail.startswith("[Errno") else (
+                f"{detail}: {exc.filename}"
+            )
+        elif detail.startswith("[Errno"):
+            detail = f"file not found: {detail.split(': ', 1)[-1]}"
+        _fail(detail or "a required file is missing")
+        return 2
+    except ValueError as exc:
+        _fail(str(exc))
+        return 2
+    except OSError as exc:
+        _fail(f"{exc.strerror or exc}")
+        return 2
+
+
+def _build_cards_parser() -> argparse.ArgumentParser:
+    from .core.cards.catalog import VALID_CARD_KINDS
+
+    parser = argparse.ArgumentParser(
+        prog=CARDS_PROG,
+        description=(
+            "List Make Dataset cards and export their machine-readable parameter catalog."
+        ),
+    )
+    parser.add_argument(
+        "--card",
+        action="extend",
+        nargs="+",
+        default=None,
+        metavar="CLASS",
+        help="filter to one or more card classes (repeatable or space-separated)",
+    )
+    parser.add_argument(
+        "--kind",
+        action="extend",
+        nargs="+",
+        default=None,
+        choices=VALID_CARD_KINDS,
+        help="filter by card kind",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="print machine-readable JSON card catalog",
+    )
+    return parser
+
+
+def run_cards_cli(argv: list[str] | None = None) -> int:
+    """Run ``nepkit cards ...`` without importing Qt GUI modules."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    parser = _build_cards_parser()
+    try:
+        namespace = parser.parse_args(args)
+    except SystemExit as exc:
+        return int(exc.code or 0)
+
+    selected_cards: list[str] | None = None
+    if namespace.card is not None:
+        selected_cards = [
+            token.strip()
+            for raw in namespace.card
+            for token in str(raw).split(",")
+            if token.strip()
+        ]
+
+    try:
+        from .core.cards.catalog import (
+            build_card_catalog,
+            format_card_catalog_text,
+        )
+
+        catalog = build_card_catalog(cards=selected_cards, kinds=namespace.kind)
+    except ValueError as exc:
+        _fail(str(exc))
+        return 2
+
+    if namespace.json:
+        print(json.dumps(catalog, indent=2, ensure_ascii=False))
+    else:
+        print(format_card_catalog_text(catalog, detailed=bool(selected_cards)))
+    return 0
 
 
 def _fail(message: str) -> None:

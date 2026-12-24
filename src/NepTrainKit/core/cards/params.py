@@ -30,6 +30,8 @@ __all__ = [
     "LEGACY_MIGRATION_REGISTRY",
     "LegacyMigrationSpec",
     "UnsupportedCardFormatError",
+    "get_params_bounds_metadata",
+    "get_params_choices_metadata",
     "has_legacy_migration",
     "migrate_card_params",
     "params_from_dict",
@@ -2234,6 +2236,333 @@ def validate_params_bounds(params_type: type, params: Any) -> list[str]:
         _check_positive_int(errors, "max_outputs", params.max_outputs)
 
     return errors
+
+
+_TRIPLET_BOUNDS: dict[str, Any] = {
+    "kind": "triplet",
+    "length": 3,
+    "ordered": True,
+    "step_gt": 0.0,
+}
+_POSITIVE_TRIPLET_BOUNDS: dict[str, Any] = {
+    "kind": "triplet",
+    "length": 3,
+    "ordered": True,
+    "start_gt": 0.0,
+    "step_gt": 0.0,
+}
+_VEC3_NONZERO_BOUNDS: dict[str, Any] = {
+    "kind": "vec3",
+    "length": 3,
+    "nonzero": True,
+}
+_POSITIVE_INT_BOUNDS: dict[str, Any] = {"min": 1}
+_NON_NEGATIVE_BOUNDS: dict[str, Any] = {"min": 0.0}
+_POSITIVE_FLOAT_BOUNDS: dict[str, Any] = {"gt": 0.0}
+_UNIT_INTERVAL_BOUNDS: dict[str, Any] = {"min": 0.0, "max": 1.0}
+
+#: Read-only declarative mirror of static bounds enforced by :func:`validate_params_bounds`.
+_PARAMS_BOUNDS_METADATA: dict[str, dict[str, dict[str, Any]]] = {
+    "SuperCellParams": {
+        "super_scale": {"kind": "vec3_int", "length": 3, "item_min": 1},
+        "fixed_axis_scale": {"kind": "vec3_int", "length": 3, "item_min": 1},
+        "target_cell": {"kind": "vec3_float", "length": 3, "item_gt": 0.0},
+        "max_atoms": _POSITIVE_INT_BOUNDS,
+    },
+    "PerturbParams": {
+        "max_distance": _NON_NEGATIVE_BOUNDS,
+        "max_num": _POSITIVE_INT_BOUNDS,
+        "element_scalings": {"kind": "mapping", "value_min": 0.0},
+    },
+    "CellScalingParams": {
+        "max_scaling": _NON_NEGATIVE_BOUNDS,
+        "max_num": _POSITIVE_INT_BOUNDS,
+    },
+    "CellStrainParams": {
+        "axes": {
+            "named_modes": sorted(_CELL_STRAIN_NAMED_MODES),
+            "pattern": "unique X/Y/Z letters",
+        },
+        "x_range": _TRIPLET_BOUNDS,
+        "y_range": _TRIPLET_BOUNDS,
+        "z_range": _TRIPLET_BOUNDS,
+    },
+    "BainPathParams": {
+        "ca_range": _POSITIVE_TRIPLET_BOUNDS,
+        "volume_scale_range": _POSITIVE_TRIPLET_BOUNDS,
+    },
+    "ShearMatrixParams": {
+        "xy_range": _TRIPLET_BOUNDS,
+        "yz_range": _TRIPLET_BOUNDS,
+        "xz_range": _TRIPLET_BOUNDS,
+    },
+    "ShearAngleParams": {
+        "alpha_range": _TRIPLET_BOUNDS,
+        "beta_range": _TRIPLET_BOUNDS,
+        "gamma_range": _TRIPLET_BOUNDS,
+    },
+    "FPSFilterParams": {
+        "nep_path": {"non_empty": True},
+        "n_samples": _POSITIVE_INT_BOUNDS,
+        "min_distance": _NON_NEGATIVE_BOUNDS,
+        "chunk_max_atoms": _POSITIVE_INT_BOUNDS,
+    },
+    "GeometryFilterParams": {
+        "min_pair_distance": _NON_NEGATIVE_BOUNDS,
+        "min_volume_per_atom": {
+            "min": 0.0,
+            "lte_when_positive": "max_volume_per_atom",
+        },
+        "max_volume_per_atom": _NON_NEGATIVE_BOUNDS,
+        "min_density": {
+            "min": 0.0,
+            "lte_when_positive": "max_density",
+        },
+        "max_density": _NON_NEGATIVE_BOUNDS,
+    },
+    "VacancyDefectParams": {
+        "num_condition": _POSITIVE_INT_BOUNDS,
+        "concentration_condition": _UNIT_INTERVAL_BOUNDS,
+        "max_structures": _POSITIVE_INT_BOUNDS,
+    },
+    "RandomVacancyParams": {
+        "max_structures": _POSITIVE_INT_BOUNDS,
+    },
+    "RandomDopingParams": {
+        "max_structures": _POSITIVE_INT_BOUNDS,
+    },
+    "RandomSlabParams": {
+        "hkl_list": {"min_length": 1, "item_kind": "vec3_nonzero"},
+        "layer_range": {
+            "kind": "triplet",
+            "length": 3,
+            "ordered": True,
+            "start_min": 1,
+            "step_gt": 0,
+        },
+        "vacuum_range": {
+            "kind": "triplet",
+            "length": 3,
+            "ordered": True,
+            "start_min": 0.0,
+            "step_gt": 0.0,
+        },
+        "max_outputs": _POSITIVE_INT_BOUNDS,
+        "max_generated_atoms": _POSITIVE_INT_BOUNDS,
+    },
+    "StackingFaultParams": {
+        "hkl": _VEC3_NONZERO_BOUNDS,
+        "step": _TRIPLET_BOUNDS,
+        "layers": _POSITIVE_INT_BOUNDS,
+    },
+    "StrictGSFEPathParams": {
+        "plane_hkl": _VEC3_NONZERO_BOUNDS,
+        "slip_uvw": _VEC3_NONZERO_BOUNDS,
+        "displacement_range": _TRIPLET_BOUNDS,
+    },
+    "InsertDefectParams": {
+        "insert_count": _POSITIVE_INT_BOUNDS,
+        "structure_count": _POSITIVE_INT_BOUNDS,
+        "min_distance": _NON_NEGATIVE_BOUNDS,
+        "max_attempts": _POSITIVE_INT_BOUNDS,
+    },
+    "CrystalPrototypeBuilderParams": {
+        "a_range": _POSITIVE_TRIPLET_BOUNDS,
+        "covera": _POSITIVE_FLOAT_BOUNDS,
+        "max_outputs": _POSITIVE_INT_BOUNDS,
+    },
+    "OrderedAlloyPrototypeParams": {
+        "a_range": _POSITIVE_TRIPLET_BOUNDS,
+        "covera": _POSITIVE_FLOAT_BOUNDS,
+        "max_outputs": _POSITIVE_INT_BOUNDS,
+    },
+    "CompositionSweepParams": {
+        "step": _POSITIVE_FLOAT_BOUNDS,
+        "n_points": _POSITIVE_INT_BOUNDS,
+        "min_fraction": _UNIT_INTERVAL_BOUNDS,
+        "max_outputs": _POSITIVE_INT_BOUNDS,
+    },
+    "CompositionGradientParams": {
+        "bins": {"min": 2},
+        "samples": _POSITIVE_INT_BOUNDS,
+    },
+    "RandomOccupancyParams": {
+        "samples": _POSITIVE_INT_BOUNDS,
+    },
+    "FiniteCellAlloyOccupancyParams": {
+        "arrangements_per_composition": _POSITIVE_INT_BOUNDS,
+        "max_outputs": _POSITIVE_INT_BOUNDS,
+    },
+    "InterfaceLayerMixParams": {
+        "layer_tolerance": _POSITIVE_FLOAT_BOUNDS,
+        "left_layers": _POSITIVE_INT_BOUNDS,
+        "right_layers": _POSITIVE_INT_BOUNDS,
+        "concentration": _UNIT_INTERVAL_BOUNDS,
+        "num_structures": _POSITIVE_INT_BOUNDS,
+    },
+    "MagneticOrderParams": {
+        "axis": _VEC3_NONZERO_BOUNDS,
+        "pm_count": _POSITIVE_INT_BOUNDS,
+        "max_outputs": _POSITIVE_INT_BOUNDS,
+    },
+    "MagneticMomentRotationParams": {
+        "max_angle": _NON_NEGATIVE_BOUNDS,
+        "num_structures": _POSITIVE_INT_BOUNDS,
+        "axis": _VEC3_NONZERO_BOUNDS,
+        "magnitude_factor": {
+            "kind": "pair",
+            "length": 2,
+            "ordered": True,
+            "low_min": 0.0,
+        },
+    },
+    "SetMagneticMomentsParams": {
+        "axis": _VEC3_NONZERO_BOUNDS,
+    },
+    "SpinSpiralParams": {
+        "axis": _VEC3_NONZERO_BOUNDS,
+        "period_range": _TRIPLET_BOUNDS,
+        "angle_gradient_range": _TRIPLET_BOUNDS,
+        "phase_range": _TRIPLET_BOUNDS,
+        "mz": _TRIPLET_BOUNDS,
+        "layer_tolerance": _POSITIVE_FLOAT_BOUNDS,
+        "max_outputs": _POSITIVE_INT_BOUNDS,
+    },
+    "SmallAngleSpinTiltParams": {
+        "pair_shell": _POSITIVE_INT_BOUNDS,
+        "pair_shell_tolerance": _NON_NEGATIVE_BOUNDS,
+        "axis": _VEC3_NONZERO_BOUNDS,
+        "reference_direction": _VEC3_NONZERO_BOUNDS,
+        "max_outputs": _POSITIVE_INT_BOUNDS,
+    },
+    "SpinDisorderParams": {
+        "samples_per_fraction": _POSITIVE_INT_BOUNDS,
+        "axis": _VEC3_NONZERO_BOUNDS,
+        "max_outputs": _POSITIVE_INT_BOUNDS,
+    },
+    "CorrelatedRandomSpinParams": {
+        "correlation_length": _POSITIVE_FLOAT_BOUNDS,
+        "samples": _POSITIVE_INT_BOUNDS,
+        "max_atoms_for_full": _POSITIVE_INT_BOUNDS,
+        "axis": _VEC3_NONZERO_BOUNDS,
+    },
+    "FoldedHelixParams": {
+        "layer_axis": _VEC3_NONZERO_BOUNDS,
+        "plane_normal": _VEC3_NONZERO_BOUNDS,
+        "layer_tolerance": _POSITIVE_FLOAT_BOUNDS,
+        "half_period_layers": {
+            "kind": "triplet",
+            "length": 3,
+            "ordered": True,
+            "start_min": 1,
+            "step_gt": 0,
+        },
+        "angle_step_range": _TRIPLET_BOUNDS,
+        "phase_range": _TRIPLET_BOUNDS,
+        "max_outputs": _POSITIVE_INT_BOUNDS,
+    },
+    "LocalSolvationParams": {
+        "structures": _POSITIVE_INT_BOUNDS,
+        "solvent_count": _POSITIVE_INT_BOUNDS,
+        "shell": {
+            "kind": "pair",
+            "length": 2,
+            "ordered": True,
+            "low_min": 0.0,
+        },
+        "min_distance": _NON_NEGATIVE_BOUNDS,
+        "collision_scale": _NON_NEGATIVE_BOUNDS,
+        "max_attempts": _POSITIVE_INT_BOUNDS,
+    },
+    "SolventBoxFillParams": {
+        "structures": _POSITIVE_INT_BOUNDS,
+        "solvent_count": _POSITIVE_INT_BOUNDS,
+        "density": _POSITIVE_FLOAT_BOUNDS,
+        "min_distance": _NON_NEGATIVE_BOUNDS,
+        "collision_scale": _NON_NEGATIVE_BOUNDS,
+        "max_attempts_per_solvent": _POSITIVE_INT_BOUNDS,
+    },
+    "LayerCopyParams": {
+        "layers": _POSITIVE_INT_BOUNDS,
+        "extra_vacuum": _NON_NEGATIVE_BOUNDS,
+        "max_output_atoms": _POSITIVE_INT_BOUNDS,
+    },
+    "VibrationModePerturbParams": {
+        "amplitude": _NON_NEGATIVE_BOUNDS,
+        "modes_per_sample": _POSITIVE_INT_BOUNDS,
+        "max_num": _POSITIVE_INT_BOUNDS,
+    },
+    "GroupLabelParams": {
+        "layer_tolerance": _POSITIVE_FLOAT_BOUNDS,
+    },
+    "OrganicMolConfigPBCParams": {
+        "perturb_per_frame": _POSITIVE_INT_BOUNDS,
+        "max_torsions_per_conf": _POSITIVE_INT_BOUNDS,
+        "gaussian_sigma": _NON_NEGATIVE_BOUNDS,
+        "bond_detect_factor": _POSITIVE_FLOAT_BOUNDS,
+        "max_retries": _POSITIVE_INT_BOUNDS,
+    },
+    "RandomPackingParams": {
+        "structures": _POSITIVE_INT_BOUNDS,
+        "min_distance": _NON_NEGATIVE_BOUNDS,
+        "max_attempts_per_atom": _POSITIVE_INT_BOUNDS,
+        "max_generated_atoms": _POSITIVE_INT_BOUNDS,
+    },
+    "LocalMagneticResponseParams": {
+        "max_outputs": _POSITIVE_INT_BOUNDS,
+    },
+    "TextureMagneticResponseParams": {
+        "max_outputs": _POSITIVE_INT_BOUNDS,
+    },
+    "MagnetoelasticResponseParams": {
+        "max_outputs": _POSITIVE_INT_BOUNDS,
+    },
+}
+
+#: Read-only static choice constraints enforced by :func:`validate_params_bounds`.
+_PARAMS_CHOICES_METADATA: dict[str, dict[str, tuple[Any, ...]]] = {
+    "PerturbParams": {"engine_type": (0, 1)},
+    "CellScalingParams": {"engine_type": (0, 1)},
+    "CellStrainParams": {
+        "axes": ("isotropic", "uniaxial", "biaxial", "triaxial"),
+    },
+    "FPSFilterParams": {
+        "backend": ("auto", "cpu", "cuda"),
+        "strategy": ("global", "element_set", "physics"),
+    },
+    "VacancyDefectParams": {
+        "engine_type": (0, 1),
+        "count_mode": ("fixed", "random"),
+    },
+    "InsertDefectParams": {
+        "mode": (0, 1),
+        "axis": (0, 1, 2),
+    },
+    "MagneticOrderParams": {
+        "format": ("collinear", "noncollinear"),
+        "afm_mode": ("k_vector", "group_ab"),
+        "pm_direction": ("sphere", "cone", "plane", "axis"),
+    },
+}
+
+
+def get_params_bounds_metadata(params_type: type | str) -> dict[str, dict[str, Any]]:
+    """Return read-only static bound constraints for ``params_type``."""
+    name = params_type if isinstance(params_type, str) else params_type.__name__
+    raw = _PARAMS_BOUNDS_METADATA.get(name, {})
+    return {
+        field_name: {
+            key: list(val) if isinstance(val, (list, tuple)) else val
+            for key, val in constraint.items()
+        }
+        for field_name, constraint in raw.items()
+    }
+
+
+def get_params_choices_metadata(params_type: type | str) -> dict[str, tuple[Any, ...]]:
+    """Return read-only static choice constraints for ``params_type``."""
+    name = params_type if isinstance(params_type, str) else params_type.__name__
+    return dict(_PARAMS_CHOICES_METADATA.get(name, {}))
 
 
 def _is_homogeneous_sequence(hint: Any) -> bool:

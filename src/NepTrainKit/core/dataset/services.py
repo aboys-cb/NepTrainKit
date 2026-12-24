@@ -15,12 +15,17 @@ from sqlalchemy.orm import aliased
 
 from .database import Database
 from .models import (
-
-    Tag,ModelVersionTag, BenchmarkRun,
+    Tag, ModelVersionTag, BenchmarkRun,
     Project,
     ModelVersion,
 )
-from NepTrainKit.core.utils import read_nep_in, read_nep_out_file, get_rmse, get_xyz_nframe
+from NepTrainKit.core.validation.model_registry import (
+    ModelDraft,
+    build_model_version,
+    resolve_local_model_path,
+    snapshot_model_draft,
+    try_snapshot_model_for_db,
+)
 
 
 def _descendant_ids(session, model, roots, *scope):
@@ -424,71 +429,24 @@ class ModelService:
             (parent.children if parent is not None else roots).append(item)
         return roots
 
-    def add_version_from_path(self,
-                              model_type:str,
-                              name:str,
-                              path: Path,
-                              project_id: int,
-                              notes: str = "",
-                              tags: list[str] | None = None,
-
-                              parent_id: int | None = None,) -> ModelVersion:
-        if model_type.upper()=="NEP":
-            model_file=path.joinpath("nep.txt")
-            data_file=path.joinpath("train.xyz")
-            data_size=get_xyz_nframe(data_file)
-            train_params=read_nep_in(path.joinpath("nep.in"))
-            energy_array=read_nep_out_file(path.joinpath("energy_train.out"))
-            energy = get_rmse(energy_array[:,0],energy_array[:,1])*1000
-            force_array=read_nep_out_file(path.joinpath("force_train.out"))
-            force = get_rmse(force_array[:,:3],force_array[:,3:])*1000
-            virial_array=read_nep_out_file(path.joinpath("virial_train.out"))
-            virial = get_rmse(virial_array[:,:6],virial_array[:,6:])*1000
-            calc_params={}
-
-
-
-            return self.add_version(
-                project_id=project_id,
-                name=name,
-                model_type=model_type.upper(),
-                # model_file=model_file,
-                # data_file=data_file,
-                model_path=path,
-                data_size=data_size,
-                energy=energy,
-                force=force,
-                virial=virial,
-                # train_params=train_params,
-                # calc_params=calc_params,
-                notes=notes,
-                tags=tags,
-                parent_id=parent_id
-            )
-
-
     def add_version(self,
                     project_id: int,
-                    name:str,
+                    name: str,
                     model_type: str,
-                    # model_file: Path|str | None = None,
-                    # data_file: Path|str | None = None,
-                    model_path: Path|str | None = None,
+                    model_path: Path | str | None = None,
                     data_size: int | None = None,
-                    # train_params: dict | None = None,
-                    # calc_params: dict | None = None,
-                    energy:float|None = None,
-                    force:float|None = None,
-                    virial:float|None = None,
-                    tags:list[str] | None = None,
+                    energy: float | None = None,
+                    force: float | None = None,
+                    virial: float | None = None,
+                    tags: list[str] | None = None,
                     notes: str = "",
                     parent_id: int | None = None,
-                    id:int|None = None,
+                    id: int | None = None,
                     *, _session=None,
                     ) -> ModelVersion:
 
         with (self.db.session() if _session is None else nullcontext(_session)) as session:
-            tag_objs = self._get_or_create_tags(tags or [],session)
+            tag_objs = self._get_or_create_tags(tags or [], session)
 
             project = session.get(Project, project_id)
             if project is None:
@@ -499,45 +457,28 @@ class ModelService:
                 if session.get(ModelVersion, parent_id) is None:
                     raise ValueError(f"ModelVersion {parent_id} not found")
 
-            # if parent_id is None:
-            #     parent_id = project.active_model_version_id
-            if isinstance(model_path, Path):
-                model_path=model_path.as_posix()
-            version = ModelVersion(
+            snapshot = try_snapshot_model_for_db(self.db.path, model_path, model_type=model_type)
+            version = build_model_version(
                 id=id,
                 project_id=project_id,
                 name=name,
                 model_type=model_type,
                 model_path=model_path,
-                # model_storage_ref_id = (model_sr.id  if model_sr else None),
-
-                # data_storage_ref_id = (data_sr.id if data_sr else None),
+                snapshot=snapshot,
                 data_size=data_size,
-                # train_params=train_params,
-
-                # calc_params=calc_params,
                 energy=energy,
                 force=force,
                 virial=virial,
                 notes=notes,
                 parent_id=parent_id,
-                tags=set(tag_objs)
+                tags=tag_objs,
             )
             session.add(version)
             session.flush()
-
-
-            # project.active_model_version_id = version.id
-            # event = Event(
-            #     entity_type="data_version",
-            #     entity_id=version.id,
-            #     action="register",
-            #     payload_json=json.dumps({"path": path}),
-            # )
-            # session.add(event)
             if _session is None:
                 session.commit()
             return version
+
     def modify_model(self, model_id: int, **kwargs) -> ModelVersion:
         """Edit metadata; different model bytes create a new immutable version."""
         with self.db.write_session() as session:
@@ -549,24 +490,38 @@ class ModelService:
             if original.content_hash:
                 if kwargs.get("model_type", original.model_type).upper() != original.model_type.upper():
                     raise ValueError("已有快照的势版本不能修改模型类型，请新建模型。")
-                path = Path(path_value).expanduser()
-                if path.is_dir():
-                    path = path / "nep.txt"
+                resolved_path = None
+                if path_value != original.model_path:
+                    _, resolved_path = resolve_local_model_path(path_value, model_type=original.model_type)
+                else:
+                    try:
+                        _, candidate = resolve_local_model_path(path_value, model_type=original.model_type)
+                    except ValueError:
+                        candidate = None
+                    if candidate is not None and candidate.is_file():
+                        resolved_path = candidate
                 # Metadata edits still work when an unchanged source is offline.
-                if path_value != original.model_path or path.is_file():
-                    from NepTrainKit.core.validation.service import ModelDraft, parse_model_header
+                if resolved_path is not None:
                     from NepTrainKit.core.validation.library import Library
-                    draft = ModelDraft.from_file(path)
+
+                    draft = ModelDraft.from_file(
+                        resolved_path,
+                        model_type=original.model_type,
+                        elements=tuple(original.elements) if original.elements else None,
+                        model_kind=original.model_kind or "",
+                    )
                     if draft.content_hash != original.content_hash:
                         library = Library(self.db.path.parent, create=False)
-                        kind, elements = parse_model_header(draft.data)
-                        digest = library.put_bytes(draft.data)
-                        mv = ModelVersion(
-                            name=original.name, project_id=original.project_id,
-                            model_type=original.model_type, model_path=path_value,
-                            notes=original.notes, parent_id=original.id,
-                            content_hash=digest, model_kind=kind, elements=list(elements),
-                            source_path=draft.source_path, tags=set(original.tags),
+                        snapshot = snapshot_model_draft(library, draft)
+                        mv = build_model_version(
+                            name=original.name,
+                            project_id=original.project_id,
+                            model_type=original.model_type,
+                            model_path=path_value,
+                            snapshot=snapshot,
+                            notes=original.notes,
+                            parent_id=original.id,
+                            tags=original.tags,
                         )
                         session.add(mv)
                         # Never carry measurements from the old model to new bytes.

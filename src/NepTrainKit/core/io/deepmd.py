@@ -79,7 +79,11 @@ class DeepmdResultData(ResultData):
         self._mforce_dataset = None
         self._mforce_vector_dataset = None
         self._cached_outputs_only = bool(cached_outputs_only)
+        self._explicit_nep_model = False
         self._force_recalculate_outputs = False
+        self._prediction_fallback_to_nep = False
+        self._prediction_fallback_reason: str | None = None
+        self._fallback_notified = False
         self._validated_energy_array: npt.NDArray[Any] | None = None
         self._validated_force_array: npt.NDArray[Any] | None = None
 
@@ -161,6 +165,7 @@ class DeepmdResultData(ResultData):
             spin_out_path=spin_out_path,
             cached_outputs_only=cached_outputs_only,
         )
+        inst._explicit_nep_model = explicit_model
         inst._force_recalculate_outputs = explicit_model
         if structures is not None:
             try:
@@ -224,44 +229,156 @@ class DeepmdResultData(ResultData):
         """Keep imported results and their descriptors read-only."""
         return not (self._cached_outputs_only or self._force_recalculate_outputs) and super().cache_outputs_enabled()
 
+    @staticmethod
+    def _model_display_name(path: Path | None) -> str:
+        """Return a user-facing label for the NEP model path."""
+        if path is None:
+            return "NEP"
+        try:
+            if Path(path).resolve() == get_bundled_nep89_path().resolve():
+                return "NEP89"
+        except OSError:
+            pass
+        return Path(path).name
+
+    @property
+    def has_imported_outputs(self) -> bool:
+        """Return whether imported DeepMD output files were detected."""
+        return bool(self._cached_outputs_only)
+
     @property
     def uses_imported_predictions(self) -> bool:
         return self._cached_outputs_only and not self._force_recalculate_outputs
+
+    @property
+    def prediction_source(self) -> str:
+        if self.uses_imported_predictions:
+            return "deepmd_imported"
+        if self._prediction_fallback_to_nep:
+            return "nep_fallback"
+        if self._explicit_nep_model:
+            return "nep"
+        if not self._cached_outputs_only:
+            return "nep_fallback"
+        return "nep"
+
+    @property
+    def prediction_fallback_to_nep(self) -> bool:
+        return bool(self._prediction_fallback_to_nep)
+
+    @property
+    def prediction_fallback_reason(self) -> str | None:
+        return self._prediction_fallback_reason
+
+    @property
+    def prediction_model_path(self) -> Path | None:
+        if self.uses_imported_predictions:
+            return None
+        return self.nep_txt_path
+
+    @property
+    def prediction_model_name(self) -> str | None:
+        if self.uses_imported_predictions:
+            return "DeepMD"
+        return self._model_display_name(self.nep_txt_path)
+
+    @property
+    def descriptor_model_name(self) -> str | None:
+        if self.nep_txt_path is None:
+            return None
+        return self._model_display_name(self.nep_txt_path)
+
+    def _mark_nep_fallback(
+        self,
+        reason: str,
+        *,
+        warning_message: str | None = None,
+    ) -> None:
+        """Record that predictions fell back from DeepMD outputs to NEP."""
+        self._prediction_fallback_to_nep = True
+        if self._prediction_fallback_reason is None:
+            self._prediction_fallback_reason = reason
+        if self._fallback_notified:
+            return
+        self._fallback_notified = True
+        model_name = self._model_display_name(self.nep_txt_path)
+        message = warning_message or self.tr(
+            "DeepMD prediction output files were unavailable ({reason}); "
+            "falling back to NEP ({model}) predictions instead of DeepMD outputs."
+        ).format(reason=reason, model=model_name)
+        logger.warning(message)
+        self.predictionStatusSignal.emit(message)
+        MessageManager.send_warning_message(message)
 
     def _prepare_cached_output_alignment(self) -> None:
         """Validate DeepMD result rows before descriptors are attached."""
         if self._force_recalculate_outputs or self._validated_energy_array is not None:
             return
-        if not (self.energy_out_path.exists() and self.force_out_path.exists()):
+        if not self.energy_out_path.exists():
             return
         storage_dtype = get_storage_float_dtype()
-        try:
-            energy_array = read_nep_out_file(
-                self.energy_out_path, dtype=storage_dtype, ndmin=2
-            )
-            force_array = read_nep_out_file(
-                self.force_out_path, dtype=storage_dtype, ndmin=2
-            )
-            alignment_error = self._cached_output_alignment_error(
-                energy_array, force_array
-            )
-        except Exception as error:
-            alignment_error = f"cached outputs could not be validated: {error}"
-            energy_array = np.array([])
-            force_array = np.array([])
-
-        if alignment_error is None:
-            self._validated_energy_array = energy_array
-            self._validated_force_array = force_array
-            return
+        energy_array = np.array([])
+        force_array = np.array([])
+        alignment_error: str | None = None
+        if self.force_out_path.exists():
+            try:
+                energy_array = read_nep_out_file(
+                    self.energy_out_path, dtype=storage_dtype, ndmin=2
+                )
+                force_array = read_nep_out_file(
+                    self.force_out_path, dtype=storage_dtype, ndmin=2
+                )
+                alignment_error = self._cached_output_alignment_error(
+                    energy_array, force_array
+                )
+            except Exception as error:
+                alignment_error = f"cached outputs could not be validated: {error}"
+                energy_array = np.array([])
+                force_array = np.array([])
+            if alignment_error is None:
+                self._validated_energy_array = energy_array
+                self._validated_force_array = force_array
+                return
+        else:
+            try:
+                energy_array = read_nep_out_file(
+                    self.energy_out_path, dtype=storage_dtype, ndmin=2
+                )
+                structures = self.structure.now_data.tolist()
+                expected_energy = np.asarray(
+                    [
+                        structure.per_atom_energy
+                        if getattr(structure, "has_energy", False)
+                        else np.nan
+                        for structure in structures
+                    ],
+                    dtype=np.float64,
+                )
+                if energy_array.shape != (len(structures), 2):
+                    alignment_error = (
+                        f"{self.energy_out_path.name} has shape {energy_array.shape}, "
+                        f"expected ({len(structures)}, 2)"
+                    )
+                else:
+                    energy_data = DPPlotData(energy_array, title="energy")
+                    if not self._reference_columns_match(energy_data.x, expected_energy):
+                        alignment_error = self.tr(
+                            "the DFT x columns in {file} do not match the parsed per-atom structure energies"
+                        ).format(file=self.energy_out_path.name)
+            except Exception as error:
+                alignment_error = f"cached outputs could not be validated: {error}"
+            if alignment_error is None:
+                self._validated_energy_array = energy_array
+                return
 
         self._force_recalculate_outputs = True
-        MessageManager.send_warning_message(
-            self.tr(
-                "Existing DeepMD outputs do not match the loaded structure order "
-                "({reason}). NepTrainKit will recalculate them in memory."
-            ).format(reason=alignment_error)
-        )
+        model_name = self._model_display_name(self.nep_txt_path)
+        warning = self.tr(
+            "Existing DeepMD outputs do not match the loaded structure order "
+            "({reason}). NepTrainKit will recalculate them in memory using NEP ({model}) "
+            "instead of DeepMD predictions."
+        ).format(reason=alignment_error, model=model_name)
+        self._mark_nep_fallback(alignment_error, warning_message=warning)
 
     def _cached_descriptors_are_usable(self) -> bool:
         """Reject descriptors whenever the paired DeepMD outputs are stale."""
@@ -288,7 +405,49 @@ class DeepmdResultData(ResultData):
             virial_array = read_nep_out_file(self.virial_out_path, dtype=storage_dtype, ndmin=2)
             if energy_array.shape[0] != self.atoms_num_list.shape[0]:
                 self._force_recalculate_outputs = recalculate = True
+                if not self._explicit_nep_model:
+                    reason = (
+                        f"{self.energy_out_path.name} has {energy_array.shape[0]} rows, "
+                        f"expected {self.atoms_num_list.shape[0]}"
+                    )
+                    model_name = self._model_display_name(self.nep_txt_path)
+                    warning = self.tr(
+                        "DeepMD prediction outputs do not match the loaded structure count "
+                        "({reason}); falling back to NEP ({model}) predictions in memory "
+                        "instead of DeepMD outputs."
+                    ).format(reason=reason, model=model_name)
+                    self._mark_nep_fallback(reason, warning_message=warning)
+            elif not self._cached_outputs_only and not self._explicit_nep_model:
+                model_name = self._model_display_name(self.nep_txt_path)
+                warning = self.tr(
+                    "DeepMD prediction output files were not found; loaded cached NEP ({model}) "
+                    "fallback predictions instead of DeepMD outputs."
+                ).format(model=model_name)
+                self._mark_nep_fallback(
+                    "DeepMD prediction output files are missing",
+                    warning_message=warning,
+                )
         if recalculate:
+            model_name = self._model_display_name(self.nep_txt_path)
+            if self._explicit_nep_model:
+                if self._cached_outputs_only:
+                    status = self.tr(
+                        "Calculating predictions in memory with NEP ({model}); "
+                        "imported DeepMD outputs on disk are preserved."
+                    ).format(model=model_name)
+                else:
+                    status = self.tr(
+                        "Calculating predictions in memory with NEP ({model})."
+                    ).format(model=model_name)
+                logger.info(status)
+                self.predictionStatusSignal.emit(status)
+            else:
+                reason = self._prediction_fallback_reason or "DeepMD prediction output files are missing"
+                warning = self.tr(
+                    "DeepMD prediction output files were not found; falling back to NEP ({model}) "
+                    "predictions instead of DeepMD outputs."
+                ).format(model=model_name)
+                self._mark_nep_fallback(reason, warning_message=warning)
             energy_array, force_array, virial_array = self._recalculate_and_save()
         self._energy_dataset = DPPlotData(energy_array, title="energy")
         default_forces = parse_forces_mode(Config.get("widget", "forces_data", ForcesMode.Raw))
@@ -415,6 +574,8 @@ class DeepmdResultData(ResultData):
         return virials_array
     def _recalculate_and_save(self):
         """Recompute NEP predictions and cache them when the paths are writable."""
+        if getattr(self, "nep_calc", None) is None:
+            raise RuntimeError(self.tr("NEP calculator is unavailable for recalculating predictions."))
         prediction = self.nep_calc.predict(self.structure.now_data.tolist())
         energy = np.asarray(prediction.energy, dtype=np.float64)
         if not energy.size:

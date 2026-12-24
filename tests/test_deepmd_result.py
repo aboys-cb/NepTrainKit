@@ -234,11 +234,86 @@ def test_deepmd_alignment_mismatch_recalculates_without_touching_imported_output
     result.load()
 
     assert result.load_flag
+    assert not result.uses_imported_predictions
+    assert result.prediction_fallback_to_nep is True
+    assert result.prediction_source == "nep_fallback"
+    assert result.prediction_model_path == result.nep_txt_path
+    assert result.prediction_fallback_reason and "e_peratom" in result.prediction_fallback_reason
     assert warnings and "will recalculate them in memory" in warnings[0]
+    assert "NEP" in warnings[0]
     assert {name: (tmp_path / name).read_bytes() for name in outputs} == outputs
     assert result.mforce is None
     np.testing.assert_allclose(result.energy.all_data, [[1, 1.2], [2, 2.4]])
     np.testing.assert_allclose(result.descriptor.all_data, np.ones((2, 2)))
+
+
+def test_deepmd_missing_outputs_fallback_marks_nep_provenance_and_warns(tmp_path: Path, monkeypatch):
+    structures = [
+        _labeled_structure(1.0, [[1.0, 2.0, 3.0]]),
+        _labeled_structure(2.0, [[4.0, 5.0, 6.0]]),
+    ]
+    data = tmp_path / "data"
+    data.mkdir()
+    result = DeepmdResultData.from_path(data, structures=structures)
+    result.set_cache_outputs_override(False)
+    result.calculator_factory = lambda _: SimpleNamespace(
+        descriptors=lambda frames, **kwargs: np.ones((len(frames), 2), dtype=np.float32),
+        predict=lambda _: SimpleNamespace(
+            energy=[1.5, 2.5], forces=np.zeros((2, 3)), structure_virials=np.zeros((2, 9))
+        ),
+    )
+    warnings: list[str] = []
+    statuses: list[str] = []
+    monkeypatch.setattr(MessageManager, "send_warning_message", warnings.append)
+    result.predictionStatusSignal.connect(statuses.append)
+
+    result.load()
+
+    assert result.load_flag
+    assert not result.uses_imported_predictions
+    assert result.prediction_fallback_to_nep is True
+    assert result.prediction_source == "nep_fallback"
+    assert result.prediction_model_path == result.nep_txt_path
+    assert result.prediction_model_name == "NEP89"
+    assert result.prediction_fallback_reason
+    assert warnings and "falling back to NEP (NEP89)" in warnings[0]
+    assert statuses and any("NEP89" in msg for msg in statuses)
+    np.testing.assert_allclose(result.energy.all_data, [[1.0, 1.5], [2.0, 2.5]])
+
+
+def test_deepmd_partial_mismatched_energy_output_rejects_stale_descriptor_and_pca(tmp_path: Path, monkeypatch):
+    structures = [
+        _labeled_structure(1.0, [[1.0, 2.0, 3.0]]),
+        _labeled_structure(2.0, [[4.0, 5.0, 6.0]]),
+    ]
+    data = tmp_path / "data"
+    data.mkdir()
+    (tmp_path / "test_result.e_peratom.out").write_text("2 91\n1 92\n", encoding="utf-8")
+    stale_desc = np.arange(12, dtype=np.float32).reshape(2, 6)
+    np.savetxt(tmp_path / "descriptor.out", stale_desc, fmt="%.6g")
+    np.save(tmp_path / "descriptor.pca2.npy", np.array([[99.0, 99.0], [88.0, 88.0]], dtype=np.float32))
+
+    fresh_desc = np.array(
+        [[1.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 2.0, 0.0, 0.0, 0.0, 0.0]],
+        dtype=np.float32,
+    )
+    result = DeepmdResultData.from_path(data, structures=structures)
+    result.calculator_factory = lambda _: SimpleNamespace(
+        descriptors=lambda frames, **kwargs: fresh_desc,
+        predict=lambda _: SimpleNamespace(
+            energy=[1.1, 2.2], forces=np.zeros((2, 3)), structure_virials=np.zeros((2, 9))
+        ),
+    )
+    warnings: list[str] = []
+    monkeypatch.setattr(MessageManager, "send_warning_message", warnings.append)
+
+    result.load()
+
+    assert result.load_flag
+    assert result.prediction_fallback_to_nep is True
+    assert result.prediction_source == "nep_fallback"
+    assert warnings and "will recalculate them in memory" in warnings[0]
+    assert not np.allclose(result.descriptor.all_data, [[99.0, 99.0], [88.0, 88.0]])
 
 
 def test_deepmd_explicit_model_uses_its_predictions_and_preserves_imported_evaluation(tmp_path: Path):
@@ -268,6 +343,9 @@ def test_deepmd_explicit_model_uses_its_predictions_and_preserves_imported_evalu
     imported.calculator_factory = calculator
     imported.load()
     assert imported.load_flag and imported.uses_imported_predictions
+    assert imported.prediction_source == "deepmd_imported"
+    assert imported.prediction_fallback_to_nep is False
+    assert imported.prediction_model_path is None
     assert imported.energy.y[0] == 91
     assert not called
 
@@ -277,6 +355,10 @@ def test_deepmd_explicit_model_uses_its_predictions_and_preserves_imported_evalu
         result.set_cache_outputs_override(True)
         result.load()
         assert result.load_flag and not result.uses_imported_predictions
+        assert result.prediction_source == "nep"
+        assert result.prediction_fallback_to_nep is False
+        assert result.prediction_model_path == model
+        assert result.prediction_model_name == model.name
         assert result.energy.y[0] == expected
         assert result.mforce is None
         np.testing.assert_allclose(result.descriptor.all_data, [[1, 1]])

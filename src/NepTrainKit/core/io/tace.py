@@ -49,11 +49,66 @@ class TaceResultData(ResultData):
         descriptor_path: Path | str,
         *,
         import_options: dict[str, Any] | None = None,
+        explicit_descriptor_model: bool = False,
     ) -> None:
         super().__init__(Path(nep_txt_path), Path(data_xyz_path), Path(descriptor_path), import_options=import_options)
         self._mforce_dataset = None
         self._force_vector_dataset = None
         self._mforce_vector_dataset = None
+        self._explicit_descriptor_model = bool(explicit_descriptor_model)
+
+    @staticmethod
+    def _model_display_name(path: Path | None) -> str | None:
+        if path is None:
+            return None
+        try:
+            if Path(path).resolve() == get_bundled_nep89_path().resolve():
+                return "NEP89"
+        except OSError:
+            pass
+        return Path(path).name
+
+    @property
+    def uses_imported_predictions(self) -> bool:
+        """TACE predictions always come from the imported EXTXYZ fields."""
+        return True
+
+    @property
+    def nep_switch_updates_descriptors_only(self) -> bool:
+        """Switching NEP models updates only the descriptor space for TACE."""
+        return True
+
+    @property
+    def prediction_source(self) -> str:
+        return "tace_imported"
+
+    @property
+    def prediction_fallback_to_nep(self) -> bool:
+        return False
+
+    @property
+    def prediction_model_path(self) -> Path | None:
+        return None
+
+    @property
+    def prediction_model_name(self) -> str:
+        return "TACE"
+
+    @property
+    def descriptor_model_path(self) -> Path | None:
+        return self.nep_txt_path
+
+    @property
+    def descriptor_model_name(self) -> str | None:
+        return self._model_display_name(self.nep_txt_path)
+
+    def _cached_descriptors_are_usable(self) -> bool:
+        """Force fresh descriptors when the user explicitly selects a NEP model."""
+        return not self._explicit_descriptor_model
+
+    def cache_outputs_enabled(self) -> bool:
+        """Keep disk descriptor caches untouched when evaluating alternate NEP models."""
+        return not self._explicit_descriptor_model and super().cache_outputs_enabled()
 
     @property
     def datasets(self) -> list[NepPlotData]:
@@ -91,9 +146,26 @@ class TaceResultData(ResultData):
         import_options: dict[str, Any] | None = None,
     ) -> "TaceResultData":
         dataset_path = as_path(path)
-        nep_path = Path(nep_txt_path) if nep_txt_path is not None else get_bundled_nep89_path()
-        descriptor_path = dataset_path.with_name(f"descriptor_tace_{dataset_path.stem}.out")
-        inst = cls(nep_path, dataset_path, descriptor_path, import_options=import_options)
+        explicit_model = nep_txt_path is not None
+        bundled_nep89 = get_bundled_nep89_path()
+        nep_path = Path(nep_txt_path) if explicit_model else bundled_nep89
+        try:
+            is_bundled_nep89 = nep_path.resolve() == bundled_nep89.resolve()
+        except OSError:
+            is_bundled_nep89 = False
+        if explicit_model and not is_bundled_nep89:
+            descriptor_path = dataset_path.with_name(
+                f"descriptor_tace_{dataset_path.stem}_{nep_path.stem}.out"
+            )
+        else:
+            descriptor_path = dataset_path.with_name(f"descriptor_tace_{dataset_path.stem}.out")
+        inst = cls(
+            nep_path,
+            dataset_path,
+            descriptor_path,
+            import_options=import_options,
+            explicit_descriptor_model=explicit_model,
+        )
         if structures is not None:
             try:
                 inst.set_structures(structures)

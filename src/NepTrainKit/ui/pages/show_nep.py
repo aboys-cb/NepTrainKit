@@ -86,6 +86,111 @@ def _model_file_digest(path):
     except OSError:
         return None
 
+
+def _display_model_name(path: Path | None) -> str:
+    if path is None:
+        return "NEP"
+    try:
+        if Path(path).resolve() == get_bundled_nep89_path().resolve():
+            return "NEP89"
+    except OSError:
+        pass
+    return Path(path).name
+
+
+def _result_cache_key(data, nep_path: Path):
+    """Build a cache key that separates descriptor-only imported datasets from live NEP."""
+    resolved = nep_path.resolve()
+    if getattr(data, "nep_switch_updates_descriptors_only", False):
+        return (
+            "descriptor_only",
+            getattr(data, "prediction_source", type(data).__name__),
+            resolved,
+        )
+    return resolved
+
+
+def _can_store_result_in_cache(data) -> bool:
+    """Return whether ``data`` may be cached under its model cache key."""
+    if getattr(data, "nep_switch_updates_descriptors_only", False):
+        return True
+    if getattr(data, "uses_imported_predictions", False):
+        return False
+    if getattr(data, "prediction_fallback_to_nep", False):
+        return False
+    return True
+
+
+def _format_provenance_status(data) -> tuple[str | None, str | None]:
+    """Return ``(combo_label, tooltip)`` describing prediction vs descriptor provenance."""
+    if data is None:
+        return None, None
+    desc_path = getattr(data, "descriptor_model_path", getattr(data, "nep_txt_path", None))
+    desc_name = getattr(data, "descriptor_model_name", None) or (
+        _display_model_name(desc_path) if desc_path is not None else None
+    )
+    desc_source = getattr(data, "descriptor_source", None)
+    desc_detail = desc_name or "none"
+    if desc_source == "disk" and desc_name:
+        desc_detail = f"{desc_name} (cached)"
+    elif desc_source == "none":
+        desc_detail = "unavailable"
+
+    if getattr(data, "uses_imported_predictions", False):
+        pred_source = getattr(data, "prediction_source", "")
+        if getattr(data, "nep_switch_updates_descriptors_only", False) or pred_source == "tace_imported":
+            label = f"TACE · desc: {desc_name}" if desc_name else "TACE (imported)"
+            tooltip = (
+                "Predictions: imported TACE outputs (preserved)\n"
+                f"Descriptors: {desc_detail}\n"
+                "Switching NEP models updates only the descriptor space."
+            )
+            return label, tooltip
+        pred_name = getattr(data, "prediction_model_name", None) or "DeepMD"
+        label = f"{pred_name} · desc: {desc_name}" if desc_name else f"{pred_name} (imported)"
+        tooltip = (
+            f"Predictions: imported {pred_name} outputs (read-only)\n"
+            f"Descriptors: {desc_detail}\n"
+            "Imported files on disk are preserved; selecting a NEP model calculates in memory."
+        )
+        return label, tooltip
+
+    if getattr(data, "prediction_fallback_to_nep", False):
+        pred_path = getattr(data, "prediction_model_path", getattr(data, "nep_txt_path", None))
+        pred_name = getattr(data, "prediction_model_name", None) or _display_model_name(pred_path)
+        reason = getattr(data, "prediction_fallback_reason", None)
+        label = f"NEP fallback · {pred_name}"
+        lines = [f"Predictions: NEP fallback ({pred_name}) — not DeepMD outputs"]
+        if reason:
+            lines.append(f"Reason: {reason}")
+        lines.append(f"Descriptors: {desc_detail}")
+        return label, "\n".join(lines)
+
+    if isinstance(data, DeepmdResultData) and getattr(data, "has_imported_outputs", False):
+        pred_path = getattr(data, "prediction_model_path", getattr(data, "nep_txt_path", None))
+        pred_name = getattr(data, "prediction_model_name", None) or _display_model_name(pred_path)
+        tooltip = (
+            f"Predictions: in-memory NEP ({pred_name}); imported DeepMD files on disk are preserved\n"
+            f"Descriptors: {desc_detail}"
+        )
+        return None, tooltip
+
+    return None, None
+
+
+def _provenance_tooltip_lines(data) -> str | None:
+    """Return concise provenance lines to append to the dataset info tooltip."""
+    if data is None:
+        return None
+    if not (
+        getattr(data, "uses_imported_predictions", False)
+        or getattr(data, "prediction_fallback_to_nep", False)
+        or isinstance(data, (DeepmdResultData, TaceResultData))
+    ):
+        return None
+    _, tooltip = _format_provenance_status(data)
+    return tooltip
+
 _ARROW_VECTOR_LABELS = {
     _ARROW_DFT_FORCE: "DFT force",
     _ARROW_ML_FORCE: "ML force",
@@ -520,8 +625,10 @@ class ShowNepWidget(QWidget):
             return
 
         if nep_file is _OUTPUTS_ONLY:
-            if not data.outputs_only:
-                self._reload_with_nep_file(str(data.data_xyz_path), nep_file)
+            if getattr(data, "outputs_only", False) or getattr(data, "uses_imported_predictions", False):
+                self._select_loaded_model()
+                return
+            self._reload_with_nep_file(str(data.data_xyz_path), nep_file)
             return
 
         try:
@@ -539,17 +646,36 @@ class ShowNepWidget(QWidget):
             return
 
         key = nep_file.resolve()
+        descriptor_only = bool(getattr(data, "nep_switch_updates_descriptors_only", False))
+        cache_key = _result_cache_key(data, nep_file)
         digest = _model_file_digest(nep_file)
-        if (not getattr(data, "uses_imported_predictions", False)
-                and data.nep_txt_path is not None and Path(data.nep_txt_path).resolve() == key
-                and digest and getattr(data, "_loaded_model_hash", None) == digest):
+        same_loaded_model = (
+            data.nep_txt_path is not None
+            and Path(data.nep_txt_path).resolve() == key
+            and digest
+            and getattr(data, "_loaded_model_hash", None) == digest
+        )
+        if same_loaded_model and (
+            descriptor_only
+            or (
+                not getattr(data, "uses_imported_predictions", False)
+                and not getattr(data, "prediction_fallback_to_nep", False)
+            )
+        ):
             self._select_loaded_model()
             return
-        cached = self._nep_result_cache.get(key)
-        if (cached is not None and not getattr(cached, "uses_imported_predictions", False)
-                and digest and cached._loaded_model_hash == digest
-                and cached.data_xyz_path == data.data_xyz_path
-                and np.array_equal(cached.structure.now_indices, data.structure.now_indices)):
+        cached = self._nep_result_cache.get(cache_key)
+        cache_matches = (
+            cached is not None
+            and bool(getattr(cached, "nep_switch_updates_descriptors_only", False)) == descriptor_only
+            and (descriptor_only or not getattr(cached, "uses_imported_predictions", False))
+            and not getattr(cached, "prediction_fallback_to_nep", False)
+            and digest
+            and getattr(cached, "_loaded_model_hash", None) == digest
+            and cached.data_xyz_path == data.data_xyz_path
+            and np.array_equal(cached.structure.now_indices, data.structure.now_indices)
+        )
+        if cache_matches:
             frame = self.struct_index_spinbox.value()
             cached.apply_selection(data.select_index, "replace")
             cached.reject_index = set(data.reject_index)
@@ -557,7 +683,11 @@ class ShowNepWidget(QWidget):
             self.set_dataset(frame_index=frame)
             self._select_loaded_model()
             return
-        self._nep_result_cache.pop(key, None)
+        self._nep_result_cache.pop(cache_key, None)
+        if cache_key != key:
+            stale = self._nep_result_cache.get(key)
+            if stale is not None and getattr(stale, "uses_imported_predictions", False):
+                self._nep_result_cache.pop(key, None)
         self._reload_with_nep_file(str(data.data_xyz_path), nep_file)
 
     def _checked_potential(self, path: Path) -> Path:
@@ -648,14 +778,25 @@ class ShowNepWidget(QWidget):
         data_path = getattr(data, "data_xyz_path", None)
         uses_default = data is None or isinstance(data, NepTrainResultData)
         choices = models.copy() if uses_default else {}
-        model_dir = (
-            data_path.parent if data_path is not None and data_path.is_file()
-            else model_path.parent if isinstance(data, DeepmdResultData) and model_path is not None
-            else None
-        )
-        if model_dir is not None:
+        model_dirs: list[Path] = []
+        if data_path is not None:
+            if data_path.is_file():
+                model_dirs.append(data_path.parent)
+            elif isinstance(data, DeepmdResultData):
+                model_dirs.extend([data_path, data_path.parent])
+        if isinstance(data, DeepmdResultData) and model_path is not None:
+            model_dirs.append(model_path.parent)
+        seen_dirs: set[Path] = set()
+        for model_dir in model_dirs:
+            try:
+                resolved_dir = model_dir.resolve()
+            except OSError:
+                continue
+            if resolved_dir in seen_dirs or not resolved_dir.is_dir():
+                continue
+            seen_dirs.add(resolved_dir)
             local = sorted(
-                (file.resolve() for file in model_dir.glob("*.txt")
+                (file.resolve() for file in resolved_dir.glob("*.txt")
                  if "nep" in file.stem.lower() and file.is_file()),
                 key=lambda file: (file.name != "nep.txt", file.name.lower()),
             )
@@ -681,6 +822,13 @@ class ShowNepWidget(QWidget):
                 combo.addItem(automatic, FluentIcon.SYNC)
                 self._available_nep_files.append(None)
                 combo.addItem(self.tr("View data only"), FluentIcon.DOCUMENT)
+                self._available_nep_files.append(_OUTPUTS_ONLY)
+            elif (
+                isinstance(data, DeepmdResultData)
+                and getattr(data, "has_imported_outputs", False)
+                and not getattr(data, "prediction_fallback_to_nep", False)
+            ):
+                combo.addItem(self.tr("Imported DeepMD outputs"), FluentIcon.DOCUMENT)
                 self._available_nep_files.append(_OUTPUTS_ONLY)
             for path, name in choices.items():
                 self._available_nep_files.append(path)
@@ -719,7 +867,12 @@ class ShowNepWidget(QWidget):
         index = combo.currentIndex()
         path = self._available_nep_files[index] if index >= 0 else None
         label = combo.currentText()
-        if path is None:
+        provenance_label, provenance_hint = _format_provenance_status(self.nep_result_data)
+        if provenance_label is not None:
+            label = provenance_label
+        if provenance_hint is not None:
+            label_hint = provenance_hint
+        elif path is None:
             label_hint = self.tr(
                 "Uses the dataset model or existing results first, then a compatible default potential or built-in nep89."
             )
@@ -792,7 +945,13 @@ class ShowNepWidget(QWidget):
         removed = self.nep_result_data.structure.data.remove_indices.tolist()
         frame_index = self.struct_index_spinbox.value()
         
-        tip = StateToolTip(self.tr("Switching NEP model"), self.tr("Please wait..."), self)
+        descriptor_only = bool(getattr(self.nep_result_data, "nep_switch_updates_descriptors_only", False))
+        tip_title = (
+            self.tr("Updating NEP descriptors")
+            if descriptor_only
+            else self.tr("Switching NEP model")
+        )
+        tip = StateToolTip(tip_title, self.tr("Please wait..."), self)
         tip.show()
         
         try:
@@ -810,7 +969,8 @@ class ShowNepWidget(QWidget):
             model_type = getattr(self.nep_result_data, "model_type", 0)
             reload_kwargs = {"structures": prefetched_structures}
             if nep_file is _OUTPUTS_ONLY:
-                reload_kwargs["outputs_only"] = True
+                if not issubclass(dataset_cls, DeepmdResultData):
+                    reload_kwargs["outputs_only"] = True
             else:
                 reload_kwargs["nep_txt_path"] = nep_file
             if (
@@ -835,12 +995,39 @@ class ShowNepWidget(QWidget):
             )
             result_data._loaded_model_hash = _model_file_digest(result_data.nep_txt_path)
 
+            def announce_reload():
+                if getattr(result_data, "nep_switch_updates_descriptors_only", False):
+                    pred_name = getattr(result_data, "prediction_model_name", None) or "imported"
+                    desc_name = getattr(result_data, "descriptor_model_name", None) or _display_model_name(
+                        getattr(result_data, "nep_txt_path", None)
+                    )
+                    note = (
+                        f"Kept imported {pred_name} predictions; "
+                        f"updated descriptor space using {desc_name}."
+                    )
+                    logger.info(note)
+                    MessageManager.send_info_message(note)
+                elif issubclass(dataset_cls, DeepmdResultData):
+                    if nep_file is _OUTPUTS_ONLY and getattr(result_data, "uses_imported_predictions", False):
+                        note = "Restored imported DeepMD prediction outputs."
+                        logger.info(note)
+                        MessageManager.send_info_message(note)
+                    elif nep_file is not _OUTPUTS_ONLY and getattr(result_data, "has_imported_outputs", False):
+                        model_name = _display_model_name(getattr(result_data, "nep_txt_path", None))
+                        note = (
+                            f"Switched DeepMD view to in-memory NEP predictions ({model_name}); "
+                            "imported DeepMD files on disk are preserved."
+                        )
+                        logger.info(note)
+                        MessageManager.send_info_message(note)
+
             self._start_result_load(result_data, tip, (
                 lambda: result_data.sync_structures(modified_fields),
                 lambda: result_data.remove(removed) if removed else None,
                 lambda: self.set_dataset(frame_index=frame_index),
                 lambda: self._restore_reject(reject_indices),
                 lambda: self._restore_selection(selected_indices),
+                announce_reload,
             ))
 
         except Exception as error:
@@ -1420,10 +1607,15 @@ class ShowNepWidget(QWidget):
         digest = getattr(info, "sha256", None) or getattr(self.nep_result_data, "_loaded_model_hash", None)
         self.nep_result_data._loaded_model_hash = digest
         nep_path = getattr(self.nep_result_data, "nep_txt_path", None)
-        if (not getattr(self.nep_result_data, "uses_imported_predictions", False)
-                and isinstance(nep_path, Path) and digest and digest == _model_file_digest(nep_path)):
+        if (
+            _can_store_result_in_cache(self.nep_result_data)
+            and isinstance(nep_path, Path)
+            and digest
+            and digest == _model_file_digest(nep_path)
+        ):
             try:
-                self._nep_result_cache[nep_path.resolve()] = self.nep_result_data
+                cache_key = _result_cache_key(self.nep_result_data, nep_path)
+                self._nep_result_cache[cache_key] = self.nep_result_data
             except Exception:
                 pass
         try:
@@ -1446,7 +1638,11 @@ class ShowNepWidget(QWidget):
         self._validation_library_changed = False
         data = self.nep_result_data
         model_path = getattr(data, "nep_txt_path", None)
-        if data is None or model_path is None:
+        if (
+            data is None
+            or model_path is None
+            or getattr(data, "uses_imported_predictions", False)
+        ):
             self.refresh_validation_chip()
             return
         try:
@@ -2622,13 +2818,15 @@ class ShowNepWidget(QWidget):
             self.dataset_info_label.setText(" &nbsp;".join(styled_parts))
         else:
             self.dataset_info_label.setText(info)
-        self.dataset_info_label.setToolTip(
-            self.tr(
-                "Original structures: {orig}\nCurrently shown: {now}\n"
-                "Removed: {removed}\nSelected: {selected}\n"
-                "Unselected: {unselected}\nMarked bad: {rejected}"
-            ).format(**counts)
-        )
+        info_tooltip = self.tr(
+            "Original structures: {orig}\nCurrently shown: {now}\n"
+            "Removed: {removed}\nSelected: {selected}\n"
+            "Unselected: {unselected}\nMarked bad: {rejected}"
+        ).format(**counts)
+        provenance_lines = _provenance_tooltip_lines(self.nep_result_data)
+        if provenance_lines:
+            info_tooltip = f"{info_tooltip}\n{provenance_lines}"
+        self.dataset_info_label.setToolTip(info_tooltip)
         self.empty_hint.hide()
         if hasattr(self, "structure_filter_bar"):
             self.structure_filter_bar.set_selection_count(len(self.nep_result_data.select_index))

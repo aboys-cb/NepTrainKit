@@ -1,30 +1,40 @@
-"""Suite navigation and management around the existing validation workbench."""
+"""Suite navigation and management around the shared validation controller."""
 
 from __future__ import annotations
 
 from pathlib import Path
 import uuid
 
-from PySide6.QtCore import QCoreApplication, QEvent, QRect, QSignalBlocker, QSize, Qt, QTimer
+from PySide6.QtCore import (
+    QCoreApplication,
+    QEvent,
+    QItemSelectionModel,
+    QRect,
+    QSignalBlocker,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import QAction, QColor, QPainter
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFrame,
     QGraphicsOpacityEffect,
-    QPushButton,
-    QScrollArea,
-    QStyle,
-    QStyledItemDelegate,
-    QStyleOptionButton,
-    QSizePolicy,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
-    QMenu,
     QListWidgetItem,
-    QStackedWidget,
+    QMenu,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QSplitter,
+    QStackedWidget,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionButton,
     QTableWidgetItem,
     QToolButton,
     QVBoxLayout,
@@ -32,35 +42,51 @@ from PySide6.QtWidgets import (
 )
 from qfluentwidgets import (
     Action,
-    BodyLabel,
-    ComboBox,
-    SegmentedWidget,
-    CaptionLabel,
-    FluentIcon,
     AdaptiveFlowLayout,
+    BodyLabel,
+    CaptionLabel,
+    ComboBox,
+    FluentIcon,
     ListWidget,
     MessageBox,
     PushButton,
     SearchLineEdit,
+    SegmentedWidget,
     TableWidget,
-    TransparentToolButton,
     TogglePushButton,
+    TransparentToolButton,
 )
 
 from NepTrainKit import palette
 from NepTrainKit.config import Config
 from NepTrainKit.core import MessageManager
-from NepTrainKit.ui.messages import translate_runtime_message
+from NepTrainKit.core.validation import ValidationService
 from NepTrainKit.core.validation.protocols import headline_metrics_for_set, protocol_for_set
 from NepTrainKit.core.validation.service import ModelDraft, parse_model_header
-from NepTrainKit.ui.views.model_library import ModelLibraryWidget, RunDetailPanel, format_metric
+from NepTrainKit.ui.messages import translate_runtime_message
+from NepTrainKit.ui.views.validation_controller import ValidationController
+from NepTrainKit.ui.views.validation_detail_panel import RunDetailPanel, format_metric
+from NepTrainKit.ui.views.validation_state import (
+    StateSelectorProxy,
+    StateToggleProxy,
+    ValidationWorkspaceState,
+)
 from NepTrainKit.ui.widgets.layout import FlowLayout
-from NepTrainKit.ui.widgets.validation_gallery import ValidationGallery
-from NepTrainKit.ui.widgets.validation_presentation import presentation_for, uses_accuracy_cards, uses_curve_chart
 from NepTrainKit.ui.widgets.reference_response_plot import response_branches
-from NepTrainKit.ui.widgets.validation_group_comparison import ValidationGroupComparison
 from NepTrainKit.ui.widgets.validation_dialogs import BenchmarkImportDialog
-from NepTrainKit.ui.widgets.validation_model_picker import ModelColorButton, ValidationModelPicker, group_marker_icon, model_role
+from NepTrainKit.ui.widgets.validation_gallery import ValidationGallery
+from NepTrainKit.ui.widgets.validation_group_comparison import ValidationGroupComparison
+from NepTrainKit.ui.widgets.validation_model_picker import (
+    ModelColorButton,
+    ValidationModelPicker,
+    group_marker_icon,
+    model_role,
+)
+from NepTrainKit.ui.widgets.validation_presentation import (
+    presentation_for,
+    uses_accuracy_cards,
+    uses_curve_chart,
+)
 
 
 class ComparisonTable(TableWidget):
@@ -282,24 +308,33 @@ class _ModelStrip(QScrollArea):
             self.fit_cards()
 
 
-class ValidationWorkspace(ModelLibraryWidget):
+class ValidationWorkspace(QWidget):
     """Navigation never mutates the independent set of checked run targets."""
 
-    _has_selector_controls = False
+    scorecardChanged = Signal()
+    toolbarContextChanged = Signal()
+    samplingWorkflowRequested = Signal(object)
 
-    def __init__(self, parent=None, service=None):
+    def __init__(self, parent=None, service: ValidationService | None = None):
+        super().__init__(parent)
         self._workspace_ready = False
         self._color_rows = None
-        super().__init__(parent, service)
         self._workspace_suite = None
         self._items = []
         self._topics = []
         self._detail_dirty = True
         self._curves_suspended = False
+        self._rendering = False
+
+        self._state = ValidationWorkspaceState()
+        self._controller = ValidationController(self, self._state, service=service)
+        self._controller.init_shared_actions()
+        self._init_state_proxies()
+        self._controller.init_shared_models_and_result_widgets()
+
         self._curve_timer = QTimer(self)
         self._curve_timer.setSingleShot(True)
         self._curve_timer.timeout.connect(self._show_current_curve)
-        self._rendering = False
 
         # Enable adaptive plot sizing and the right-hand multi-model quantitative inspector in the workspace
         self.detail.set_adaptive_layout(True)
@@ -379,12 +414,28 @@ class ValidationWorkspace(ModelLibraryWidget):
             options.addWidget(widget)
         self.detail.header_layout.addWidget(self.standard_options)
 
-        root = self.layout()
-        self.controls_row.setContentsMargins(0, 0, 0, 0)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        self.controls_panel = QFrame(self)
+        self.controls_panel.setObjectName("validationControls")
         self.controls_panel.setStyleSheet(
             f"#validationControls {{ background: {palette.SURFACE}; border: 0; border-bottom: 1px solid {palette.BORDER}; }}"
         )
-        root.removeWidget(self.result_panel)
+        controls = QVBoxLayout(self.controls_panel)
+        controls.setContentsMargins(12, 5, 12, 5)
+        controls.setSpacing(0)
+        self._model_bar = QHBoxLayout()
+        self._model_bar.setSpacing(8)
+        controls.addLayout(self._model_bar)
+        root.addWidget(self.controls_panel)
+
+        status_row = QHBoxLayout()
+        status_row.setContentsMargins(16, 2, 16, 4)
+        status_row.addWidget(self.run_summary, 1)
+        status_row.addWidget(self.retry_button)
+        root.addLayout(status_row)
         self.result_panel.setObjectName("comparisonDetails")
 
         self.sidebar = QFrame(self)
@@ -616,12 +667,41 @@ class ValidationWorkspace(ModelLibraryWidget):
         self.sidebar.setMaximumWidth(420)
         self.workspace_split.setSizes([304, 960])
         self.setMinimumWidth(500)
+        self._sync_curve_visibility()
         self._workspace_ready = True
         self.main_panel.installEventFilter(self)
         self._present_workspace()
         self.run_summary.hide()
         self._update_header(None)
         self.show_page("items")
+
+    # -- state & controller properties ----------------------------------------
+
+    @property
+    def state(self) -> ValidationWorkspaceState:
+        """Pure-Python state object backing this validation workbench."""
+        return self._state
+
+    @property
+    def controller(self) -> ValidationController:
+        """Shared orchestration controller backing this validation workbench."""
+        return self._controller
+
+    @property
+    def _displayed_suite_id(self) -> int | None:
+        return self._state.displayed_suite_id
+
+    @_displayed_suite_id.setter
+    def _displayed_suite_id(self, value: int | None) -> None:
+        self._state.displayed_suite_id = value
+
+    @property
+    def _comparison_ids(self) -> list[int]:
+        return self._state.comparison_model_ids
+
+    @_comparison_ids.setter
+    def _comparison_ids(self, value: list[int]) -> None:
+        self._state.comparison_model_ids = list(value)
 
     @property
     def checked_ids(self) -> set[str]:
@@ -655,12 +735,193 @@ class ValidationWorkspace(ModelLibraryWidget):
     def _search_filter(self, value: str) -> None:
         self._state.set_search_filter(value)
 
-    def _layout_model_controls(self, controls):
-        controls.setContentsMargins(12, 5, 12, 5)
-        controls.setSpacing(0)
-        self._model_bar = QHBoxLayout()
-        self._model_bar.setSpacing(8)
-        controls.addLayout(self._model_bar)
+    # -- non-Qt state proxies & controller view hooks -------------------------
+
+    def _init_state_proxies(self) -> None:
+        self.model_combo = StateSelectorProxy(
+            self._controller.model_selector_items,
+            lambda: self._state.current_model_id,
+            self._select_model_from_proxy,
+            is_enabled=lambda: bool(self.model._rows),
+            tooltip=self._controller.model_combo_hint,
+            on_clear=self._clear_model_from_proxy,
+        )
+        self.scope_combo = StateSelectorProxy(
+            self._controller.scope_selector_items,
+            lambda: self._state.run_scope,
+            self._set_run_scope,
+            is_enabled=lambda: self._run_task is None,
+        )
+        self.property_combo = StateSelectorProxy(
+            self._controller.property_selector_items,
+            lambda: self._state.property_kind,
+            self._set_property_kind,
+            is_enabled=lambda: self._run_task is None,
+        )
+        self.curves_button = StateToggleProxy(
+            lambda: self._state.curves_expanded,
+            lambda checked, trigger: self._set_curves_expanded(checked, update_detail=trigger),
+            text=lambda: (
+                QCoreApplication.translate("ModelLibraryWidget", "Hide curves")
+                if self._state.curves_expanded
+                else QCoreApplication.translate("ModelLibraryWidget", "Show curves")
+            ),
+            is_enabled=lambda: bool(self._benchmarks),
+        )
+
+    def _clear_model_from_proxy(self) -> None:
+        self._state.set_current_model(None)
+
+    def _set_run_scope(self, scope: str | None) -> None:
+        self._state.set_run_scope(scope)
+        self._update_run_scope()
+
+    def _set_property_kind(self, kind: str | None, *, load_groups: bool = True) -> None:
+        self._state.set_property_kind(kind)
+        if load_groups:
+            self._load_groups()
+
+    def _set_current_model(self, model_id: int | None) -> None:
+        self._state.set_current_model(model_id)
+
+    def _sync_property_selector(self) -> None:
+        pass
+
+    def _sync_model_selector(self) -> None:
+        self.model_combo.reset_cleared()
+
+    def _sync_baseline_labels(
+        self,
+        suite_id: int | None,
+        baseline: dict | None,
+        baseline_note: str,
+        tolerance: float | None,
+    ) -> None:
+        pass
+
+    def _on_groups_loaded(self, multi_group: bool) -> None:
+        pass
+
+    def _sync_selector_controls_enabled(self, saved: bool, has_suite: bool) -> None:
+        pass
+
+    def _sync_all_groups_button(self, focused: bool) -> None:
+        pass
+
+    def _set_curves_expanded(self, expanded: bool, *, update_detail: bool = False) -> None:
+        self._state.set_curves_expanded(expanded)
+        self._sync_curve_visibility()
+        if update_detail and self._state.curves_expanded:
+            self._update_detail()
+
+    def _sync_curve_visibility(self) -> None:
+        self._controller.sync_curve_visibility()
+
+    def _expand_curves(self) -> None:
+        self._set_curves_expanded(True, update_detail=False)
+
+    # -- shared controller delegations ----------------------------------------
+
+    def service(self) -> ValidationService:
+        return self._controller.service()
+
+    def current_suite_id(self) -> int | None:
+        return self._state.suite_id
+
+    def refresh(
+        self,
+        suite_id: int | None = None,
+        model_id: int | None = None,
+        *,
+        expected_hash: str | None = None,
+    ) -> None:
+        self._controller.refresh(suite_id, model_id, expected_hash=expected_hash)
+
+    def current_model_row(self) -> dict | None:
+        return self._controller.current_model_row()
+
+    def comparison_ids(self) -> list[int]:
+        return self._controller.comparison_ids()
+
+    def set_comparison_ids(self, ids) -> None:
+        self._controller.set_comparison_ids(ids)
+
+    def remove_comparison(self, model_id: int) -> None:
+        self._controller.remove_comparison(model_id)
+
+    def selected_model_ids(self) -> list[int]:
+        return self._controller.selected_model_ids()
+
+    def _load_groups(self, *, update_detail: bool = True) -> None:
+        self._controller.load_groups(update_detail=update_detail)
+
+    def _curve_entries(self, benchmark, rows):
+        return self._controller.curve_entries(benchmark, rows)
+
+    def edit_diagnostic_plan(self) -> None:
+        self._controller.edit_diagnostic_plan()
+
+    def set_diagnostic_seeds(self, seeds) -> None:
+        self._controller.set_diagnostic_seeds(seeds)
+
+    def save_diagnostic_plan(self) -> None:
+        self._controller.save_diagnostic_plan()
+
+    def open_sampling(self, set_id: str):
+        return self._controller.open_sampling(set_id)
+
+    def save_current(self) -> None:
+        self._controller.save_current()
+
+    def toggle_star(self) -> None:
+        self._controller.toggle_star()
+
+    def set_baseline(self) -> None:
+        self._controller.set_baseline()
+
+    def set_baseline_for_model(self, model_id: int) -> None:
+        self._controller.set_baseline_for_model(model_id)
+
+    def export_validation_package(self) -> None:
+        self._controller.export_validation_package()
+
+    def import_validation_package(self) -> None:
+        self._controller.import_validation_package()
+
+    def import_reference_batch(self, *, folder: bool = False):
+        return self._controller.import_reference_batch(folder=folder)
+
+    def import_benchmark(self, *, accuracy: bool = False) -> list[dict] | None:
+        return self._controller.import_benchmark(accuracy=accuracy)
+
+    def run_jobs(self, model_id=None, *, model_ids=None, benchmarks=None):
+        return self._controller.run_jobs(model_id, model_ids=model_ids, benchmarks=benchmarks)
+
+    def _on_run_clicked(self) -> None:
+        self._controller.on_run_clicked()
+
+    def run_all(self):
+        return self._controller.run_all()
+
+    def run_current(self):
+        return self._controller.run_current()
+
+    def run_selected(self):
+        return self._controller.run_selected()
+
+    def retry_failed(self):
+        return self._controller.retry_failed()
+
+    def running_model_ids(self, library_root):
+        return self._controller.running_model_ids(library_root)
+
+    def import_output_cache(self):
+        return self._controller.import_output_cache()
+
+    def _on_run_finished(self) -> None:
+        self._controller.on_run_finished()
+
+    # -- workspace UI & presentation ------------------------------------------
 
     def _update_header(self, baseline):
         suite_name = self.suite_combo.currentText() or self.tr("Model validation")
@@ -766,6 +1027,7 @@ class ValidationWorkspace(ModelLibraryWidget):
     def showEvent(self, event):
         self._curves_suspended = False
         super().showEvent(event)
+        self._controller.on_show()
         if self._workspace_ready and self.pages.currentWidget() is self.result_page and self._detail_dirty:
             self._curve_timer.start(16)
 
@@ -919,7 +1181,7 @@ class ValidationWorkspace(ModelLibraryWidget):
             self._load_scorecard(current, comparison_ids=selected, update_detail=not same_curves)
         else:
             self._set_current_model(current)
-            self._update_comparison_ids(selected)
+            self._controller.update_comparison_ids(selected)
             self._load_groups(update_detail=False)
             self._on_selection_changed()
 
@@ -976,6 +1238,7 @@ class ValidationWorkspace(ModelLibraryWidget):
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Type.Resize and obj is getattr(self, "main_panel", None):
             self._present_workspace()
+        self._controller.handle_event_filter(obj, event)
         return super().eventFilter(obj, event)
 
     def _present_workspace(self):
@@ -1108,7 +1371,7 @@ class ValidationWorkspace(ModelLibraryWidget):
         self.item_table.item(item.row(), self.check_column).setCheckState(item.checkState())
 
     def tr(self, text, disambiguation=None, n=-1):
-        # Inherited controls retain the workbench translations.
+        # Preserve dual-context fallback to ModelLibraryWidget for shared workbench translations.
         translated = QCoreApplication.translate("ValidationWorkspace", text, disambiguation, n)
         return (
             translated
@@ -1137,7 +1400,12 @@ class ValidationWorkspace(ModelLibraryWidget):
         return next((r["model_id"] for r in self.model._rows if not r["is_baseline"]), None)
 
     def _load_scorecard(self, model_id=None, *, comparison_ids=None, update_detail=True, expected_hash=None):
-        super()._load_scorecard(model_id, comparison_ids=comparison_ids, update_detail=update_detail, expected_hash=expected_hash)
+        self._controller.load_scorecard(
+            model_id,
+            comparison_ids=comparison_ids,
+            update_detail=update_detail,
+            expected_hash=expected_hash,
+        )
         if self._workspace_ready:
             self._reload_workspace()
 
@@ -1220,7 +1488,7 @@ class ValidationWorkspace(ModelLibraryWidget):
 
     def selected_benchmarks(self):
         if not self._workspace_ready:
-            return super().selected_benchmarks()
+            return self._controller.selected_benchmarks()
         return [i for i in self._items if i["id"] in self.checked_ids]
 
     def _cell_status(self, model_id, set_id):
@@ -1410,8 +1678,6 @@ class ValidationWorkspace(ModelLibraryWidget):
                 self.item_table.setItem(row, 7 + extra_idx, extra_item)
 
             if item["id"] in focused:
-                from PySide6.QtCore import QItemSelectionModel
-
                 self.item_table.selectionModel().select(
                     self.item_table.model().index(row, 0),
                     QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
@@ -1569,13 +1835,13 @@ class ValidationWorkspace(ModelLibraryWidget):
         elif self.groups.comparisons:
             self.groups.focus(self.metrics_model.benchmarks[int(tag[1:]) - 1]["id"])
         else:
-            super()._focus_plot_group(tag)
+            self._controller.focus_plot_group(tag)
 
     def _select_all_groups(self):
         if hasattr(self, "groups") and self.groups.focused:
             self.groups.expand()
         else:
-            super()._select_all_groups()
+            self._controller.select_all_groups()
 
     def _sync_comparison_groups(self, benchmark):
         candidates = []
@@ -1646,30 +1912,34 @@ class ValidationWorkspace(ModelLibraryWidget):
                 self._sync_comparison_groups(None)
                 return
             with QSignalBlocker(self._group_selection):
-                self._select_group_row(row)
-            self._sync_selected_groups_state()
+                self._controller.select_group_row(row)
+            self._controller.sync_selected_groups_state()
             self._sync_comparison_groups(benchmarks[row])
             if presentation_for(benchmarks[row]["protocol"]).source_group:
                 keys = self.groups.comparisons | {self._focused_reference}
                 group_rows = [row] if self.groups.focused else [i for i, item in enumerate(benchmarks) if item["id"] in keys]
                 group_total = len(keys)
-        super()._update_detail(group_rows=group_rows, group_total=group_total)
+        self._controller.render_detail(group_rows=group_rows, group_total=group_total)
         if self._workspace_ready:
-            self.all_groups_button.hide()
             if self._focused_reference and self.detail._args[0] and group_rows is None:
                 self.detail.title_label.setText(self.detail._args[0]["name"])
 
     def open_scorecard(self, suite_id, model_id=None, *, draft=None, expected_hash=None):
-        super().open_scorecard(suite_id, model_id, draft=draft, expected_hash=expected_hash, show_curves=False)
+        self._controller.open_scorecard(
+            suite_id, model_id, draft=draft, expected_hash=expected_hash, show_curves=False
+        )
         self.show_page("result", defer_curves=False)
 
     def _select_model_from_proxy(self, model_id):
         if not self._workspace_ready:
-            return super()._select_model_from_proxy(model_id)
+            self._state.set_current_model(model_id)
+            self._controller.on_model_changed()
+            return
         if model_id is not None and self._card_state is not None:
             self._choose_model_role(model_id, "current")
         else:
-            super()._select_model_from_proxy(model_id)
+            self._state.set_current_model(model_id)
+            self._controller.on_model_changed()
 
     def _on_selection_changed(self, *, update_detail=True):
         if self._color_rows is not self.model._rows:
@@ -1682,14 +1952,14 @@ class ValidationWorkspace(ModelLibraryWidget):
                     colors[key] = color
             self.detail.model_colors = colors
             self._color_rows = self.model._rows
-        super()._on_selection_changed(update_detail=update_detail)
+        self._controller.sync_common_actions(update_detail=update_detail)
         if self._workspace_ready:
             self.gallery.invalidate()
             self._render_workspace()
             self._present_workspace()
 
     def _update_run_scope(self, *args):
-        super()._update_run_scope(*args)
+        self._controller.update_run_scope()
         if not self._workspace_ready:
             return
         self.run_selected_button.setToolTip(self._scope_hint_text + "\n" + self._scope_hint_tooltip)
@@ -1749,7 +2019,7 @@ class ValidationWorkspace(ModelLibraryWidget):
             )
 
     def _run_validation(self, *args, **kwargs):
-        task = super()._run_validation(*args, **kwargs)
+        task = self._controller.run_validation(*args, **kwargs)
         if task is not None:
             self.run_summary.show()
         return task
@@ -1764,12 +2034,12 @@ class ValidationWorkspace(ModelLibraryWidget):
         return True
 
     def show_diagnostic_editor(self):
-        super().show_diagnostic_editor()
+        self._controller.show_diagnostic_editor()
         if self._workspace_ready and not self.editor_scroll.isHidden():
             self.show_page("result")
 
     def _prepare_diagnostic_plan(self, name, experiments, temporary=False):
-        super()._prepare_diagnostic_plan(name, experiments, temporary=temporary)
+        self._controller.prepare_diagnostic_plan(name, experiments, temporary=temporary)
         if self._workspace_ready and self.editor_scroll.isHidden() and self._items:
             self._focused_reference = self._items[0]["id"]
             self.open_item(self._focused_reference)
@@ -2008,7 +2278,7 @@ class ValidationWorkspace(ModelLibraryWidget):
         if not dialog.exec():
             return
         try:
-            replacements = dialog.import_into(self.service(), self._confirm_large_copy)
+            replacements = dialog.import_into(self.service(), self._controller.confirm_large_copy)
             if not replacements:
                 return
             new = replacements[0]

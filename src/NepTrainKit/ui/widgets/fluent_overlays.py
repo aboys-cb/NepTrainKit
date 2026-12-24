@@ -94,6 +94,26 @@ def install_fluent_tooltip(widget: QWidget, position: ToolTipPosition = ToolTipP
     widget.installEventFilter(FluentToolTipFilter(widget, 300, position))
 
 
+_DISMISS_WINDOW_EVENTS = frozenset({
+    QEvent.Type.Move,
+    QEvent.Type.WindowDeactivate,
+    QEvent.Type.Close,
+    QEvent.Type.WindowStateChange,
+})
+_DISMISS_WIDGET_EVENTS = frozenset({QEvent.Type.Hide, *_DISMISS_WINDOW_EVENTS})
+_ROUTED_TOOLTIP_EVENTS = frozenset({
+    QEvent.Type.Enter,
+    QEvent.Type.ToolTip,
+    QEvent.Type.ApplicationDeactivate,
+    QEvent.Type.ApplicationStateChange,
+    QEvent.Type.Show,
+    QEvent.Type.Resize,
+    QEvent.Type.Leave,
+    QEvent.Type.MouseButtonPress,
+    *_DISMISS_WIDGET_EVENTS,
+})
+
+
 class _FluentToolTipRouter(QObject):
     """Show the tooltips of the whole application with the fluent widget.
 
@@ -115,9 +135,11 @@ class _FluentToolTipRouter(QObject):
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         """Replace Qt's native tooltip by the fluent one."""
         event_type = event.type()
+        if event_type not in _ROUTED_TOOLTIP_EVENTS:
+            return False
         # Observe local Fluent filters before their Enter/help events start a delay.
         # Item-view delegates belong to the view but also filter its viewport.
-        if event_type in (QEvent.Type.Enter, QEvent.Type.ToolTip) and isinstance(watched, QWidget):
+        if (event_type == QEvent.Type.Enter or event_type == QEvent.Type.ToolTip) and isinstance(watched, QWidget):
             owners = [watched]
             if isinstance(watched.parent(), QAbstractItemView):
                 owners.append(watched.parent())
@@ -128,20 +150,23 @@ class _FluentToolTipRouter(QObject):
             and QApplication.applicationState() != Qt.ApplicationState.ApplicationActive
         ):
             self._dismiss_tooltips()
-        elif isinstance(watched, QWidget) and not isinstance(watched, ToolTip):
+        elif (
+            event_type in _DISMISS_WIDGET_EVENTS
+            and (self._filters or self._tips or self._owner is not None)
+            and isinstance(watched, QWidget)
+            and not isinstance(watched, ToolTip)
+        ):
             # Some Qt platforms report a temporary activation of the Tool window
             # itself, even though Fluent sets WA_ShowWithoutActivating.
             tooltip_activation = event_type == QEvent.Type.WindowDeactivate and isinstance(QApplication.activeWindow(), ToolTip)
-            if not tooltip_activation and (event_type == QEvent.Type.Hide or (
-                watched.isWindow() and event_type in (
-                    QEvent.Type.Move, QEvent.Type.WindowDeactivate, QEvent.Type.Close,
-                    QEvent.Type.WindowStateChange,
-                )
-            )):
+            if not tooltip_activation and (
+                event_type == QEvent.Type.Hide
+                or (watched.isWindow() and event_type in _DISMISS_WINDOW_EVENTS)
+            ):
                 self._dismiss_tooltips(watched)
         if event_type == QEvent.Type.ToolTip:
             return self._show_tooltip(watched, event)
-        if event_type in (QEvent.Type.Show, QEvent.Type.Resize):
+        if event_type == QEvent.Type.Show or event_type == QEvent.Type.Resize:
             if isinstance(watched, ToolTip):
                 keep_tooltip_inside_its_window(watched)
                 if event_type == QEvent.Type.Show:
@@ -150,12 +175,14 @@ class _FluentToolTipRouter(QObject):
                     # Set the cap before ToolTip.showEvent starts its hide timer.
                     duration = watched.duration()
                     watched.setDuration(min(duration, _TOOLTIP_DURATION) if duration > 0 else _TOOLTIP_DURATION)
-        elif event_type in (QEvent.Type.Leave, QEvent.Type.MouseButtonPress) and watched is self._owner:
+        elif (event_type == QEvent.Type.Leave or event_type == QEvent.Type.MouseButtonPress) and watched is self._owner:
             self.hide_tooltip()
         return False
 
     def _dismiss_tooltips(self, scope: QWidget | None = None) -> None:
         """Cancel pending tips as well as visible ones, without touching other popups."""
+        if not self._filters and not self._tips and self._owner is None:
+            return
         def belongs(widget):
             return widget is not None and shiboken6.isValid(widget) and (
                 scope is None or widget is scope or scope.isAncestorOf(widget)

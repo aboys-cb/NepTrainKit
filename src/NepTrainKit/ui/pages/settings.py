@@ -28,6 +28,7 @@ from NepTrainKit.logging_config import (
     set_log_level,
 )
 from NepTrainKit.runtime_package import MANAGED_RUNTIME_SPEC
+from NepTrainKit.ui.canvas.canvas_factory import normalize_canvas_type
 from NepTrainKit.ui.messages import MessageManager
 from NepTrainKit.ui.widgets import MyComboBoxSettingCard, DoubleSpinBoxSettingCard, LineEditSettingCard
 from NepTrainKit.ui.widgets import ColorSettingCard
@@ -111,16 +112,19 @@ class SettingsWidget(ScrollArea):
             default=default_forces,
             parent=self.personal_group
         )
-        canvas_type = Config.get("widget","canvas_type",str(CanvasMode.AUTO.value))
+        raw_canvas_type = Config.get("widget", "canvas_type", str(CanvasMode.AUTO.value))
+        canvas_type = normalize_canvas_type(raw_canvas_type)
+        canvas_mode = CanvasMode(canvas_type)
+        if str(raw_canvas_type).strip() != canvas_type:
+            Config.set("widget", "canvas_type", canvas_type)
 
         self.canvas_card = MyComboBoxSettingCard(
-            OptionsConfigItem("canvas","canvas",CanvasMode(canvas_type),OptionsValidator(CanvasMode), EnumSerializer(CanvasMode)),
+            OptionsConfigItem("canvas", "canvas", canvas_mode, OptionsValidator(CanvasMode), EnumSerializer(CanvasMode)),
             FluentIcon.BRUSH,
             self.tr('Canvas Engine'),
             self.tr("Choose GPU with vispy"),
             texts=[
-             mode.value for mode in    CanvasMode
-
+                mode.value for mode in CanvasMode
             ],
             default=canvas_type,
             parent=self.personal_group
@@ -688,8 +692,9 @@ class SettingsWidget(ScrollArea):
 
     def _on_canvas_mode_changed(self, option: str) -> None:
         """Persist and broadcast canvas changes for live result-view switching."""
-        Config.set("widget", "canvas_type", option)
-        self.canvasModeChanged.emit(str(option))
+        normalized = normalize_canvas_type(option)
+        Config.set("widget", "canvas_type", normalized)
+        self.canvasModeChanged.emit(normalized)
 
     def _on_language_changed(self, index: int) -> None:
         """Persist the selected UI language."""

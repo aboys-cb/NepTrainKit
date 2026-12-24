@@ -54,6 +54,7 @@ _try_import_src_rc()
 from NepTrainKit.core.audit import build_training_set_audit
 from NepTrainKit.core.audit.engine import complete_structure_evidence
 from NepTrainKit.core.io.importers import ase_atoms_to_structure
+from NepTrainKit.ui.canvas.gl_probe import apply_startup_opengl_preference
 from NepTrainKit.ui.pages import *
 from NepTrainKit.ui.messages import MessageManager
 from NepTrainKit.ui.threads import ThreadShutdownGuard, run_in_thread
@@ -798,6 +799,7 @@ def configure_app(app: QApplication) -> None:
 
 def create_app(argv: list[str] | None = None) -> QApplication:
     """Create or configure the shared Qt application instance."""
+    apply_startup_opengl_preference(config=Config)
     setTheme(Theme.LIGHT)
     setThemeColor(colors.ACCENT, save=False)
     app = QApplication.instance()

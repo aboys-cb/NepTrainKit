@@ -1,12 +1,105 @@
 #!/usr/bin/env python
-# -*- coding: utf-8 -*-
 """Factory helpers for canvas and structure plotting backends."""
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QWidget
+from loguru import logger
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from NepTrainKit.core.types import CanvasMode
+
+
+class StructurePlotPlaceholder(QWidget):
+    """Lightweight read-only Qt fallback when the VisPy 3D structure view cannot initialize."""
+
+    supports_arrows = False
+    is_placeholder = True
+
+    def __init__(self, parent: QWidget | None = None, reason: str = "") -> None:
+        """Initialize the read-only placeholder message and no-op viewer state."""
+        super().__init__(parent)
+        self.setObjectName("structurePlotPlaceholder")
+        self.structure = None
+        self.arrow_config = None
+        self.show_bond_flag = False
+        self.ortho = False
+        self.auto_view = False
+        self.reason = str(reason or "").strip()
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(6)
+        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self.message_label = QLabel(
+            "3D structure view is unavailable because OpenGL could not be initialized.",
+            self,
+        )
+        self.message_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.message_label.setWordWrap(True)
+        self.message_label.setStyleSheet("border: none; background: transparent;")
+        layout.addWidget(self.message_label)
+
+        self.detail_label = QLabel(self)
+        self.detail_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.detail_label.setWordWrap(True)
+        self.detail_label.setStyleSheet(
+            "border: none; background: transparent; color: #64748b;"
+        )
+        if self.reason:
+            self.detail_label.setText(self.reason)
+        else:
+            self.detail_label.hide()
+        layout.addWidget(self.detail_label)
+
+        self.apply_style_from_config()
+
+    def show_structure(self, structure) -> None:
+        """Record the active structure without performing OpenGL rendering."""
+        self.structure = structure
+
+    def set_show_bonds(self, show_bonds: bool = True) -> None:
+        """Accept bond-display toggles safely as a no-op."""
+        self.show_bond_flag = bool(show_bonds)
+
+    def set_projection(self, ortho: bool = True) -> None:
+        """Accept projection toggles safely as a no-op."""
+        self.ortho = bool(ortho)
+
+    def set_auto_view(self, auto_view: bool = False) -> None:
+        """Accept auto-view toggles safely as a no-op."""
+        self.auto_view = bool(auto_view)
+
+    def reset_camera_fit(self) -> None:
+        """Accept camera reset calls safely as a no-op."""
+        return None
+
+    def apply_style_from_config(self, redraw_lattice: bool = True) -> None:
+        """Accept style refresh notifications safely as a no-op."""
+        return None
+
+    def show_arrow(
+        self,
+        prop_name: str = "spin",
+        scale: float = 1.0,
+        cmap: str = "viridis",
+        label: str | None = None,
+    ) -> None:
+        """Accept arrow overlay calls safely as a no-op."""
+        return None
+
+    def clear_arrow(self) -> None:
+        """Clear arrow overlay state safely as a no-op."""
+        self.arrow_config = None
+
+    def atom_index_at(self, _pos):
+        """Return ``None`` because 3D atom picking is unavailable."""
+        return None
+
+    def set_hover_atom(self, _atom_index) -> None:
+        """Accept atom hover updates safely as a no-op."""
+        return None
 
 
 def normalize_canvas_type(canvas_type: object) -> str:
@@ -55,16 +148,18 @@ def _create_vispy_result_canvas(parent: QWidget | None):
     return VispyCanvas(parent=parent, bgcolor=palette.SURFACE)
 
 
-def _create_pyqtgraph_structure_plot(parent: QWidget | None):
-    from NepTrainKit.ui.canvas.pyqtgraph import StructurePlotWidget
-
-    return StructurePlotWidget(parent)
-
-
 def _create_vispy_structure_plot(parent: QWidget | None):
     from NepTrainKit.ui.canvas.vispy import StructurePlotWidget
 
     return StructurePlotWidget(parent=parent)
+
+
+def _create_structure_plot_placeholder(
+    parent: QWidget | None,
+    *,
+    reason: str = "",
+) -> StructurePlotPlaceholder:
+    return StructurePlotPlaceholder(parent=parent, reason=reason)
 
 
 def create_result_canvas(canvas_type: object, parent: QWidget | None = None) -> tuple[object, bool]:
@@ -75,6 +170,7 @@ def create_result_canvas(canvas_type: object, parent: QWidget | None = None) -> 
     tuple[object, bool]
         Canvas object and fallback flag (``True`` if vispy failed and
         pyqtgraph was used instead).
+
     """
     mode = normalize_canvas_type(canvas_type)
     if mode == CanvasMode.VISPY.value:
@@ -86,21 +182,28 @@ def create_result_canvas(canvas_type: object, parent: QWidget | None = None) -> 
 
 
 def create_structure_plot(canvas_type: object, parent: QWidget | None = None) -> tuple[object, bool]:
-    """Create structure viewer widget for selected backend.
+    """Create 3D structure viewer widget (unified on VisPy).
+
+    All canvas modes construct the VisPy :class:`StructurePlotWidget`. If VisPy
+    cannot initialize (for example, when OpenGL is unavailable), returns a
+    lightweight read-only Qt placeholder widget and ``fallback=True``.
 
     Returns
     -------
     tuple[object, bool]
-        Structure plot object and fallback flag (``True`` if vispy failed and
-        pyqtgraph was used instead).
+        Structure plot object and fallback flag (``True`` if VisPy failed and
+        the read-only Qt placeholder was used instead).
+
     """
-    mode = normalize_canvas_type(canvas_type)
-    if mode == CanvasMode.VISPY.value:
-        try:
-            return _create_vispy_structure_plot(parent), False
-        except Exception:
-            return _create_pyqtgraph_structure_plot(parent), True
-    return _create_pyqtgraph_structure_plot(parent), False
+    normalize_canvas_type(canvas_type)
+    try:
+        return _create_vispy_structure_plot(parent), False
+    except Exception as exc:
+        logger.warning(
+            "VisPy 3D structure viewer failed to initialize; using read-only placeholder: {}",
+            exc,
+        )
+        return _create_structure_plot_placeholder(parent, reason=str(exc)), True
 
 
 def resolve_canvas_host_widget(canvas_obj: object) -> QWidget:
@@ -117,6 +220,8 @@ def resolve_canvas_host_widget(canvas_obj: object) -> QWidget:
 
 def supports_structure_arrows(canvas_obj: object) -> bool:
     """Return True if a structure canvas supports arrow overlay APIs."""
+    if getattr(canvas_obj, "supports_arrows", True) is False:
+        return False
     show_arrow = getattr(canvas_obj, "show_arrow", None)
     clear_arrow = getattr(canvas_obj, "clear_arrow", None)
     return callable(show_arrow) and callable(clear_arrow)

@@ -12,6 +12,11 @@ from .magnetic_inventory import (
     magnetic_partition_label,
     summarize_magnetic_inventory,
 )
+from .sro_inventory import (
+    CHEMICAL_SRO_PARTITION_LABELS,
+    chemical_sro_partition_label,
+    summarize_chemical_sro_inventory,
+)
 from .phase_inventory import PHASE_PARTITION_LABELS, phase_partition_label
 from .result import AuditFinding, AuditResult
 
@@ -55,6 +60,12 @@ _MAGNETIC_NAMES = {
     "unresolved": "Unresolved magnetic type",
     "low_moment": "Low / zero moment",
     "no_spin": "No valid spin field",
+}
+_CHEMICAL_SRO_NAMES = {
+    "sro_ordered": "Ordered (α₁ ≤ -0.10)",
+    "sro_random": "Near-random (|α₁| < 0.10)",
+    "sro_clustered": "Clustered (α₁ ≥ +0.10)",
+    "sro_single_element": "Single-element",
 }
 
 _ELEMENT_ORDER_NAMES = {
@@ -505,7 +516,14 @@ def _render_magnetic_cross_evidence(result: AuditResult) -> str:
             '<th>Parallel</th><th>Antiparallel</th><th>Chirality</th><th>Coupling</th>'
             f'</tr></thead><tbody>{rows}</tbody></table></div>'
         )
-    if summary is not None and summary.shell_chemical_pairs:
+    if (
+        summary is not None
+        and summary.shell_chemical_pairs
+        and not (
+            result.chemical_sro_inventory is not None
+            and result.chemical_sro_inventory.analyzed_structure_count > 0
+        )
+    ):
         hetero_chemical = tuple(
             item for item in summary.shell_chemical_pairs
             if item.element_a != item.element_b
@@ -565,6 +583,59 @@ def _render_magnetic_cross_evidence(result: AuditResult) -> str:
         '<p class="muted">Element-local labels describe spin-sublattice patterns in the saved snapshots. '
         'They are evidence such as FM-like alignment or AFM-like compensation, not independent '
         'thermodynamic phase assignments.</p>'
+    )
+
+
+def _render_chemical_sro_evidence(result: AuditResult) -> str:
+    """Render standalone Warren-Cowley chemical SRO tables for multi-element alloys."""
+    sro_inventory = result.chemical_sro_inventory
+    if sro_inventory is None or sro_inventory.analyzed_structure_count <= 0:
+        return ""
+    summary = summarize_chemical_sro_inventory(sro_inventory)
+    if summary is None:
+        return ""
+    hetero_chemical = tuple(
+        item for item in summary.shell_chemical_pairs
+        if item.element_a != item.element_b
+    )
+    if not hetero_chemical:
+        return ""
+    structures = tuple(
+        structure
+        for point in sro_inventory.composition_points
+        for structure in point.structures
+    )
+    regime_counts = Counter(
+        chemical_sro_partition_label(structure) for structure in structures
+    )
+    regime_pills = "".join(
+        f'<span class="pill">{escape(_CHEMICAL_SRO_NAMES.get(label, label))}: '
+        f'<strong>{regime_counts[label]:,}</strong></span>'
+        for label in CHEMICAL_SRO_PARTITION_LABELS
+        if regime_counts.get(label, 0) > 0
+    )
+    rows = "".join(
+        "<tr>"
+        f"<td>{item.shell}NN</td>"
+        f"<td><strong>{escape(item.element_a)} → {escape(item.element_b)}</strong></td>"
+        f"<td>{item.center_count:,}</td>"
+        f"<td>{item.mean_coordination:.2f}</td>"
+        f"<td>{item.pair_probability:.3f}</td>"
+        f"<td>{item.concentration_b:.3f}</td>"
+        f"<td>{item.alpha:+.3f}</td>"
+        f"<td>{item.mean_distance:.3f}</td>"
+        "</tr>"
+        for item in hetero_chemical
+    )
+    return (
+        '<div class="phase-map-heading"><strong>Shell-resolved chemical SRO (Warren-Cowley α)</strong>'
+        f'<span>{sro_inventory.analyzed_structure_count:,} multi-element structures analyzed · '
+        'α &lt; 0 indicates chemical ordering; α &gt; 0 indicates clustering</span></div>'
+        f'<div class="pill-row">{regime_pills}</div>'
+        '<div class="table-wrap"><table><thead><tr>'
+        '<th>Shell</th><th>Center → Neighbor</th><th>Centers</th><th>Mean Z</th>'
+        '<th>P(B|A)</th><th>c_B</th><th>α</th><th>Mean d (Å)</th>'
+        f'</tr></thead><tbody>{rows}</tbody></table></div>'
     )
 
 
@@ -816,6 +887,7 @@ def render_audit_report_html(result: AuditResult) -> str:
         '      <div class="details-body"><div class="section-title">Dataset inventory</div>\n'
         f"{_render_inventory(result)}\n"
         f"{_render_phase_composition_maps(result)}\n"
+        f"{_render_chemical_sro_evidence(result)}\n"
         f"{_render_magnetic_composition_maps(result)}\n"
         f"{_render_magnetic_cross_evidence(result)}</div>\n"
         "    </details>\n"

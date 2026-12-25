@@ -22,6 +22,11 @@ from NepTrainKit.core.audit.phase_inventory import (
     phase_partition_label,
     summarize_phase_inventory,
 )
+from NepTrainKit.core.audit.sro_inventory import (
+    CHEMICAL_SRO_PARTITION_LABELS,
+    chemical_sro_partition_label,
+    summarize_chemical_sro_inventory,
+)
 from NepTrainKit.core.audit.result import (
     CompositionTarget,
     DatasetInventory,
@@ -157,6 +162,17 @@ def coupling_display_name(owner: Any, label: str) -> str:
     }.get(label, label)
 
 
+def chemical_sro_display_name(owner: Any, label: str) -> str:
+    """Return the localized 1NN Warren-Cowley chemical SRO regime label."""
+    _tr = resolve_tr(owner)
+    return {
+        "sro_ordered": _tr("Ordered (α₁ ≤ -0.10)"),
+        "sro_random": _tr("Near-random (|α₁| < 0.10)"),
+        "sro_clustered": _tr("Clustered (α₁ ≥ +0.10)"),
+        "sro_single_element": _tr("Single-element"),
+    }.get(label, label)
+
+
 def composition_plot(
     owner: Any,
     element: str,
@@ -199,6 +215,20 @@ def composition_plot(
             "Sample counts by {element} concentration, colored by magnetic order"
         ).format(element=element)
         plot_id = f"inventory:composition-magnetism:{element}"
+    elif mode == "chemical_sro" and owner._result is not None:
+        sro_inventory = owner._result.chemical_sro_inventory
+        if sro_inventory is not None:
+            labels_by_index = {
+                structure.source_index: chemical_sro_partition_label(structure)
+                for point in sro_inventory.composition_points
+                for structure in point.structures
+            }
+        ordered_labels = CHEMICAL_SRO_PARTITION_LABELS
+        display_name = owner._chemical_sro_display_name
+        title = _tr(
+            "Sample counts by {element} concentration, colored by chemical SRO"
+        ).format(element=element)
+        plot_id = f"inventory:composition-chemical-sro:{element}"
     else:
         ordered_labels = ()
         display_name = str
@@ -216,7 +246,7 @@ def composition_plot(
                         if (
                             labels_by_index.get(index) == label
                             or (
-                                label == "no_spin"
+                                label in {"no_spin", "sro_single_element"}
                                 and index not in labels_by_index
                             )
                         )
@@ -344,6 +374,13 @@ def refresh_composition_map(
             )
         )
         owner.composition_phase_summary_label.show()
+    elif mode == "chemical_sro":
+        owner.composition_phase_summary_label.setText(
+            _tr(
+                "Bar height is the sample count. Colored segments show 1NN Warren-Cowley chemical SRO regimes (ordered, near-random, clustered); single-element structures remain separate. Click a segment to open those structures."
+            )
+        )
+        owner.composition_phase_summary_label.show()
     else:
         owner.composition_phase_summary_label.hide()
     owner.composition_map_hint.setText(hint)
@@ -418,6 +455,35 @@ def render_phase_summary(
             else _tr("Structural-order evidence is unavailable.")
         )
 
+    chemical_sro_rendered = False
+    chemical_sro_inventory = owner._result.chemical_sro_inventory
+    if chemical_sro_inventory is not None:
+        chem_summary = summarize_chemical_sro_inventory(
+            chemical_sro_inventory, allowed_keys
+        )
+        if chem_summary is not None:
+            hetero_chemical = tuple(
+                item for item in chem_summary.shell_chemical_pairs
+                if item.element_a != item.element_b
+            )
+            if hetero_chemical:
+                shell_chem_rows = "".join(
+                    "<tr>"
+                    f"<td style='padding:2px 10px 2px 0'><b>{item.shell}NN</b></td>"
+                    f"<td style='padding:2px 10px 2px 0'><b>{escape(item.element_a)} → {escape(item.element_b)}</b></td>"
+                    f"<td style='padding:2px 10px 2px 0'>α = {item.alpha:+.3f}</td>"
+                    f"<td style='padding:2px 10px 2px 0'>P(B|A) {item.pair_probability:.2f} / c_B {item.concentration_b:.2f}</td>"
+                    f"<td style='padding:2px 0'>{item.mean_distance:.2f} Å</td>"
+                    "</tr>"
+                    for item in hetero_chemical[:8]
+                )
+                sections.append(
+                    _tr(
+                        "<b>Shell-resolved chemical SRO (Warren-Cowley α)</b><br>{rows}"
+                    ).format(rows=f"<table cellspacing='0'>{shell_chem_rows}</table>")
+                )
+                chemical_sro_rendered = True
+
     magnetic_inventory = owner._result.magnetic_inventory
     if magnetic_inventory is not None:
         magnetic = summarize_magnetic_inventory(magnetic_inventory, allowed_keys)
@@ -491,9 +557,13 @@ def render_phase_summary(
                         "<b>Shell-resolved magnetic SRO (1NN / 2NN)</b><br>{rows}"
                     ).format(rows=f"<table cellspacing='0'>{shell_mag_rows}</table>")
                 )
-            hetero_chemical = tuple(
-                item for item in magnetic.shell_chemical_pairs
-                if item.element_a != item.element_b
+            hetero_chemical = (
+                ()
+                if chemical_sro_rendered
+                else tuple(
+                    item for item in magnetic.shell_chemical_pairs
+                    if item.element_a != item.element_b
+                )
             )
             if hetero_chemical:
                 shell_chem_rows = "".join(
@@ -1276,19 +1346,70 @@ def magnetic_evidence_plots(owner: Any) -> list[dict[str, Any]]:
     return plots
 
 
-def _magnetic_sro_modes(owner: Any) -> list[tuple[str, str]]:
+def _chemical_sro_source(
+    owner: Any,
+) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
+    """Return ``(summary_pairs, structures)`` preferring standalone chemical SRO."""
+    if owner._result is None:
+        return (), ()
+    chem_inv = owner._result.chemical_sro_inventory
+    if chem_inv is not None:
+        chem_summary = summarize_chemical_sro_inventory(chem_inv)
+        if chem_summary is not None:
+            hetero = tuple(
+                item for item in chem_summary.shell_chemical_pairs
+                if item.element_a != item.element_b
+            )
+            if hetero:
+                structures = tuple(
+                    structure
+                    for point in chem_inv.composition_points
+                    for structure in point.structures
+                )
+                return hetero, structures
+    mag_inv = owner._result.magnetic_inventory
+    if mag_inv is not None:
+        mag_summary = summarize_magnetic_inventory(mag_inv)
+        if mag_summary is not None:
+            hetero = tuple(
+                item for item in mag_summary.shell_chemical_pairs
+                if item.element_a != item.element_b
+            )
+            if hetero:
+                structures = tuple(
+                    structure
+                    for point in mag_inv.composition_points
+                    for structure in point.structures
+                )
+                return hetero, structures
+    return (), ()
+
+
+def _magnetic_sro_modes(
+    owner: Any,
+    *,
+    chemical_only: bool = False,
+) -> list[tuple[str, str]]:
     _tr = resolve_tr(owner)
-    if owner._result is None or owner._result.magnetic_inventory is None:
+    if owner._result is None:
         return []
-    summary = summarize_magnetic_inventory(owner._result.magnetic_inventory)
-    if summary is None:
-        return []
+    chem_pairs, _ = _chemical_sro_source(owner)
+    if chemical_only:
+        return (
+            [("chemical_sro", _tr("Chemical SRO (Warren-Cowley α)"))]
+            if chem_pairs
+            else []
+        )
     modes: list[tuple[str, str]] = []
-    if summary.shell_magnetic_pairs:
+    mag_inv = owner._result.magnetic_inventory
+    summary = (
+        summarize_magnetic_inventory(mag_inv) if mag_inv is not None else None
+    )
+    if summary is not None and summary.shell_magnetic_pairs:
         modes.append(("magnetic_sro", _tr("Shell magnetic SRO (1NN / 2NN)")))
-    if any(item.element_a != item.element_b for item in summary.shell_chemical_pairs):
+    if chem_pairs:
         modes.append(("chemical_sro", _tr("Chemical SRO (Warren-Cowley α)")))
-    if summary.chem_mag_coupling and (
+    if summary is not None and summary.chem_mag_coupling and (
         len(summary.element_summaries) > 1
         or any(item.unlike_neighbor_count > 0 for item in summary.chem_mag_coupling)
     ):
@@ -1296,14 +1417,19 @@ def _magnetic_sro_modes(owner: Any) -> list[tuple[str, str]]:
     return modes
 
 
-def update_magnetic_sro_panel(owner: Any, *, visible: bool) -> None:
-    """Sync visibility and mode selector for the magnetic-evidence SRO panel."""
+def update_magnetic_sro_panel(
+    owner: Any,
+    *,
+    visible: bool,
+    chemical_only: bool = False,
+) -> None:
+    """Sync visibility and mode selector for the magnetic or chemical SRO panel."""
     if not hasattr(owner, "sro_evidence_panel"):
         return
     if not visible:
         owner.sro_evidence_panel.hide()
         return
-    modes = _magnetic_sro_modes(owner)
+    modes = _magnetic_sro_modes(owner, chemical_only=chemical_only)
     if not modes:
         owner.sro_evidence_table.setRowCount(0)
         owner.sro_evidence_panel.hide()
@@ -1327,20 +1453,26 @@ def refresh_magnetic_sro_table(owner: Any) -> None:
     if not hasattr(owner, "sro_evidence_table"):
         return
     table = owner.sro_evidence_table
-    if owner._result is None or owner._result.magnetic_inventory is None:
-        table.setRowCount(0)
-        return
-    inventory = owner._result.magnetic_inventory
-    summary = summarize_magnetic_inventory(inventory)
-    if summary is None:
+    if owner._result is None:
         table.setRowCount(0)
         return
     mode = owner.sro_mode_selector.currentData() or "magnetic_sro"
-    all_structures = tuple(
-        structure
-        for point in inventory.composition_points
-        for structure in point.structures
+    mag_inv = owner._result.magnetic_inventory
+    summary = (
+        summarize_magnetic_inventory(mag_inv) if mag_inv is not None else None
     )
+    all_structures = (
+        tuple(
+            structure
+            for point in mag_inv.composition_points
+            for structure in point.structures
+        )
+        if mag_inv is not None
+        else ()
+    )
+    if mode != "chemical_sro" and summary is None:
+        table.setRowCount(0)
+        return
     owner.sro_evidence_hint.setText(
         _tr(
             "Click a row to select matching structures; double-click to open them in Dataset Display."
@@ -1392,8 +1524,9 @@ def refresh_magnetic_sro_table(owner: Any) -> None:
                 for item in summary.shell_magnetic_pairs
             ]
         elif mode == "chemical_sro":
+            chem_pairs, chem_structures = _chemical_sro_source(owner)
             indices_by_key_chem: dict[tuple[int, str, str], list[int]] = {}
-            for structure in all_structures:
+            for structure in chem_structures:
                 for pair in structure.shell_chemical_pairs:
                     if pair.element_a == pair.element_b:
                         continue
@@ -1432,8 +1565,7 @@ def refresh_magnetic_sro_table(owner: Any) -> None:
                         )
                     ),
                 )
-                for item in summary.shell_chemical_pairs
-                if item.element_a != item.element_b
+                for item in chem_pairs
             ]
         else:
             indices_by_bin: dict[tuple[str, int, str], list[int]] = {}
@@ -1595,3 +1727,222 @@ def sync_magnetic_dimension_item(owner: Any) -> None:
         detail = _tr("Not calculated")
     item.setText(f"{owner._dimension_title('magnetic_evidence')}\n{detail}")
     item.setToolTip(owner._magnetic_evidence_status_text())
+
+
+def chemical_sro_evidence_status_text(owner: Any) -> str:
+    """Return status prose for the standalone chemical SRO check area."""
+    _tr = resolve_tr(owner)
+    if owner._result is None:
+        return _tr("No audit result is loaded.")
+    inventory = owner._result.chemical_sro_inventory
+    if inventory is None:
+        meta = owner._result.overview_metrics.get("chemical_sro_inventory", {})
+        if isinstance(meta, Mapping) and meta.get("status") == "pending":
+            return _tr("Analyzing Warren-Cowley chemical SRO for multi-element structures.")
+        return _tr("Chemical SRO evidence is unavailable.")
+    if inventory.analyzed_structure_count <= 0:
+        return _tr(
+            "Only single-element structures are present; Warren-Cowley chemical SRO requires at least two elements."
+        )
+    return _tr(
+        "Analyzed {count:,} multi-element structures ({skipped:,} single-element skipped). "
+        "Warren-Cowley α < 0 indicates chemical ordering; α > 0 indicates clustering."
+    ).format(
+        count=inventory.analyzed_structure_count,
+        skipped=inventory.skipped_single_element_count,
+    )
+
+
+def chemical_sro_evidence_plots(owner: Any) -> list[dict[str, Any]]:
+    """Build clickable frame-share stacked plots for 1NN chemical SRO regimes."""
+    _tr = resolve_tr(owner)
+    if (
+        owner._result is None
+        or owner._result.inventory is None
+        or owner._result.chemical_sro_inventory is None
+        or owner._result.chemical_sro_inventory.analyzed_structure_count <= 0
+    ):
+        return []
+    sro_structures = tuple(
+        structure
+        for point in owner._result.chemical_sro_inventory.composition_points
+        for structure in point.structures
+    )
+    sro_by_index = {
+        structure.source_index: chemical_sro_partition_label(structure)
+        for structure in sro_structures
+    }
+    all_indices = tuple(
+        sorted(
+            {
+                index
+                for point in owner._result.inventory.composition_points
+                for index in point.structure_indices
+            }
+        )
+    )
+    sro_by_index.update(
+        (index, "sro_single_element")
+        for index in all_indices
+        if index not in sro_by_index
+    )
+
+    def ordered_present(values, preferred):
+        present = set(values)
+        return tuple(label for label in preferred if label in present) + tuple(
+            sorted(present.difference(preferred))
+        )
+
+    def partition_plot(
+        *,
+        plot_id: str,
+        title: str,
+        row_by_index: Mapping[int, str],
+        segment_by_index: Mapping[int, str],
+        row_order: tuple[str, ...],
+        segment_order: tuple[str, ...],
+        row_display,
+        segment_display,
+        y_label: str,
+    ) -> dict[str, Any] | None:
+        row_ids = ordered_present(row_by_index.values(), row_order)
+        segment_ids = ordered_present(segment_by_index.values(), segment_order)
+        if not row_ids or not segment_ids:
+            return None
+        series = []
+        for segment in segment_ids:
+            groups = tuple(
+                tuple(
+                    index
+                    for index in all_indices
+                    if row_by_index.get(index) == row
+                    and segment_by_index.get(index) == segment
+                )
+                for row in row_ids
+            )
+            if any(groups):
+                series.append(
+                    {
+                        "id": segment,
+                        "label": segment_display(segment),
+                        "counts": tuple(len(group) for group in groups),
+                        "structure_indices": groups,
+                    }
+                )
+        if not series:
+            return None
+        return {
+            "kind": "category_share_stacks",
+            "id": plot_id,
+            "title": title,
+            "x_label": _tr("Share of structure frames"),
+            "y_label": y_label,
+            "row_ids": row_ids,
+            "row_labels": tuple(row_display(row) for row in row_ids),
+            "series": tuple(series),
+        }
+
+    plots: list[dict[str, Any]] = []
+    phase_inventory = owner._result.phase_inventory
+    if phase_inventory is not None:
+        phase_by_index = {
+            structure.source_index: phase_partition_label(structure)
+            for point in phase_inventory.composition_points
+            for structure in point.structures
+        }
+        phase_by_index.update(
+            (index, "unresolved")
+            for index in all_indices
+            if index not in phase_by_index
+        )
+        phase_to_sro = partition_plot(
+            plot_id="chemical_sro_evidence:phase_to_sro",
+            title=_tr("Chemical SRO regimes inside each structural phase"),
+            row_by_index=phase_by_index,
+            segment_by_index=sro_by_index,
+            row_order=PHASE_PARTITION_LABELS,
+            segment_order=CHEMICAL_SRO_PARTITION_LABELS,
+            row_display=owner._phase_display_name,
+            segment_display=owner._chemical_sro_display_name,
+            y_label=_tr("Structural phase"),
+        )
+        if phase_to_sro is not None:
+            plots.append(phase_to_sro)
+        sro_to_phase = partition_plot(
+            plot_id="chemical_sro_evidence:sro_to_phase",
+            title=_tr("Structural phases inside each chemical SRO regime"),
+            row_by_index=sro_by_index,
+            segment_by_index=phase_by_index,
+            row_order=CHEMICAL_SRO_PARTITION_LABELS,
+            segment_order=PHASE_PARTITION_LABELS,
+            row_display=owner._chemical_sro_display_name,
+            segment_display=owner._phase_display_name,
+            y_label=_tr("Chemical SRO regime"),
+        )
+        if sro_to_phase is not None:
+            plots.append(sro_to_phase)
+
+    overall = partition_plot(
+        plot_id="chemical_sro_evidence:overall",
+        title=_tr("1NN chemical SRO regime shares in the audited dataset"),
+        row_by_index={index: "all" for index in all_indices},
+        segment_by_index=sro_by_index,
+        row_order=("all",),
+        segment_order=CHEMICAL_SRO_PARTITION_LABELS,
+        row_display=lambda _label: _tr("All structures"),
+        segment_display=owner._chemical_sro_display_name,
+        y_label=_tr("Audited scope"),
+    )
+    if overall is not None:
+        plots.append(overall)
+    return plots
+
+
+def sync_chemical_sro_dimension_item(owner: Any) -> None:
+    """Create or update the standalone chemical SRO entry in the dimension rail."""
+    _tr = resolve_tr(owner)
+    if not hasattr(owner, "dimension_list") or owner._result is None:
+        return
+    inventory = owner._result.chemical_sro_inventory
+    meta = owner._result.overview_metrics.get("chemical_sro_inventory", {})
+    status = meta.get("status") if isinstance(meta, Mapping) else None
+    has_multi_element_dataset = (
+        owner._result.inventory is not None
+        and len(owner._result.inventory.elements) >= 2
+    )
+    should_show = (
+        (inventory is not None and inventory.analyzed_structure_count > 0)
+        or (status == "pending" and has_multi_element_dataset)
+    )
+    existing_row = next(
+        (
+            row
+            for row in range(owner.dimension_list.count())
+            if owner.dimension_list.item(row).data(Qt.ItemDataRole.UserRole)
+            == "chemical_sro_evidence"
+        ),
+        -1,
+    )
+    if not should_show:
+        if existing_row >= 0:
+            owner.dimension_list.takeItem(existing_row)
+        return
+    if existing_row >= 0:
+        item = owner.dimension_list.item(existing_row)
+    else:
+        item = QListWidgetItem()
+        item.setData(Qt.ItemDataRole.UserRole, "chemical_sro_evidence")
+        insert_row = 1
+        for row in range(owner.dimension_list.count()):
+            key = owner.dimension_list.item(row).data(Qt.ItemDataRole.UserRole)
+            if key in {"phase_evidence", "magnetic_evidence"}:
+                insert_row = max(insert_row, row + 1)
+        owner.dimension_list.insertItem(insert_row, item)
+    if inventory is not None and inventory.analyzed_structure_count > 0:
+        detail = _tr("Calculated · {count:,} alloy structures").format(
+            count=inventory.analyzed_structure_count
+        )
+    else:
+        detail = _tr("Calculating multi-element SRO")
+    item.setText(f"{owner._dimension_title('chemical_sro_evidence')}\n{detail}")
+    item.setToolTip(owner._chemical_sro_evidence_status_text())

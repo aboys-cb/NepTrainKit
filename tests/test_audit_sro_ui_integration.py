@@ -23,9 +23,13 @@ from NepTrainKit.core.audit import (
     ChemMagCouplingBin,
     ChemicalSroPair,
     MagneticSroPair,
+    build_chemical_sro_inventory,
     build_dataset_inventory,
     build_magnetic_inventory,
+    build_training_set_audit,
+    chemical_sro_partition_label,
     records_from_indexed_structures,
+    summarize_chemical_sro_inventory,
     summarize_magnetic_inventory,
 )
 from NepTrainKit.core.audit.evidence_cache import TrainingSetEvidenceCache
@@ -33,6 +37,11 @@ from NepTrainKit.core.audit.magnetic_inventory import (
     MAGNETIC_ANALYSIS_STRATEGY,
     MAGNETIC_METHOD_ID,
     MAGNETIC_SCHEMA_VERSION,
+)
+from NepTrainKit.core.audit.sro_inventory import (
+    CHEMICAL_SRO_ANALYSIS_STRATEGY,
+    CHEMICAL_SRO_METHOD_ID,
+    CHEMICAL_SRO_SCHEMA_VERSION,
 )
 from NepTrainKit.core.audit.report import render_audit_report_html
 from NepTrainKit.core.audit.summary_json import build_audit_summary_payload
@@ -306,3 +315,218 @@ def test_audit_ui_renders_sro_tables_chart_drilldown_and_zh_translations():
     finally:
         _dispose(zh_widget)
         app.removeTranslator(translator)
+
+
+def _make_nonmagnetic_cuau_structures():
+    """Build pure non-magnetic Cu-Au alloy structures (no spin field): ordered B2 + clustered slab + pure Cu."""
+    a = 3.0
+    positions = []
+    ordered_symbols = []
+    clustered_symbols = []
+    for i in range(4):
+        for j in range(2):
+            for k in range(2):
+                positions.append([i * a, j * a, k * a])
+                ordered_symbols.append("Cu")
+                clustered_symbols.append("Cu" if i < 2 else "Au")
+                positions.append([(i + 0.5) * a, (j + 0.5) * a, (k + 0.5) * a])
+                ordered_symbols.append("Au")
+                clustered_symbols.append("Cu" if i < 2 else "Au")
+
+    cell = np.diag([4.0 * a, 2.0 * a, 2.0 * a])
+    ordered = Atoms(symbols=ordered_symbols, positions=positions, cell=cell, pbc=True)
+    clustered = Atoms(symbols=clustered_symbols, positions=positions, cell=cell, pbc=True)
+    pure_cu = Atoms(symbols=["Cu"] * len(positions), positions=positions, cell=cell, pbc=True)
+    return [
+        ase_atoms_to_structure(ordered),
+        ase_atoms_to_structure(clustered),
+        ase_atoms_to_structure(pure_cu),
+    ]
+
+
+class _FakeResultData:
+    """Minimal ResultData-like adapter for testing build_training_set_audit end-to-end."""
+
+    def __init__(self, structures):
+        self._geom_cache = StructureGeometryCache(structures)
+        self.structure = SimpleNamespace(
+            all_data=list(structures),
+            now_data=list(structures),
+            now_indices=np.arange(len(structures), dtype=np.int64),
+            geometry_snapshot=self._geom_cache.snapshot,
+        )
+        self.nep_txt_path = None
+        self.data_xyz_path = None
+        self.descriptor_path = None
+
+
+def test_nonmagnetic_alloy_chemical_sro_end_to_end_audit_cache_report_and_ui(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    structures = _make_nonmagnetic_cuau_structures()
+    for s in structures:
+        assert "spin" not in s.atomic_properties
+
+    dataset = _FakeResultData(structures)
+    result = build_training_set_audit(dataset, dataset_id="nonmag-cuau")
+
+    # 1. Core chemical_sro_inventory analyzes 2 multi-element alloys and skips 1 pure Cu frame
+    assert result.magnetic_inventory is not None
+    assert result.magnetic_inventory.analyzed_structure_count == 0
+    sro_inv = result.chemical_sro_inventory
+    assert sro_inv is not None
+    assert sro_inv.analyzed_structure_count == 2
+    assert sro_inv.skipped_single_element_count == 1
+
+    by_source = {
+        s.source_index: s
+        for p in sro_inv.composition_points
+        for s in p.structures
+    }
+    assert set(by_source) == {0, 1}
+    assert chemical_sro_partition_label(by_source[0]) == "sro_ordered"
+    assert chemical_sro_partition_label(by_source[1]) == "sro_clustered"
+
+    # Persistent JSONL.gz cache round-trip
+    cache = TrainingSetEvidenceCache(tmp_path, "cuau.xyz", "ds-cuau", "sc-cuau")
+    assert cache.save_chemical_sro(sro_inv)
+    reloaded = cache.load_chemical_sro(
+        schema_version=CHEMICAL_SRO_SCHEMA_VERSION,
+        method_id=CHEMICAL_SRO_METHOD_ID,
+        analysis_strategy=CHEMICAL_SRO_ANALYSIS_STRATEGY,
+    )
+    assert reloaded == sro_inv
+
+    # 2. HTML report and JSON summary expose standalone chemical SRO despite zero spin frames
+    html = render_audit_report_html(result)
+    assert "Shell-resolved chemical SRO (Warren-Cowley α)" in html
+    assert "Cu → Au" in html
+
+    payload = build_audit_summary_payload(result)
+    chem_sro_json = payload["overview"]["chemical_sro"]
+    assert chem_sro_json["status"] == "complete"
+    assert chem_sro_json["analyzed_structure_count"] == 2
+    assert chem_sro_json["skipped_single_element_count"] == 1
+    assert chem_sro_json["regimes"]["sro_ordered"] == 1
+    assert chem_sro_json["regimes"]["sro_clustered"] == 1
+    assert chem_sro_json["regimes"]["sro_single_element"] == 1
+    assert any(item["pair"] == "Cu-Au" and item["shell"] == 1 for item in chem_sro_json["shell_chemical_pairs"])
+
+    # 3. Audit UI (English + Chinese) shows Chemical SRO check area, Composition Map coloring & drilldown
+    en_widget = TrainingSetAuditWidget()
+    emitted: list[list[int]] = []
+    try:
+        en_widget.selectStructuresSignal.connect(lambda idxs: emitted.append(list(idxs)))
+        en_widget.set_result(result)
+
+        # Composition Map dropdown includes chemical SRO coloring
+        modes = [
+            en_widget.composition_view_selector.itemData(i)
+            for i in range(en_widget.composition_view_selector.count())
+        ]
+        assert "chemical_sro" in modes
+        en_widget.composition_view_selector.setCurrentIndex(modes.index("chemical_sro"))
+        comp_plot = en_widget._composition_plot("Cu")
+        assert comp_plot is not None and comp_plot["kind"] == "composition_phase_stacks"
+        assert comp_plot["id"] == "inventory:composition-chemical-sro:Cu"
+
+        # Composition Map summary renders chemical SRO even without spin!
+        en_widget._render_phase_summary()
+        summary_html = en_widget.composition_phase_summary_label.text()
+        assert "Shell-resolved chemical SRO (Warren-Cowley α)" in summary_html
+        assert "Cu → Au" in summary_html
+
+        # Dimension rail has dedicated "chemical_sro_evidence" item
+        sro_row = next(
+            row
+            for row in range(en_widget.dimension_list.count())
+            if en_widget.dimension_list.item(row).data(Qt.ItemDataRole.UserRole)
+            == "chemical_sro_evidence"
+        )
+        en_widget.dimension_list.setCurrentRow(sro_row)
+
+        assert not en_widget.sro_evidence_panel.isHidden()
+        assert en_widget.sro_mode_selector.currentData() == "chemical_sro"
+        assert en_widget.sro_evidence_table.rowCount() >= 2
+        plot_ids = {plot["id"] for plot in en_widget._active_plots}
+        assert "chemical_sro_evidence:overall" in plot_ids
+        assert "chemical_sro_evidence:phase_to_sro" in plot_ids
+
+        # Clicking a chemical SRO row selects matching multi-element frames (0, 1) and emits signal
+        en_widget.sro_evidence_table.selectRow(0)
+        assert en_widget.chart_send_button.isEnabled()
+        en_widget._emit_chart_structures()
+        assert emitted and emitted[-1] == [0, 1]
+    finally:
+        _dispose(en_widget)
+
+    translator = QTranslator(app)
+    assert translator.load(str(ZH_QM_PATH))
+    app.installTranslator(translator)
+    zh_widget = TrainingSetAuditWidget()
+    try:
+        zh_widget.set_result(result)
+        sro_row = next(
+            row
+            for row in range(zh_widget.dimension_list.count())
+            if zh_widget.dimension_list.item(row).data(Qt.ItemDataRole.UserRole)
+            == "chemical_sro_evidence"
+        )
+        assert zh_widget.dimension_list.item(sro_row).text().startswith("化学短程序\n")
+        assert zh_widget._chemical_sro_display_name("sro_ordered") == "化学有序（α₁ ≤ -0.10）"
+        assert zh_widget._chemical_sro_display_name("sro_clustered") == "化学偏聚（α₁ ≥ +0.10）"
+    finally:
+        _dispose(zh_widget)
+        app.removeTranslator(translator)
+
+
+def test_single_element_dataset_skips_chemical_sro_dimension_item():
+    app = QApplication.instance() or QApplication([])
+    pure_cu = [_make_nonmagnetic_cuau_structures()[2]]
+    result = build_training_set_audit(_FakeResultData(pure_cu), dataset_id="pure-cu")
+
+    assert result.chemical_sro_inventory is not None
+    assert result.chemical_sro_inventory.analyzed_structure_count == 0
+    assert result.chemical_sro_inventory.skipped_single_element_count == 1
+    assert result.overview_metrics["chemical_sro_inventory"]["status"] == "single-element"
+
+    widget = TrainingSetAuditWidget()
+    try:
+        widget.set_result(result)
+        dim_ids = [
+            widget.dimension_list.item(r).data(Qt.ItemDataRole.UserRole)
+            for r in range(widget.dimension_list.count())
+        ]
+        assert "chemical_sro_evidence" not in dim_ids
+    finally:
+        _dispose(widget)
+
+
+def test_chemical_sro_reuses_magnetic_inventory_without_duplicate_native_pass(monkeypatch):
+    import NepTrainKit.core.audit.sro_inventory as sro_inv_mod
+
+    structures = _make_b2_feco_structures()
+    # Add a third non-magnetic FeCo frame (no spin) to form a mixed dataset
+    nonmag = _make_nonmagnetic_cuau_structures()[0]
+    all_structures = [*structures, nonmag]
+    indexed = [(i, s) for i, s in enumerate(all_structures)]
+    records = records_from_indexed_structures(indexed)
+    inventory = build_dataset_inventory(records)
+    geom = StructureGeometryCache(all_structures).snapshot((0, 1, 2))
+    mag_inv, _ = build_magnetic_inventory(geom, inventory, all_structures)
+
+    calls: list[int] = []
+    orig_analyze = sro_inv_mod._analyze_structure_chemical_sro
+
+    def _spy(*args, **kwargs):
+        calls.append(int(args[1]))
+        return orig_analyze(*args, **kwargs)
+
+    monkeypatch.setattr(sro_inv_mod, "_analyze_structure_chemical_sro", _spy)
+    chem_inv, _ = build_chemical_sro_inventory(
+        geom, inventory, magnetic_inventory=mag_inv
+    )
+    # Frames 0 & 1 were reused from magnetic_inventory; only non-spin frame 2 ran C++!
+    assert calls == [2]
+    assert chem_inv.analyzed_structure_count == 3
+    summary = summarize_chemical_sro_inventory(chem_inv)
+    assert summary is not None and summary.shell_chemical_pairs

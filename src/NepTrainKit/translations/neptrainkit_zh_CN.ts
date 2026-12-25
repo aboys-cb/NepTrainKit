@@ -31738,6 +31738,96 @@ Magnetic: {magnetic}</source>
         <source>SRO selection: {count} structures</source>
         <translation>短程序选中：{count} 个结构</translation>
     </message>
+    <message>
+        <location filename="../ui/pages/training_set_audit.py" line="471" />
+        <source>Counts colored by chemical SRO</source>
+        <translation>按化学短程序着色</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/findings_renderer.py" line="1101" />
+        <source>Chemical SRO</source>
+        <translation>化学短程序</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="169" />
+        <source>Ordered (α₁ ≤ -0.10)</source>
+        <translation>化学有序（α₁ ≤ -0.10）</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="170" />
+        <source>Near-random (|α₁| &lt; 0.10)</source>
+        <translation>近随机固溶（|α₁| &lt; 0.10）</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="171" />
+        <source>Clustered (α₁ ≥ +0.10)</source>
+        <translation>化学偏聚（α₁ ≥ +0.10）</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="172" />
+        <source>Single-element</source>
+        <translation>单元素</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="228" />
+        <source>Sample counts by {element} concentration, colored by chemical SRO</source>
+        <translation>按 {element} 浓度的样本数（按化学短程序着色）</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="379" />
+        <source>Bar height is the sample count. Colored segments show 1NN Warren-Cowley chemical SRO regimes (ordered, near-random, clustered); single-element structures remain separate. Click a segment to open those structures.</source>
+        <translation>柱高为样本数。各色段表示该浓度下的一近邻 Warren-Cowley 化学短程序区间（有序、近随机、偏聚）；单元素结构单独归类。单击色段可打开对应结构。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1741" />
+        <source>Analyzing Warren-Cowley chemical SRO for multi-element structures.</source>
+        <translation>正在为多元结构计算 Warren-Cowley 化学短程序。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1742" />
+        <source>Chemical SRO evidence is unavailable.</source>
+        <translation>化学短程序证据不可用。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1744" />
+        <source>Only single-element structures are present; Warren-Cowley chemical SRO requires at least two elements.</source>
+        <translation>当前仅包含单元素结构；Warren-Cowley 化学短程序至少需要两种元素。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1747" />
+        <source>Analyzed {count:,} multi-element structures ({skipped:,} single-element skipped). Warren-Cowley α &lt; 0 indicates chemical ordering; α &gt; 0 indicates clustering.</source>
+        <translation>已分析 {count:,} 个多元结构（跳过 {skipped:,} 个单元素结构）。Warren-Cowley α &lt; 0 表示化学有序，α &gt; 0 表示化学偏聚。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1860" />
+        <source>Chemical SRO regimes inside each structural phase</source>
+        <translation>各结构相内的化学短程序分布</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1873" />
+        <source>Structural phases inside each chemical SRO regime</source>
+        <translation>各化学短程序区间内的结构相分布</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1880" />
+        <source>Chemical SRO regime</source>
+        <translation>化学短程序区间</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1887" />
+        <source>1NN chemical SRO regime shares in the audited dataset</source>
+        <translation>已评估数据集中的一近邻化学短程序占比</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1942" />
+        <source>Calculated · {count:,} alloy structures</source>
+        <translation>已计算 · {count:,} 个合金结构</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/evidence_renderer.py" line="1946" />
+        <source>Calculating multi-element SRO</source>
+        <translation>正在计算多元短程序</translation>
+    </message>
 </context>
 <context>
     <name>TrainingSetAuditWindow</name>

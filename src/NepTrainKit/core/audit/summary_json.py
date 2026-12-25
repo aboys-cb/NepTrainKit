@@ -33,6 +33,11 @@ from .magnetic_inventory import (
     magnetic_partition_label,
     summarize_magnetic_inventory,
 )
+from .sro_inventory import (
+    CHEMICAL_SRO_PARTITION_LABELS,
+    chemical_sro_partition_label,
+    summarize_chemical_sro_inventory,
+)
 from .phase_inventory import (
     PHASE_PARTITION_LABELS,
     phase_partition_label,
@@ -500,6 +505,79 @@ def _magnetic_distribution_summary(audit_run: AuditRun) -> dict[str, Any]:
     }
 
 
+def _chemical_sro_summary(audit_run: AuditRun) -> dict[str, Any]:
+    meta = audit_run.overview_metrics.get("chemical_sro_inventory", {})
+    meta = meta if isinstance(meta, Mapping) else {}
+    sro_inv = audit_run.chemical_sro_inventory
+    if sro_inv is None:
+        source_count = int(
+            audit_run.overview_metrics.get(
+                "structures", audit_run.inputs.get("structure_count", 0)
+            )
+            or 0
+        )
+        return {
+            "status": str(meta.get("status", "unavailable")),
+            "source_structure_count": source_count,
+            "analyzed_structure_count": 0,
+            "skipped_single_element_count": int(
+                meta.get("skipped_single_element_structures", source_count) or 0
+            ),
+            "regimes": {},
+            "shell_chemical_pairs": [],
+        }
+
+    regime_counts: Counter[str] = Counter()
+    for point in sro_inv.composition_points:
+        regime_counts.update(
+            chemical_sro_partition_label(structure) for structure in point.structures
+        )
+    if sro_inv.skipped_single_element_count > 0:
+        regime_counts["sro_single_element"] += int(sro_inv.skipped_single_element_count)
+    regime_rank = {
+        label: index for index, label in enumerate(CHEMICAL_SRO_PARTITION_LABELS)
+    }
+    ordered_regimes = sorted(
+        regime_counts.items(),
+        key=lambda item: (-item[1], regime_rank.get(item[0], len(regime_rank)), item[0]),
+    )
+    regimes = {label: int(count) for label, count in ordered_regimes}
+
+    summary = summarize_chemical_sro_inventory(sro_inv)
+    if summary is None:
+        return {
+            "status": str(meta.get("status", "single-element")),
+            "source_structure_count": int(sro_inv.source_structure_count),
+            "analyzed_structure_count": int(sro_inv.analyzed_structure_count),
+            "skipped_single_element_count": int(sro_inv.skipped_single_element_count),
+            "regimes": regimes,
+            "shell_chemical_pairs": [],
+        }
+
+    shell_chemical_pairs = [
+        {
+            "shell": int(item.shell),
+            "pair": f"{item.element_a}-{item.element_b}",
+            "center_count": int(item.center_count),
+            "mean_coordination": _round_float(item.mean_coordination),
+            "pair_probability": _round_float(item.pair_probability),
+            "concentration_b": _round_float(item.concentration_b),
+            "alpha": _round_float(item.alpha),
+            "mean_distance": _round_float(item.mean_distance),
+        }
+        for item in summary.shell_chemical_pairs
+        if item.element_a != item.element_b
+    ]
+    return {
+        "status": str(meta.get("status", "complete")),
+        "source_structure_count": int(sro_inv.source_structure_count),
+        "analyzed_structure_count": int(sro_inv.analyzed_structure_count),
+        "skipped_single_element_count": int(sro_inv.skipped_single_element_count),
+        "regimes": regimes,
+        "shell_chemical_pairs": shell_chemical_pairs,
+    }
+
+
 def _compact_dimension_stats(dimension_id: str, raw_stats: Any) -> dict[str, Any]:
     if not isinstance(raw_stats, Mapping):
         return {}
@@ -846,6 +924,7 @@ def build_audit_summary_payload(
             },
             "phase_distribution": _phase_distribution_summary(audit_run),
             "magnetic_distribution": _magnetic_distribution_summary(audit_run),
+            "chemical_sro": _chemical_sro_summary(audit_run),
         },
         "dimensions": dimensions_payload,
         "local_chemistry": _local_chemistry_and_pairs_summary(audit_run),

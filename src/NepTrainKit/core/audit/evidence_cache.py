@@ -13,7 +13,9 @@ from loguru import logger
 
 from .result import (
     ChemMagCouplingBin,
+    ChemicalSroInventory,
     ChemicalSroPair,
+    CompositionChemicalSroEvidence,
     CompositionMagneticEvidence,
     CompositionPhaseEvidence,
     ElementMagneticEvidence,
@@ -23,6 +25,7 @@ from .result import (
     MagneticInventory,
     MagneticSroPair,
     PhaseInventory,
+    StructureChemicalSroEvidence,
     StructureMagneticEvidence,
     StructurePhaseEvidence,
 )
@@ -218,6 +221,35 @@ def _magnetic_structure(payload: dict[str, Any]) -> StructureMagneticEvidence:
     )
 
 
+def _chemical_sro_structure(payload: dict[str, Any]) -> StructureChemicalSroEvidence:
+    return StructureChemicalSroEvidence(
+        source_index=int(payload["source_index"]),
+        atom_count=int(payload["atom_count"]),
+        elements=tuple(str(item) for item in payload.get("elements", ())),
+        shell_chemical_pairs=tuple(
+            _chemical_sro_pair(item)
+            for item in payload.get("shell_chemical_pairs", ())
+        ),
+    )
+
+
+def _chemical_sro_point(
+    payload: dict[str, Any],
+    structures: tuple[StructureChemicalSroEvidence, ...],
+) -> CompositionChemicalSroEvidence:
+    return CompositionChemicalSroEvidence(
+        reduced_counts=tuple(int(value) for value in payload["reduced_counts"]),
+        source_structure_count=int(payload["source_structure_count"]),
+        analyzed_structure_count=int(payload["analyzed_structure_count"]),
+        skipped_single_element_count=int(payload["skipped_single_element_count"]),
+        shell_chemical_pairs=tuple(
+            _chemical_sro_pair(item)
+            for item in payload.get("shell_chemical_pairs", ())
+        ),
+        structures=structures,
+    )
+
+
 def _magnetic_point(
     payload: dict[str, Any],
     structures: tuple[StructureMagneticEvidence, ...],
@@ -252,6 +284,35 @@ def _magnetic_point(
             _chem_mag_coupling_bin(item)
             for item in payload.get("chem_mag_coupling", ())
         ),
+    )
+
+
+def _chemical_sro_structure(payload: dict[str, Any]) -> StructureChemicalSroEvidence:
+    return StructureChemicalSroEvidence(
+        source_index=int(payload["source_index"]),
+        atom_count=int(payload["atom_count"]),
+        elements=tuple(str(item) for item in payload.get("elements", ())),
+        shell_chemical_pairs=tuple(
+            _chemical_sro_pair(item)
+            for item in payload.get("shell_chemical_pairs", ())
+        ),
+    )
+
+
+def _chemical_sro_point(
+    payload: dict[str, Any],
+    structures: tuple[StructureChemicalSroEvidence, ...],
+) -> CompositionChemicalSroEvidence:
+    return CompositionChemicalSroEvidence(
+        reduced_counts=tuple(int(value) for value in payload["reduced_counts"]),
+        source_structure_count=int(payload["source_structure_count"]),
+        analyzed_structure_count=int(payload["analyzed_structure_count"]),
+        skipped_single_element_count=int(payload["skipped_single_element_count"]),
+        shell_chemical_pairs=tuple(
+            _chemical_sro_pair(item)
+            for item in payload.get("shell_chemical_pairs", ())
+        ),
+        structures=structures,
     )
 
 
@@ -364,6 +425,10 @@ class TrainingSetEvidenceCache:
                     "reference_bank_id": inventory.reference_bank_id,
                     "analyzed_atom_count": inventory.analyzed_atom_count,
                 }
+            )
+        elif kind == "chemical_sro":
+            header["skipped_single_element_count"] = (
+                inventory.skipped_single_element_count
             )
         else:
             header["missing_spin_count"] = inventory.missing_spin_count
@@ -509,6 +574,57 @@ class TrainingSetEvidenceCache:
             logger.warning("Ignoring invalid magnetic evidence cache {}: {}", path, error)
             return None
 
+    def load_chemical_sro(
+        self,
+        *,
+        schema_version: str,
+        method_id: str,
+        analysis_strategy: str,
+    ) -> ChemicalSroInventory | None:
+        path = self._load_path("chemical_sro")
+        if not path.is_file():
+            return None
+        try:
+            with gzip.open(path, "rb") as handle:
+                header = self._read_line(handle)
+                if not self._matches(header, "chemical_sro") or (
+                    header.get("schema_version"),
+                    header.get("method_id"),
+                    header.get("analysis_strategy"),
+                ) != (schema_version, method_id, analysis_strategy):
+                    return None
+                points = []
+                for _ in range(int(header["composition_point_count"])):
+                    record = self._read_line(handle)
+                    structure_count = int(record["structure_record_count"])
+                    structures = tuple(
+                        _chemical_sro_structure(self._read_line(handle))
+                        for _ in range(structure_count)
+                    )
+                    points.append(_chemical_sro_point(record["point"], structures))
+                if handle.readline().strip():
+                    raise ValueError("The evidence cache contains unexpected trailing records.")
+            inventory = ChemicalSroInventory(
+                schema_version=str(header["schema_version"]),
+                method_id=str(header["method_id"]),
+                analysis_strategy=str(header["analysis_strategy"]),
+                source_structure_count=int(header["source_structure_count"]),
+                analyzed_structure_count=int(header["analyzed_structure_count"]),
+                skipped_single_element_count=int(header["skipped_single_element_count"]),
+                composition_points=tuple(points),
+            )
+            if (
+                inventory.analyzed_structure_count
+                != sum(point.analyzed_structure_count for point in points)
+            ):
+                raise ValueError("The chemical SRO cache structure count is inconsistent.")
+            self._promote_legacy_path(path, "chemical_sro")
+            logger.info("Loaded chemical SRO evidence cache: {}", self._path("chemical_sro"))
+            return inventory
+        except (EOFError, OSError, TypeError, ValueError, KeyError, json.JSONDecodeError) as error:
+            logger.warning("Ignoring invalid chemical SRO evidence cache {}: {}", path, error)
+            return None
+
     def load_sampling_partitions(
         self,
         *,
@@ -589,6 +705,9 @@ class TrainingSetEvidenceCache:
     def save_magnetic(self, inventory: MagneticInventory) -> bool:
         return self._save("magnetic", inventory)
 
+    def save_chemical_sro(self, inventory: ChemicalSroInventory) -> bool:
+        return self._save("chemical_sro", inventory)
+
     def save_sampling_partitions(
         self,
         records: Sequence[dict[str, Any]],
@@ -630,6 +749,6 @@ class TrainingSetEvidenceCache:
 
     def path_for(self, kind: str) -> Path:
         """Expose the resolved path for diagnostics and focused tests."""
-        if kind not in {"phase", "magnetic", PHYSICS_SAMPLING_CACHE_KIND}:
+        if kind not in {"phase", "magnetic", "chemical_sro", PHYSICS_SAMPLING_CACHE_KIND}:
             raise ValueError(f"Unknown evidence cache kind: {kind}")
         return self._path(kind)

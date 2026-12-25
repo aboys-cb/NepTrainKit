@@ -671,6 +671,7 @@ def update_analysis(owner: Any, dimension_id: str) -> None:
     is_local_chemistry = dimension_id == "local_chemistry"
     is_phase_evidence = dimension_id == "phase_evidence"
     is_magnetic_evidence = dimension_id == "magnetic_evidence"
+    is_chemical_sro_evidence = dimension_id == "chemical_sro_evidence"
     if owner._result is None:
         owner._active_plots = []
         status_text = _tr("No audit result is loaded.")
@@ -690,6 +691,9 @@ def update_analysis(owner: Any, dimension_id: str) -> None:
     elif is_magnetic_evidence:
         owner._active_plots = owner._magnetic_evidence_plots()
         status_text = owner._magnetic_evidence_status_text()
+    elif is_chemical_sro_evidence:
+        owner._active_plots = owner._chemical_sro_evidence_plots()
+        status_text = owner._chemical_sro_evidence_status_text()
     else:
         dimension = owner._dimensions.get(dimension_id)
         if dimension is not None and dimension.status == AuditStatus.UNAVAILABLE:
@@ -727,7 +731,10 @@ def update_analysis(owner: Any, dimension_id: str) -> None:
     owner.chart_selection_label.clear()
     owner._show_selected_plot()
     if hasattr(owner, "_update_magnetic_sro_panel"):
-        owner._update_magnetic_sro_panel(visible=is_magnetic_evidence)
+        owner._update_magnetic_sro_panel(
+            visible=is_magnetic_evidence or is_chemical_sro_evidence,
+            chemical_only=is_chemical_sro_evidence,
+        )
 
 
 def configure_local_chemistry_selectors(owner: Any) -> None:
@@ -1091,6 +1098,7 @@ def dimension_title(owner: Any, dimension_id: str) -> str:
     display_names = {
         "phase_evidence": _tr("Phases and local structure"),
         "magnetic_evidence": _tr("Magnetic order"),
+        "chemical_sro_evidence": _tr("Chemical SRO"),
         "data_quality": _tr("Data quality"),
         "composition": _tr("Composition balance"),
         "config_types": _tr("Configuration types"),

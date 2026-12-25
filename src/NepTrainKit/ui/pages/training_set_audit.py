@@ -58,6 +58,9 @@ from NepTrainKit.ui.views.audit import (
     build_audit_ui,
     build_review_topics,
     build_topics,
+    chemical_sro_display_name,
+    chemical_sro_evidence_plots,
+    chemical_sro_evidence_status_text,
     clear_overview_element_filter,
     compact_bin_labels,
     composition_formula,
@@ -110,6 +113,7 @@ from NepTrainKit.ui.views.audit import (
     review_state_options,
     set_fitted_button_text,
     status_text,
+    sync_chemical_sro_dimension_item,
     sync_magnetic_dimension_item,
     sync_phase_dimension_item,
     topic_category_text,
@@ -457,6 +461,16 @@ class TrainingSetAuditWidget(QWidget):
                 self.tr("Counts colored by magnetic order"),
                 userData="magnetic",
             )
+        chemical_sro_ready = (
+            self._result is not None
+            and self._result.chemical_sro_inventory is not None
+            and self._result.chemical_sro_inventory.analyzed_structure_count > 0
+        )
+        if chemical_sro_ready:
+            self.composition_view_selector.addItem(
+                self.tr("Counts colored by chemical SRO"),
+                userData="chemical_sro",
+            )
         selected_index = self.composition_view_selector.findData(current_mode)
         self.composition_view_selector.setCurrentIndex(max(0, selected_index))
         self.composition_view_selector.blockSignals(False)
@@ -688,6 +702,7 @@ class TrainingSetAuditWidget(QWidget):
             self._requested_composition_view = ""
         self._sync_phase_dimension_item()
         self._sync_magnetic_dimension_item()
+        self._sync_chemical_sro_dimension_item()
         if selected_key is not None:
             for row in range(self.composition_table.rowCount()):
                 item = self.composition_table.item(row, 0)
@@ -701,6 +716,8 @@ class TrainingSetAuditWidget(QWidget):
             self._update_analysis("phase_evidence")
         elif selected_dimension == "magnetic_evidence":
             self._update_analysis("magnetic_evidence")
+        elif selected_dimension == "chemical_sro_evidence":
+            self._update_analysis("chemical_sro_evidence")
 
     def fail_phase_analysis(self, message: str) -> None:
         if self._result is not None:
@@ -711,6 +728,9 @@ class TrainingSetAuditWidget(QWidget):
             magnetic_meta = dict(overview.get("magnetic_inventory", {}))
             magnetic_meta.update({"available": False, "status": "unavailable"})
             overview["magnetic_inventory"] = magnetic_meta
+            chemical_sro_meta = dict(overview.get("chemical_sro_inventory", {}))
+            chemical_sro_meta.update({"available": False, "status": "unavailable"})
+            overview["chemical_sro_inventory"] = chemical_sro_meta
             self._result = replace(self._result, overview_metrics=overview)
         self.composition_phase_progress.hide()
         self.composition_map_progress.hide()
@@ -742,6 +762,7 @@ class TrainingSetAuditWidget(QWidget):
         self._update_summary()
         self._sync_phase_dimension_item()
         self._sync_magnetic_dimension_item()
+        self._sync_chemical_sro_dimension_item()
 
     def _emit_composition_structures(self) -> None:
         if self._selected_phase_indices:
@@ -907,6 +928,7 @@ class TrainingSetAuditWidget(QWidget):
         self.dimension_list.addItem(overview)
         self._sync_phase_dimension_item()
         self._sync_magnetic_dimension_item()
+        self._sync_chemical_sro_dimension_item()
         if result.dimensions:
             for dimension in result.dimensions:
                 status = self._status_text(dimension.status)
@@ -1407,8 +1429,29 @@ class TrainingSetAuditWidget(QWidget):
     def _magnetic_evidence_plots(self) -> list[dict[str, Any]]:
         return magnetic_evidence_plots(self)
 
-    def _update_magnetic_sro_panel(self, *, visible: bool) -> None:
-        update_magnetic_sro_panel(self, visible=visible)
+    def _chemical_sro_display_name(self, label: str) -> str:
+        return chemical_sro_display_name(self, label)
+
+    def _chemical_sro_evidence_status_text(self) -> str:
+        return chemical_sro_evidence_status_text(self)
+
+    def _chemical_sro_evidence_plots(self) -> list[dict[str, Any]]:
+        return chemical_sro_evidence_plots(self)
+
+    def _sync_chemical_sro_dimension_item(self) -> None:
+        sync_chemical_sro_dimension_item(self)
+
+    def _update_magnetic_sro_panel(
+        self,
+        *,
+        visible: bool,
+        chemical_only: bool = False,
+    ) -> None:
+        update_magnetic_sro_panel(
+            self,
+            visible=visible,
+            chemical_only=chemical_only,
+        )
 
     def _refresh_magnetic_sro_table(self) -> None:
         refresh_magnetic_sro_table(self)

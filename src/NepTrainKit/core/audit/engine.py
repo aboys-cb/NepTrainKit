@@ -35,6 +35,12 @@ from .phase_inventory import (
     PHASE_SCHEMA_VERSION,
     build_phase_inventory,
 )
+from .sro_inventory import (
+    CHEMICAL_SRO_ANALYSIS_STRATEGY,
+    CHEMICAL_SRO_METHOD_ID,
+    CHEMICAL_SRO_SCHEMA_VERSION,
+    build_chemical_sro_inventory,
+)
 from .result import AuditContext, AuditDimension, AuditResult, AuditRun, AuditStatus
 
 
@@ -64,29 +70,37 @@ def _restrict_profile_to_records(
 
 def _collect_structure_evidence(
     structure, geometry, inventory, *, include_phase=True, include_magnetic=True,
-    cache=None, progress=None, timings_ms=None,
+    include_chemical_sro=None, cache=None, progress=None, timings_ms=None,
 ):
     count = inventory.structure_count
     can_analyze = geometry is not None and count > 0
+    if include_chemical_sro is None:
+        include_chemical_sro = bool(include_phase or include_magnetic)
+
+    stage_offsets = {"phase": 0, "magnetic": count, "chemical_sro": 2 * count}
+    total_steps = 3 * count if include_chemical_sro else 2 * count
 
     def collect(kind, enabled, build, **version):
         if not (can_analyze and enabled):
             return None, False
 
         def report(completed, _total):
-            progress(completed + (count if kind == "magnetic" else 0), 2 * count)
+            progress(completed + stage_offsets[kind], total_steps)
 
         started = perf_counter()
         try:
             if cache is not None:
-                saved = getattr(cache, f"load_{kind}")(**version)
+                loader = getattr(cache, f"load_{kind}", None)
+                saved = loader(**version) if callable(loader) else None
                 if saved is not None:
                     if progress is not None:
                         report(count, count)
                     return saved, True
             evidence, hit = build(report if progress is not None else None)
             if cache is not None and evidence is not None:
-                getattr(cache, f"save_{kind}")(evidence)
+                saver = getattr(cache, f"save_{kind}", None)
+                if callable(saver):
+                    saver(evidence)
             return evidence, hit
         except (RuntimeError, ValueError) as error:
             logger.warning("Training Set Audit {} evidence unavailable: {}", kind, error)
@@ -118,36 +132,69 @@ def _collect_structure_evidence(
         analysis_strategy=MAGNETIC_ANALYSIS_STRATEGY,
     )
 
-    def summary(evidence, hit, enabled, *, spin=False):
+    def build_chemical_sro(report):
+        if not hasattr(geometry, "source_indices"):
+            return None, False
+        return build_chemical_sro_inventory(
+            geometry,
+            inventory,
+            magnetic_inventory=magnetic,
+            cache_owner=structure,
+            progress=report,
+        )
+
+    chemical_sro, chemical_sro_hit = collect(
+        "chemical_sro", include_chemical_sro, build_chemical_sro,
+        schema_version=CHEMICAL_SRO_SCHEMA_VERSION,
+        method_id=CHEMICAL_SRO_METHOD_ID,
+        analysis_strategy=CHEMICAL_SRO_ANALYSIS_STRATEGY,
+    )
+
+    def summary(evidence, hit, enabled, *, spin=False, multi_element=False):
         analyzed = evidence.analyzed_structure_count if evidence is not None else 0
-        available = evidence is not None and (not spin or analyzed > 0)
+        available = evidence is not None and (
+            (not spin and not multi_element) or analyzed > 0
+        )
         if evidence is not None:
-            status = "complete" if available else "no-spin"
+            if available:
+                status = "complete"
+            elif spin:
+                status = "no-spin"
+            else:
+                status = "single-element"
         else:
             status = "pending" if can_analyze and not enabled else "unavailable"
         info = dict(available=available, status=status, cache_hit=hit, analyzed_structures=analyzed)
         if spin:
             info["missing_spin_structures"] = evidence.missing_spin_count if evidence is not None else count
+        if multi_element:
+            info["skipped_single_element_structures"] = (
+                evidence.skipped_single_element_count if evidence is not None else count
+            )
         return info
 
-    return phase, magnetic, {
+    return phase, magnetic, chemical_sro, {
         "phase_inventory": summary(phase, phase_hit, include_phase),
         "magnetic_inventory": summary(magnetic, magnetic_hit, include_magnetic, spin=True),
+        "chemical_sro_inventory": summary(
+            chemical_sro, chemical_sro_hit, include_chemical_sro, multi_element=True
+        ),
     }
 
 
 def complete_structure_evidence(result_data: Any, result: AuditResult, *, progress=None) -> AuditResult:
-    """Attach deferred phase and magnetic evidence with persistent cache reuse."""
+    """Attach deferred phase, magnetic, and chemical SRO evidence with persistent cache reuse."""
     if result.inventory is None:
         return result
     structure = result_data.structure
     geometry = structure.geometry_snapshot(result.scope.indices if result.scope is not None else None)
-    phase, magnetic, overview = _collect_structure_evidence(
+    phase, magnetic, chemical_sro, overview = _collect_structure_evidence(
         structure, geometry, result.inventory,
         cache=TrainingSetEvidenceCache.from_result_data(result_data, result), progress=progress,
     )
     return replace(
         result, phase_inventory=phase, magnetic_inventory=magnetic,
+        chemical_sro_inventory=chemical_sro,
         overview_metrics={**result.overview_metrics, **overview},
     )
 
@@ -182,9 +229,11 @@ def build_audit(context: AuditContext) -> AuditRun:
         except (IndexError, ValueError):
             geometry = None
     timings_ms["geometry_snapshot"] = (perf_counter() - stage_started) * 1000.0
-    phase_inventory, magnetic_inventory, evidence_overview = _collect_structure_evidence(
+    phase_inventory, magnetic_inventory, chemical_sro_inventory, evidence_overview = _collect_structure_evidence(
         getattr(result_data, "structure", None), geometry, inventory,
-        include_phase=context.include_phase_inventory, include_magnetic=context.include_magnetic_inventory,
+        include_phase=context.include_phase_inventory,
+        include_magnetic=context.include_magnetic_inventory,
+        include_chemical_sro=context.include_chemical_sro_inventory,
         timings_ms=timings_ms,
     )
     dimensions = []
@@ -354,6 +403,7 @@ def build_audit(context: AuditContext) -> AuditRun:
         inventory=inventory,
         phase_inventory=phase_inventory,
         magnetic_inventory=magnetic_inventory,
+        chemical_sro_inventory=chemical_sro_inventory,
     )
     timings_ms["result_assembly"] = (perf_counter() - stage_started) * 1000.0
 
@@ -411,6 +461,7 @@ def build_training_set_audit(
     dataset_id: str = "current",
     include_phase_inventory: bool = True,
     include_magnetic_inventory: bool = True,
+    include_chemical_sro_inventory: bool | None = None,
 ) -> AuditRun:
     """Compatibility adapter for callers that audit the active dataset."""
     return build_audit(
@@ -419,5 +470,6 @@ def build_training_set_audit(
             dataset_id=dataset_id,
             include_phase_inventory=include_phase_inventory,
             include_magnetic_inventory=include_magnetic_inventory,
+            include_chemical_sro_inventory=include_chemical_sro_inventory,
         )
     )

@@ -57,6 +57,10 @@ _PHASE_COLORS = {
     "pm_like": QColor("#8A6A16"),
     "low_moment": QColor("#C8D0D2"),
     "no_spin": QColor("#E2E8EA"),
+    "sro_ordered": QColor("#2A7B88"),
+    "sro_random": QColor("#7D8E95"),
+    "sro_clustered": QColor("#D1663E"),
+    "sro_single_element": QColor("#DCE4E6"),
 }
 _EVIDENCE_COLORS = {
     "strong": QColor("#159A9C"),

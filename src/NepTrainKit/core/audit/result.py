@@ -103,6 +103,7 @@ class AuditContext:
     ruleset_version: str = "quick-check-v1"
     include_phase_inventory: bool = True
     include_magnetic_inventory: bool = True
+    include_chemical_sro_inventory: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -366,6 +367,51 @@ class MagneticEvidenceSummary:
 
 
 @dataclass(frozen=True)
+class StructureChemicalSroEvidence:
+    """Shell-resolved Warren-Cowley chemical SRO for one structure."""
+
+    source_index: int
+    atom_count: int
+    elements: tuple[str, ...]
+    shell_chemical_pairs: tuple[ChemicalSroPair, ...] = ()
+
+
+@dataclass(frozen=True)
+class CompositionChemicalSroEvidence:
+    """Shell-resolved chemical SRO evidence for one exact composition."""
+
+    reduced_counts: tuple[int, ...]
+    source_structure_count: int
+    analyzed_structure_count: int
+    skipped_single_element_count: int
+    shell_chemical_pairs: tuple[ChemicalSroPair, ...] = ()
+    structures: tuple[StructureChemicalSroEvidence, ...] = ()
+
+
+@dataclass(frozen=True)
+class ChemicalSroInventory:
+    """Versioned shell-resolved chemical SRO across multi-element structures."""
+
+    schema_version: str
+    method_id: str
+    analysis_strategy: str
+    source_structure_count: int
+    analyzed_structure_count: int
+    skipped_single_element_count: int
+    composition_points: tuple[CompositionChemicalSroEvidence, ...]
+
+
+@dataclass(frozen=True)
+class ChemicalSroSummary:
+    """Aggregate chemical SRO evidence for selected composition points."""
+
+    source_structure_count: int
+    analyzed_structure_count: int
+    skipped_single_element_count: int
+    shell_chemical_pairs: tuple[ChemicalSroPair, ...] = ()
+
+
+@dataclass(frozen=True)
 class CompositionTarget:
     """Small explicit target used for honest composition-count comparisons."""
 
@@ -468,6 +514,7 @@ class AuditResult:
     inventory: DatasetInventory | None = None
     phase_inventory: PhaseInventory | None = None
     magnetic_inventory: MagneticInventory | None = None
+    chemical_sro_inventory: ChemicalSroInventory | None = None
 
     @property
     def evidence(self) -> tuple[AuditEvidence, ...]:

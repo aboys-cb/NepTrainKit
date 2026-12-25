@@ -366,3 +366,53 @@ def test_scorecard_batches_queries_and_matches_individual_history(make_service, 
             assert cell["run_id"] == (run["id"] if run else None)
             value = run["metrics"].get(column["metric"]) if run and run["status"] == "succeeded" else None
             assert cell["value"] == value
+
+
+def test_search_models_advanced_avoids_n_plus_1_and_duplicate_children(make_service, model_file):
+    service = make_service()
+    projects = ProjectService(service.db)
+    api = ModelService(service.db)
+    proj = projects.create_project("lineage")
+
+    root = api.add_version(proj.id, "root_model", "NEP", str(model_file), tags=["base"])
+    child = api.add_version(proj.id, "child_model", "NEP", str(model_file), parent_id=root.id, tags=["base", "special"])
+    grandchild = api.add_version(proj.id, "grandchild_model", "NEP", str(model_file), parent_id=child.id, tags=["base"])
+    sibling = api.add_version(proj.id, "sibling_model", "NEP", str(model_file), tags=["base"])
+
+    queries = []
+    listener = lambda *args: queries.append(args[2])
+    event.listen(service.db.engine, "before_cursor_execute", listener)
+    try:
+        found = api.search_models_advanced(project_id=proj.id)
+    finally:
+        event.remove(service.db.engine, "before_cursor_execute", listener)
+
+    # Constant query count (models + selectin tags), zero N+1 lazy child queries.
+    assert len(queries) <= 3
+    # Children must be nested under root rather than duplicated at top level.
+    assert [item.model_id for item in found] == [root.id, sibling.id]
+    assert [c.model_id for c in found[0].children] == [child.id]
+    assert [c.model_id for c in found[0].children[0].children] == [grandchild.id]
+
+    # When only a child matches a filter, it surfaces as a top-level match.
+    only_child = api.search_models_advanced(project_id=proj.id, tags_all=["special"])
+    assert [item.model_id for item in only_child] == [child.id]
+    assert only_child[0].children == []
+
+
+def test_modify_model_commits_once_via_write_session(make_service, model_file, monkeypatch):
+    service = make_service()
+    saved = service.capture_model(model_file)
+    api = ModelService(service.db)
+
+    commits = []
+    original_commit = service.db.Session.class_.commit
+
+    def tracked_commit(self):
+        commits.append(1)
+        return original_commit(self)
+
+    monkeypatch.setattr(service.db.Session.class_, "commit", tracked_commit)
+    updated = api.modify_model(saved["id"], notes="single commit")
+    assert updated.notes == "single commit"
+    assert len(commits) == 1

@@ -25,6 +25,7 @@ import math
 import re
 import sqlite3
 import sys
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -58,6 +59,9 @@ JSONRPC_INTERNAL_ERROR = -32603
 
 _MAX_FRAME_BYTES = 32 * 1024 * 1024
 _MAX_WORKFLOW_FILE_BYTES = 10 * 1024 * 1024
+_DRY_RUN_MAX_ESTIMATED_PEAK = 1_000
+_CLOSE_CONTACT_THRESHOLD_A = 1.0
+_SEVERE_OVERLAP_THRESHOLD_A = 0.5
 _HEADER_LINE_RE = re.compile(rb"^[A-Za-z][A-Za-z0-9-]*\s*:")
 _READ_ONLY_ANNOTATIONS: dict[str, Any] = {
     "readOnlyHint": True,
@@ -68,9 +72,11 @@ _READ_ONLY_ANNOTATIONS: dict[str, Any] = {
 
 _SERVER_INSTRUCTIONS = (
     "Read-only scientific tools for NepTrainKit: privacy-redacted dataset "
-    "auditing, Make Dataset card catalog inspection, strict workflow "
-    "validation and scale estimation, AI L1 prompt pack generation, and "
-    "read-only validation library scorecard queries."
+    "auditing, Make Dataset card catalog inspection (compact summary or full "
+    "parameter schemas), strict workflow validation and scale estimation, "
+    "AI L1 prompt pack generation, read-only validation library scorecard "
+    "queries, seed structure inspection, and bounded in-memory workflow "
+    "dry-runs."
 )
 
 _MODEL_PATH_FIELDS = frozenset({"model_path", "source_path", "dataset_ref"})
@@ -193,8 +199,10 @@ def _build_tool_definitions() -> list[dict[str, Any]]:
             "name": "list_cards",
             "description": (
                 "Return the machine-readable Make Dataset card catalog covering "
-                "all 44 registered cards and containers with parameter types, "
-                "defaults, physical units, value bounds, and enum choices."
+                "all 44 registered cards and containers. Defaults to a compact "
+                "'summary' view when unfiltered and 'full' parameter schemas "
+                "(types, defaults, physical units, value bounds, enum choices) "
+                "when a non-empty 'cards' filter or detail='full' is requested."
             ),
             "inputSchema": {
                 "type": "object",
@@ -211,6 +219,15 @@ def _build_tool_definitions() -> list[dict[str, Any]]:
                             "enum": ["structure", "dataset", "generator", "group", "fork"],
                         },
                         "description": "Optional list of card kinds to filter.",
+                    },
+                    "detail": {
+                        "type": "string",
+                        "enum": ["summary", "full"],
+                        "description": (
+                            "Catalog verbosity: 'summary' returns lightweight metadata and "
+                            "parameter names; 'full' returns complete parameter contracts. "
+                            "Defaults to 'full' when 'cards' is non-empty, otherwise 'summary'."
+                        ),
                     },
                 },
                 "additionalProperties": False,
@@ -392,6 +409,80 @@ def _build_tool_definitions() -> list[dict[str, Any]]:
                         "type": "boolean",
                         "default": False,
                         "description": "Retain local filesystem paths in listed library/model metadata.",
+                    },
+                },
+                "additionalProperties": False,
+            },
+            "annotations": dict(_READ_ONLY_ANNOTATIONS),
+        },
+        {
+            "name": "inspect_seed_structures",
+            "description": (
+                "Read-only structural inspection of a seed structure file "
+                "(EXTXYZ, XYZ, POSCAR, CIF, etc.) within --allow-root. Returns "
+                "frame count, chemical formulas, atom counts, element set, "
+                "lattice parameters (a, b, c, alpha, beta, gamma), PBC flags, "
+                "Config_type tags, and magnetic-moment/group array metadata "
+                "without leaking raw atomic coordinates."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Path to a seed structure file within --allow-root.",
+                    },
+                    "max_frames": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100,
+                        "default": 10,
+                        "description": "Maximum number of frames to inspect in per-frame detail (default 10, max 100).",
+                    },
+                },
+                "required": ["path"],
+                "additionalProperties": False,
+            },
+            "annotations": dict(_READ_ONLY_ANNOTATIONS),
+        },
+        {
+            "name": "dry_run_workflow",
+            "description": (
+                "Validate, pre-check scale risk, and dry-run a Make Dataset "
+                "workflow strictly in memory (zero disk writes) on at most 1 seed "
+                "frame (or 0 for generator workflows). Catches structure-dependent "
+                "CardOperationError/WorkflowError failures and returns per-stage "
+                "counts, output formulas, atom-count range, and shortest "
+                "pair-distance health."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workflow": {
+                        "type": "object",
+                        "description": "Workflow JSON object to dry-run.",
+                    },
+                    "workflow_text": {
+                        "type": "string",
+                        "description": "Raw JSON text or Markdown containing a fenced workflow JSON block.",
+                    },
+                    "workflow_path": {
+                        "type": "string",
+                        "description": "Path to a workflow JSON or Markdown file within --allow-root.",
+                    },
+                    "seed_path": {
+                        "type": "string",
+                        "description": (
+                            "Optional path to a seed structure file within --allow-root "
+                            "(required only when the workflow requires input structures)."
+                        ),
+                    },
+                    "max_outputs": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100,
+                        "default": 20,
+                        "description": "Maximum number of output structures to inspect for pair-distance health (default 20, max 100).",
                     },
                 },
                 "additionalProperties": False,
@@ -723,7 +814,12 @@ def _jsonrpc_error(
 
 def _tool_success_result(payload: Any) -> dict[str, Any]:
     sanitized = _sanitize_json_value(payload)
-    rendered = json.dumps(sanitized, ensure_ascii=False, indent=2, allow_nan=False)
+    rendered = json.dumps(
+        sanitized,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
     result: dict[str, Any] = {
         "content": [{"type": "text", "text": rendered}],
         "isError": False,
@@ -735,7 +831,12 @@ def _tool_success_result(payload: Any) -> dict[str, Any]:
 
 def _tool_error_result(code: str, message: str) -> dict[str, Any]:
     payload = {"error": str(message), "code": str(code)}
-    rendered = json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False)
+    rendered = json.dumps(
+        payload,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
     return {
         "content": [{"type": "text", "text": rendered}],
         "structuredContent": payload,
@@ -887,6 +988,8 @@ class MCPServer:
             "validate_workflow": self._tool_validate_workflow,
             "build_workflow_prompt_pack": self._tool_build_workflow_prompt_pack,
             "validation_scorecard": self._tool_validation_scorecard,
+            "inspect_seed_structures": self._tool_inspect_seed_structures,
+            "dry_run_workflow": self._tool_dry_run_workflow,
         }
         handler = handlers.get(name)
         if handler is None:
@@ -976,30 +1079,68 @@ class MCPServer:
     # -- 2. list_cards --------------------------------------------------------
 
     def _tool_list_cards(self, args: Mapping[str, Any]) -> dict[str, Any]:
-        _reject_unknown_keys(args, {"cards", "kinds"}, "list_cards")
+        _reject_unknown_keys(args, {"cards", "kinds", "detail"}, "list_cards")
         cards = _expect_optional_str_list(args, "cards")
         kinds = _expect_optional_str_list(args, "kinds")
+        raw_detail = _expect_optional_str(args, "detail")
+        if raw_detail is None:
+            has_card_filter = bool(cards and any(str(name).strip() for name in cards))
+            detail = "full" if has_card_filter else "summary"
+        elif raw_detail in {"summary", "full"}:
+            detail = raw_detail
+        else:
+            raise _MCPToolError(
+                "bad_argument",
+                f"detail takes 'summary' or 'full', got {raw_detail!r}.",
+            )
 
         from NepTrainKit.core.cards.catalog import build_card_catalog
 
-        return build_card_catalog(cards=cards, kinds=kinds)
+        catalog = build_card_catalog(cards=cards, kinds=kinds)
+        if detail == "full":
+            return {**catalog, "detail": "full"}
+
+        from NepTrainKit.core.ai_prompt_pack import CARD_FOCUS_GROUPS
+
+        card_to_group: dict[str, str] = {}
+        for group_name, members in CARD_FOCUS_GROUPS.items():
+            for member in members:
+                card_to_group.setdefault(member, group_name)
+
+        summary_cards: list[dict[str, Any]] = []
+        for entry in catalog.get("cards", ()):
+            card_class = str(entry["card_class"])
+            params_class = entry.get("params_class")
+            raw_desc = str(entry.get("description") or "").strip()
+            if params_class and raw_desc.startswith(f"{params_class}("):
+                raw_desc = ""
+            group = card_to_group.get(card_class)
+            if group is None:
+                group = "container" if entry.get("is_container") else str(entry.get("kind", ""))
+            summary_cards.append(
+                {
+                    "card_class": card_class,
+                    "kind": entry["kind"],
+                    "group": group,
+                    "requires_input": entry["requires_input"],
+                    "parameter_names": [f["name"] for f in entry.get("fields", ())],
+                    "description": raw_desc,
+                }
+            )
+
+        return {
+            "schema_version": catalog["schema_version"],
+            "workflow_schema": catalog["workflow_schema"],
+            "detail": "summary",
+            "card_count": catalog["card_count"],
+            "total_registered_cards": catalog["total_registered_cards"],
+            "filters": catalog["filters"],
+            "cards": summary_cards,
+        }
 
     # -- 3. validate_workflow -------------------------------------------------
 
-    def _tool_validate_workflow(self, args: Mapping[str, Any]) -> dict[str, Any]:
-        _reject_unknown_keys(
-            args,
-            {
-                "workflow",
-                "workflow_text",
-                "workflow_path",
-                "input_count",
-                "max_recommended_outputs",
-                "hard_limit_outputs",
-            },
-            "validate_workflow",
-        )
-
+    def _load_workflow_text_from_args(self, args: Mapping[str, Any]) -> str:
         has_obj = args.get("workflow") is not None
         has_text = args.get("workflow_text") is not None
         has_path = args.get("workflow_path") is not None
@@ -1015,31 +1156,46 @@ class MCPServer:
                 "Provide only one of 'workflow', 'workflow_text', or 'workflow_path'.",
             )
 
-        input_count = _expect_int(args, "input_count", 1, minimum=0)
-        max_recommended = _expect_int(args, "max_recommended_outputs", 5_000, minimum=1)
-        hard_limit = _expect_int(args, "hard_limit_outputs", 50_000, minimum=1)
-
         if has_obj:
             workflow_obj = args["workflow"]
             if not isinstance(workflow_obj, Mapping):
                 raise _MCPToolError("bad_argument", "'workflow' takes a JSON object.")
-            raw_text = json.dumps(workflow_obj, ensure_ascii=False)
-        elif has_text:
-            raw_text = _expect_str(args, "workflow_text")
-        else:
-            resolved_workflow = resolve_allowed_path(
-                args["workflow_path"],
-                self.allowed_roots,
-                field_name="workflow_path",
-                require_file=True,
+            return json.dumps(workflow_obj, ensure_ascii=False)
+        if has_text:
+            return _expect_str(args, "workflow_text")
+
+        resolved_workflow = resolve_allowed_path(
+            args["workflow_path"],
+            self.allowed_roots,
+            field_name="workflow_path",
+            require_file=True,
+        )
+        size = resolved_workflow.stat().st_size
+        if size > _MAX_WORKFLOW_FILE_BYTES:
+            raise _MCPToolError(
+                "file_too_large",
+                f"Workflow file size ({size} bytes) exceeds limit ({_MAX_WORKFLOW_FILE_BYTES} bytes).",
             )
-            size = resolved_workflow.stat().st_size
-            if size > _MAX_WORKFLOW_FILE_BYTES:
-                raise _MCPToolError(
-                    "file_too_large",
-                    f"Workflow file size ({size} bytes) exceeds limit ({_MAX_WORKFLOW_FILE_BYTES} bytes).",
-                )
-            raw_text = resolved_workflow.read_text(encoding="utf-8-sig")
+        return resolved_workflow.read_text(encoding="utf-8-sig")
+
+    def _tool_validate_workflow(self, args: Mapping[str, Any]) -> dict[str, Any]:
+        _reject_unknown_keys(
+            args,
+            {
+                "workflow",
+                "workflow_text",
+                "workflow_path",
+                "input_count",
+                "max_recommended_outputs",
+                "hard_limit_outputs",
+            },
+            "validate_workflow",
+        )
+
+        raw_text = self._load_workflow_text_from_args(args)
+        input_count = _expect_int(args, "input_count", 1, minimum=0)
+        max_recommended = _expect_int(args, "max_recommended_outputs", 5_000, minimum=1)
+        hard_limit = _expect_int(args, "hard_limit_outputs", 50_000, minimum=1)
 
         from NepTrainKit.core.ai_prompt_pack import preview_ai_workflow_proposal
 
@@ -1211,7 +1367,23 @@ class MCPServer:
                 require_dir=True,
             )
         else:
-            library_root = resolve_library_root(None).resolve()
+            resolved_default = resolve_library_root(None)
+            try:
+                library_root = resolve_allowed_path(
+                    str(resolved_default),
+                    self.allowed_roots,
+                    field_name="library_path",
+                    require_dir=False,
+                )
+            except _MCPToolError as exc:
+                if exc.code == "path_denied":
+                    raise _MCPToolError(
+                        "path_denied",
+                        "Default validation library resolves outside allowed root directories. "
+                        "Pass an explicit 'library_path' within --allow-root or add the "
+                        "validation library directory via --allow-root.",
+                    ) from None
+                raise
 
         try:
             library = Library(library_root, create=False)
@@ -1289,6 +1461,262 @@ class MCPServer:
             if db is not None and getattr(db, "engine", None) is not None:
                 db.engine.dispose()
 
+    # -- 6. inspect_seed_structures -------------------------------------------
+
+    def _tool_inspect_seed_structures(self, args: Mapping[str, Any]) -> dict[str, Any]:
+        _reject_unknown_keys(args, {"path", "max_frames"}, "inspect_seed_structures")
+        if "path" not in args:
+            raise _MCPToolError("bad_argument", "Provide 'path' for inspect_seed_structures.")
+
+        resolved_path = resolve_allowed_path(
+            args["path"],
+            self.allowed_roots,
+            field_name="path",
+            require_file=True,
+        )
+        max_frames = _expect_int(args, "max_frames", 10, minimum=1, maximum=100)
+
+        from NepTrainKit.core.validation.protocols.diagnostic import read_seed_structures
+
+        try:
+            frames = list(read_seed_structures(str(resolved_path)))
+        except Exception as exc:  # noqa: BLE001
+            raise _MCPToolError(
+                "read_failed",
+                f"Failed to read structures from file: {exc}",
+            ) from None
+
+        all_elements: set[str] = set()
+        formula_counts: Counter[str] = Counter()
+        atom_counts: list[int] = []
+        config_types: set[str] = set()
+        any_mag = False
+        any_group = False
+
+        for atoms in frames:
+            symbols = list(atoms.get_chemical_symbols())
+            all_elements.update(symbols)
+            formula_counts[str(atoms.get_chemical_formula())] += 1
+            atom_counts.append(len(atoms))
+            cfg_type = _extract_config_type(atoms)
+            if cfg_type:
+                config_types.add(cfg_type)
+            if any(k in atoms.arrays for k in ("initial_magmoms", "moments", "spin")):
+                any_mag = True
+            if "group" in atoms.arrays:
+                any_group = True
+
+        frame_summaries = [
+            _summarize_seed_frame(idx, atoms)
+            for idx, atoms in enumerate(frames[:max_frames])
+        ]
+
+        return {
+            "read_only": True,
+            "privacy": {
+                "path_omitted": True,
+                "raw_coordinates_omitted": True,
+            },
+            "frame_count": len(frames),
+            "inspected_frame_count": len(frame_summaries),
+            "truncated": len(frames) > max_frames,
+            "elements": sorted(all_elements),
+            "chemical_formulas": sorted(formula_counts),
+            "formula_counts": dict(sorted(formula_counts.items())),
+            "atom_count_range": (
+                {"min": min(atom_counts), "max": max(atom_counts)}
+                if atom_counts
+                else None
+            ),
+            "config_types": sorted(config_types),
+            "has_magnetic_moments": any_mag,
+            "has_group_array": any_group,
+            "frames": frame_summaries,
+        }
+
+    # -- 7. dry_run_workflow --------------------------------------------------
+
+    def _tool_dry_run_workflow(self, args: Mapping[str, Any]) -> dict[str, Any]:
+        _reject_unknown_keys(
+            args,
+            {"workflow", "workflow_text", "workflow_path", "seed_path", "max_outputs"},
+            "dry_run_workflow",
+        )
+        raw_text = self._load_workflow_text_from_args(args)
+        max_outputs = _expect_int(args, "max_outputs", 20, minimum=1, maximum=100)
+
+        raw_seed = _expect_optional_str(args, "seed_path")
+        resolved_seed: Path | None = None
+        if raw_seed is not None and raw_seed.strip() != "":
+            resolved_seed = resolve_allowed_path(
+                raw_seed,
+                self.allowed_roots,
+                field_name="seed_path",
+                require_file=True,
+            )
+
+        from NepTrainKit.core.ai_prompt_pack import (
+            estimate_workflow_output_scale,
+            preview_ai_workflow_proposal,
+        )
+        from NepTrainKit.core.cards.errors import CardOperationError
+        from NepTrainKit.core.workflow import WorkflowError, WorkflowRun
+
+        preview = preview_ai_workflow_proposal(raw_text, input_count=1)
+        validation = preview.validation
+        validation_issues = (
+            {
+                "errors": [issue.to_dict() for issue in validation.errors],
+                "warnings": [issue.to_dict() for issue in validation.warnings],
+            }
+            if validation is not None
+            else {"errors": [], "warnings": []}
+        )
+
+        if not preview.valid or validation is None or validation.plan is None:
+            return {
+                "ok": False,
+                "status": "validation_failed",
+                "read_only": True,
+                "requires_input": preview.requires_input,
+                "validation_issues": validation_issues,
+                "errors": list(preview.errors),
+                "warnings": list(preview.warnings),
+                "scale_estimate": (
+                    preview.scale_estimate.to_dict()
+                    if preview.scale_estimate is not None
+                    else None
+                ),
+                "stages": [],
+            }
+
+        plan = validation.plan
+        workflow_run = WorkflowRun(plan)
+        requires_input = workflow_run.requires_input()
+
+        # Verify any external file paths referenced inside card parameters stay inside --allow-root.
+        _validate_workflow_card_paths(plan.cards, self.allowed_roots)
+
+        seed_frames: list[Any] = []
+        seed_total_frames = 0
+        if resolved_seed is not None:
+            from NepTrainKit.core.validation.protocols.diagnostic import read_seed_structures
+
+            try:
+                loaded = list(read_seed_structures(str(resolved_seed)))
+            except Exception as exc:  # noqa: BLE001
+                raise _MCPToolError(
+                    "read_failed",
+                    f"Failed to read seed structures from file: {exc}",
+                ) from None
+            if not loaded:
+                raise _MCPToolError("empty_seed", "Seed structure file contains no structures.")
+            seed_total_frames = len(loaded)
+            seed_frames = [loaded[0]]
+        elif requires_input:
+            raise _MCPToolError(
+                "seed_required",
+                "This workflow requires input structures; provide 'seed_path' within --allow-root.",
+            )
+
+        scale_estimate = estimate_workflow_output_scale(
+            plan,
+            input_count=len(seed_frames),
+        )
+        if (
+            scale_estimate.risk_level in {"high", "blocked"}
+            or scale_estimate.peak_max > _DRY_RUN_MAX_ESTIMATED_PEAK
+        ):
+            return {
+                "ok": False,
+                "status": "scale_blocked",
+                "read_only": True,
+                "requires_input": requires_input,
+                "seed_total_frames": seed_total_frames,
+                "seed_frames_used": len(seed_frames),
+                "max_outputs": max_outputs,
+                "scale_estimate": scale_estimate.to_dict(),
+                "error": {
+                    "code": "scale_blocked",
+                    "message": (
+                        f"Dry run refused before execution: estimated peak output "
+                        f"({scale_estimate.peak_max} structures, risk_level={scale_estimate.risk_level!r}) "
+                        f"exceeds dry-run safety limit ({_DRY_RUN_MAX_ESTIMATED_PEAK}). "
+                        "Reduce scan grids, bound output counts, or group independent cards with CardGroup."
+                    ),
+                },
+                "warnings": list(preview.warnings),
+                "stages": [],
+            }
+
+        try:
+            result = workflow_run.run(seed_frames)
+        except (CardOperationError, WorkflowError, ValueError, FileNotFoundError) as exc:
+            cause = getattr(exc, "__cause__", None)
+            error_code = getattr(exc, "code", None) or getattr(cause, "code", None)
+            return {
+                "ok": False,
+                "status": "execution_failed",
+                "read_only": True,
+                "requires_input": requires_input,
+                "seed_total_frames": seed_total_frames,
+                "seed_frames_used": len(seed_frames),
+                "max_outputs": max_outputs,
+                "scale_estimate": scale_estimate.to_dict(),
+                "error": {
+                    "type": type(exc).__name__,
+                    "code": error_code,
+                    "card": getattr(exc, "card", None),
+                    "message": str(exc),
+                },
+                "warnings": list(preview.warnings),
+                "stages": [],
+            }
+
+        stages = [
+            {
+                "index": output.index,
+                "card_class": output.card_class,
+                "input_count": output.input_count,
+                "output_count": len(output.structures),
+            }
+            for output in result.card_outputs
+        ]
+
+        final_structures = result.final()
+        formula_counts: Counter[str] = Counter()
+        atom_counts: list[int] = []
+        elements: set[str] = set()
+        for atoms in final_structures:
+            formula_counts[str(atoms.get_chemical_formula())] += 1
+            atom_counts.append(len(atoms))
+            elements.update(atoms.get_chemical_symbols())
+
+        pair_health = _inspect_pair_distance_health(final_structures[:max_outputs], len(final_structures))
+
+        return {
+            "ok": True,
+            "status": "succeeded",
+            "read_only": True,
+            "requires_input": requires_input,
+            "seed_total_frames": seed_total_frames,
+            "seed_frames_used": len(seed_frames),
+            "max_outputs": max_outputs,
+            "stages": stages,
+            "total_output_count": len(final_structures),
+            "elements": sorted(elements),
+            "output_formulas": sorted(formula_counts),
+            "formula_counts": dict(sorted(formula_counts.items())),
+            "atom_count_range": (
+                {"min": min(atom_counts), "max": max(atom_counts)}
+                if atom_counts
+                else None
+            ),
+            "pair_distance_health": pair_health,
+            "scale_estimate": scale_estimate.to_dict(),
+            "warnings": list(preview.warnings),
+        }
+
     # -- stdio transport loop -------------------------------------------------
 
     def serve_stdio(
@@ -1338,3 +1766,216 @@ def _resolve_suite_id(suites: Sequence[Mapping[str, Any]], suite_ref: str | int)
         if str(item.get("id")) == text:
             return int(item["id"])
     raise _MCPToolError("suite_absent", f"Unknown benchmark suite: {suite_ref}")
+
+
+def _extract_config_type(atoms: Any) -> str | None:
+    info = getattr(atoms, "info", {}) or {}
+    raw = info.get("Config_type")
+    if raw is None:
+        raw = info.get("config_type")
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    return text or None
+
+
+def _count_nonzero_entries(arr: Any) -> int:
+    raw = arr.tolist() if hasattr(arr, "tolist") else list(arr)
+    count = 0
+    for item in raw:
+        if isinstance(item, (list, tuple)):
+            if any(abs(float(x)) > 1e-12 for x in item):
+                count += 1
+        elif abs(float(item)) > 1e-12:
+            count += 1
+    return count
+
+
+def _summarize_seed_frame(index: int, atoms: Any) -> dict[str, Any]:
+    symbols = list(atoms.get_chemical_symbols())
+    element_counts = dict(sorted(Counter(symbols).items()))
+    pbc = [bool(flag) for flag in atoms.pbc]
+
+    lengths = [float(v) for v in atoms.cell.lengths()]
+    if all(math.isfinite(v) and v > 1e-12 for v in lengths):
+        cellpar = [float(v) for v in atoms.cell.cellpar()]
+        lattice: dict[str, float | None] = {
+            "a": round(cellpar[0], 6),
+            "b": round(cellpar[1], 6),
+            "c": round(cellpar[2], 6),
+            "alpha": round(cellpar[3], 6),
+            "beta": round(cellpar[4], 6),
+            "gamma": round(cellpar[5], 6),
+        }
+    else:
+        lattice = {
+            "a": round(lengths[0], 6) if math.isfinite(lengths[0]) else None,
+            "b": round(lengths[1], 6) if math.isfinite(lengths[1]) else None,
+            "c": round(lengths[2], 6) if math.isfinite(lengths[2]) else None,
+            "alpha": None,
+            "beta": None,
+            "gamma": None,
+        }
+
+    mag_arrays: dict[str, dict[str, Any]] = {}
+    for key in ("initial_magmoms", "moments", "spin"):
+        if key in atoms.arrays:
+            arr = atoms.arrays[key]
+            shape = [int(dim) for dim in getattr(arr, "shape", (len(arr),))]
+            dtype = str(getattr(arr, "dtype", type(arr).__name__))
+            try:
+                non_zero_count = _count_nonzero_entries(arr)
+            except Exception:  # noqa: BLE001
+                non_zero_count = None
+            mag_arrays[key] = {
+                "shape": shape,
+                "dtype": dtype,
+                "non_zero_count": non_zero_count,
+            }
+
+    if "group" in atoms.arrays:
+        grp = atoms.arrays["group"]
+        grp_shape = [int(dim) for dim in getattr(grp, "shape", (len(grp),))]
+        grp_dtype = str(getattr(grp, "dtype", type(grp).__name__))
+        raw_vals = grp.tolist() if hasattr(grp, "tolist") else list(grp)
+        unique_vals: list[Any] = []
+        seen_vals: set[str] = set()
+        for item in raw_vals:
+            token = str(item)
+            if token not in seen_vals:
+                seen_vals.add(token)
+                unique_vals.append(_sanitize_json_value(item))
+        group_info: dict[str, Any] = {
+            "present": True,
+            "shape": grp_shape,
+            "dtype": grp_dtype,
+            "unique_count": len(unique_vals),
+            "unique_values": unique_vals[:20],
+        }
+    else:
+        group_info = {"present": False}
+
+    array_keys = sorted(
+        str(k) for k in atoms.arrays if str(k) not in {"positions", "numbers"}
+    )
+    info_keys = sorted(str(k) for k in (getattr(atoms, "info", {}) or {}))
+
+    return {
+        "index": index,
+        "formula": str(atoms.get_chemical_formula()),
+        "atom_count": len(atoms),
+        "elements": sorted(element_counts),
+        "element_counts": element_counts,
+        "lattice": lattice,
+        "pbc": pbc,
+        "config_type": _extract_config_type(atoms),
+        "magnetic_moments": {
+            "present": bool(mag_arrays),
+            "arrays": mag_arrays,
+        },
+        "group": group_info,
+        "array_keys": array_keys,
+        "info_keys": info_keys,
+    }
+
+
+def _validate_workflow_card_paths(specs: Sequence[Any], allowed_roots: Sequence[Path]) -> None:
+    from NepTrainKit.paths import BUNDLED_NEP89_TOKEN
+
+    for spec in specs:
+        if not getattr(spec, "enabled", True):
+            continue
+        if getattr(spec, "is_container", False):
+            _validate_workflow_card_paths(getattr(spec, "children", ()), allowed_roots)
+            for branch in getattr(spec, "branches", ()):
+                _validate_workflow_card_paths(branch, allowed_roots)
+            filter_card = getattr(spec, "filter_card", None)
+            if filter_card is not None:
+                _validate_workflow_card_paths((filter_card,), allowed_roots)
+            continue
+
+        if getattr(spec, "card_class", "") == "FPSFilterDataCard":
+            params = getattr(spec, "params", {}) or {}
+            nep_path = str(params.get("nep_path", "") or "").strip()
+            if nep_path and nep_path != BUNDLED_NEP89_TOKEN:
+                resolve_allowed_path(
+                    nep_path,
+                    allowed_roots,
+                    field_name="FPSFilterDataCard.params.nep_path",
+                    require_file=True,
+                )
+            existing_path = str(params.get("existing_dataset_path", "") or "").strip()
+            if existing_path:
+                resolve_allowed_path(
+                    existing_path,
+                    allowed_roots,
+                    field_name="FPSFilterDataCard.params.existing_dataset_path",
+                    require_file=True,
+                )
+
+
+def _shortest_pair_distance(atoms: Any) -> float | None:
+    n_atoms = len(atoms)
+    if n_atoms < 2:
+        return None
+    try:
+        pbc = [bool(flag) for flag in atoms.pbc]
+        use_mic = any(pbc) and abs(float(atoms.cell.volume)) > 1e-12
+        distances = atoms.get_all_distances(mic=use_mic)
+    except Exception:  # noqa: BLE001
+        distances = atoms.get_all_distances(mic=False)
+    diag_copy = distances.copy()
+    for idx in range(n_atoms):
+        diag_copy[idx, idx] = math.inf
+    return float(diag_copy.min())
+
+
+def _inspect_pair_distance_health(
+    sampled_outputs: Sequence[Any],
+    total_output_count: int,
+) -> dict[str, Any]:
+    shortest_values: list[float] = []
+    close_contact_count = 0
+    severe_overlap_count = 0
+    nonfinite_count = 0
+
+    for atoms in sampled_outputs:
+        dist = _shortest_pair_distance(atoms)
+        if dist is None:
+            continue
+        if not math.isfinite(dist):
+            nonfinite_count += 1
+            severe_overlap_count += 1
+            close_contact_count += 1
+            continue
+        shortest_values.append(dist)
+        if dist < _SEVERE_OVERLAP_THRESHOLD_A:
+            severe_overlap_count += 1
+        if dist < _CLOSE_CONTACT_THRESHOLD_A:
+            close_contact_count += 1
+
+    if total_output_count == 0:
+        status = "warning"
+    elif nonfinite_count > 0 or severe_overlap_count > 0:
+        status = "critical"
+    elif close_contact_count > 0:
+        status = "warning"
+    else:
+        status = "ok"
+
+    return {
+        "status": status,
+        "inspected_count": len(sampled_outputs),
+        "truncated": total_output_count > len(sampled_outputs),
+        "min_pair_distance_angstrom": (
+            round(min(shortest_values), 4) if shortest_values else None
+        ),
+        "max_shortest_pair_distance_angstrom": (
+            round(max(shortest_values), 4) if shortest_values else None
+        ),
+        "close_contact_threshold_angstrom": _CLOSE_CONTACT_THRESHOLD_A,
+        "close_contact_count": close_contact_count,
+        "severe_overlap_threshold_angstrom": _SEVERE_OVERLAP_THRESHOLD_A,
+        "severe_overlap_count": severe_overlap_count,
+        "nonfinite_count": nonfinite_count,
+    }

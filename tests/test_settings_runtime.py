@@ -100,3 +100,17 @@ def test_settings_normalizes_legacy_or_corrupt_canvas_type():
                 widget.deleteLater()
     finally:
         Config.set("widget", "canvas_type", previous)
+
+
+def test_settings_missing_config_reads_do_not_persist_fallback():
+    from NepTrainKit.config import Config
+
+    section, option = "runtime_readonly_test", "ephemeral_key"
+    Config.delete(section, option)
+    try:
+        assert Config.get(section, option, "first") == "first"
+        assert Config.get(section, option, "second") == "second"
+        assert Config.get(section, option) is None
+        assert Config.has_option(section, option) is False
+    finally:
+        Config.delete(section, option)

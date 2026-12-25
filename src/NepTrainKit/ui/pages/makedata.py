@@ -64,7 +64,11 @@ from NepTrainKit.ui.views import ConsoleWidget
 
 
 from NepTrainKit.version import __version__
-from NepTrainKit.ui.dialogs import call_path_dialog
+from NepTrainKit.ui.dialogs import (
+    call_path_dialog,
+    defer_if_popup_active,
+    run_native_file_dialog,
+)
 from NepTrainKit.ui.threads import BackgroundTask
 from NepTrainKit.paths import get_user_config_path
 from ase.io import read as ase_read
@@ -74,15 +78,16 @@ MAKE_DATA_STRUCTURE_FILE_FILTER = (
     "Structure files (*.xyz *.extxyz *.vasp *.cif POSCAR CONTCAR);;All files (*)"
 )
 _MAKE_DATA_STRUCTURE_SUFFIXES = {".xyz", ".extxyz", ".vasp", ".cif"}
-_MAKE_DATA_STRUCTURE_NAMES = {"POSCAR", "CONTCAR"}
+_MAKE_DATA_STRUCTURE_NAMES = ("POSCAR", "CONTCAR")
 
 
 def is_make_data_structure_path(path: str | os.PathLike[str]) -> bool:
     """Return whether ``path`` is a structure file accepted by Make Dataset."""
     candidate = Path(path)
+    name_upper = candidate.name.upper()
     return (
         candidate.suffix.lower() in _MAKE_DATA_STRUCTURE_SUFFIXES
-        or candidate.name.upper() in _MAKE_DATA_STRUCTURE_NAMES
+        or any(name_upper.startswith(prefix) for prefix in _MAKE_DATA_STRUCTURE_NAMES)
     )
 
 
@@ -457,39 +462,55 @@ class MakeDataWidget(QWidget):
             QIcon(r":/images/src/images/save.svg"),
             self.tr("Export final workflow output"),
         )
-        self.export_final_output_action.triggered.connect(self.export_file)
+        self.export_final_output_action.triggered.connect(
+            lambda _checked=False: defer_if_popup_active(lambda: self.export_file())
+        )
         self.export_all_outputs_action = QAction(
             QIcon(r":/images/src/images/save.svg"),
             self.tr("Export all available card outputs"),
         )
-        self.export_all_outputs_action.triggered.connect(self.export_all_outputs)
+        self.export_all_outputs_action.triggered.connect(
+            lambda _checked=False: defer_if_popup_active(lambda: self.export_all_outputs())
+        )
         self.export_dft_poscar_batch_action = QAction(
             QIcon(r":/images/src/images/save.svg"),
             self.tr("Export DFT POSCAR batch folder..."),
         )
         self.export_dft_poscar_batch_action.triggered.connect(
-            self.export_dft_poscar_batch
+            lambda _checked=False: defer_if_popup_active(
+                lambda: self.export_dft_poscar_batch()
+            )
         )
         self.export_vasp_batch_action = QAction(
             QIcon(r":/images/src/images/save.svg"),
             self.tr("Export VASP (.vasp) batch folder..."),
         )
-        self.export_vasp_batch_action.triggered.connect(self.export_vasp_batch)
+        self.export_vasp_batch_action.triggered.connect(
+            lambda _checked=False: defer_if_popup_active(lambda: self.export_vasp_batch())
+        )
         self.export_cif_batch_action = QAction(
             QIcon(r":/images/src/images/save.svg"),
             self.tr("Export CIF batch folder..."),
         )
-        self.export_cif_batch_action.triggered.connect(self.export_cif_batch)
+        self.export_cif_batch_action.triggered.connect(
+            lambda _checked=False: defer_if_popup_active(lambda: self.export_cif_batch())
+        )
         self.export_card_config_action = QAction(
             QIcon(r":/images/src/images/save.svg"),
             self.tr("Export Card Config"),
         )
-        self.export_card_config_action.triggered.connect(self.export_card_config)
+        self.export_card_config_action.triggered.connect(
+            lambda _checked=False: defer_if_popup_active(
+                lambda: self.export_card_config()
+            )
+        )
         self.load_card_config_action = QAction(
             QIcon(r":/images/src/images/open.svg"),
             self.tr("Import Card Config"),
         )
-        self.load_card_config_action.triggered.connect(self.load_card_config)
+        self.load_card_config_action.triggered.connect(
+            lambda _checked=False: defer_if_popup_active(lambda: self.load_card_config())
+        )
         self.paste_card_config_action = QAction(
             FluentIcon.PASTE.icon(),
             self.tr("Paste Card JSON"),
@@ -583,8 +604,18 @@ class MakeDataWidget(QWidget):
         panel.renameRequested.connect(self.rename_library_workflow)
         panel.duplicateRequested.connect(self.duplicate_library_workflow)
         panel.deleteRequested.connect(self.delete_library_workflow)
-        panel.importRequested.connect(self.import_library_workflow)
-        panel.exportRequested.connect(self.export_library_workflow)
+        panel.importRequested.connect(
+            lambda kind: defer_if_popup_active(
+                lambda selected_kind=kind: self.import_library_workflow(selected_kind)
+            )
+        )
+        panel.exportRequested.connect(
+            lambda workflow_id, kind: defer_if_popup_active(
+                lambda selected_id=workflow_id, selected_kind=kind: self.export_library_workflow(
+                    selected_id, selected_kind
+                )
+            )
+        )
         self._refresh_workflow_library()
 
     def _refresh_workflow_library(self) -> None:
@@ -1062,7 +1093,8 @@ class MakeDataWidget(QWidget):
         self._refresh_workflow_library()
 
     def import_library_workflow(self, kind: str) -> None:
-        path, _ = QFileDialog.getOpenFileName(
+        path, _ = run_native_file_dialog(
+            QFileDialog.getOpenFileName,
             self,
             self.tr("Import workflow"),
             str(Config.get_path()),
@@ -1083,7 +1115,8 @@ class MakeDataWidget(QWidget):
         except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
             MessageManager.send_error_message(str(exc))
             return
-        path, _ = QFileDialog.getSaveFileName(
+        path, _ = run_native_file_dialog(
+            QFileDialog.getSaveFileName,
             self,
             self.tr("Export workflow"),
             f"{entry.name}.json",

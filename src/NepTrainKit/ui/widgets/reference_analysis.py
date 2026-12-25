@@ -26,6 +26,7 @@ from qfluentwidgets import (
 
 from NepTrainKit.core.validation.grouping import eos_group_fields
 from NepTrainKit.core.validation.protocols.response import ResponseSpec
+from NepTrainKit.ui.dialogs import run_native_file_dialog
 
 
 def _names(text):
@@ -356,7 +357,13 @@ class ReferenceAnalysisEditor(QWidget):
         self.changed.emit()
 
     def _load_metadata(self):
-        path, _ = QFileDialog.getOpenFileName(self, self.tr("Import grouping metadata"), "", "CSV (*.csv)")
+        path, _ = run_native_file_dialog(
+            QFileDialog.getOpenFileName,
+            self,
+            self.tr("Import grouping metadata"),
+            "",
+            "CSV (*.csv)",
+        )
         if not path:
             return
         try:

@@ -77,7 +77,7 @@ from NepTrainKit.ui.canvas.canvas_factory import (
     supports_structure_arrows,
 )
 from NepTrainKit.ui.controllers import StructureFilterController
-from NepTrainKit.ui.dialogs import call_path_dialog
+from NepTrainKit.ui.dialogs import call_path_dialog, defer_if_popup_active
 from NepTrainKit.ui.messages import translate_runtime_error, translate_runtime_message
 from NepTrainKit.ui.threads import BackgroundTask, run_in_thread
 from NepTrainKit.ui.views import (
@@ -372,35 +372,55 @@ class ShowNepWidget(QWidget):
     def init_action(self):
         """Create reusable actions shared with the host application."""
         self.open_file_action = Action(QIcon(":/images/src/images/open.svg"), self.tr("Open File…"))
-        self.open_file_action.triggered.connect(self.open_file)
+        self.open_file_action.triggered.connect(
+            lambda _checked=False: defer_if_popup_active(lambda: self.open_file())
+        )
         self.open_ward_labels_action = Action(
             QIcon(":/images/src/images/open.svg"), self.tr("Open XYZ labels for Ward…")
         )
-        self.open_ward_labels_action.triggered.connect(self.open_ward_labels)
+        self.open_ward_labels_action.triggered.connect(
+            lambda _checked=False: defer_if_popup_active(lambda: self.open_ward_labels())
+        )
 
         self.open_folder_action = Action(QIcon(":/images/src/images/open.svg"), self.tr("Open Folder…"))
-        self.open_folder_action.triggered.connect(self.open_folder)
+        self.open_folder_action.triggered.connect(
+            lambda _checked=False: defer_if_popup_active(lambda: self.open_folder())
+        )
 
         self.export_all_action = Action(QIcon(":/images/src/images/export1.svg"), self.tr("Export All…"))
-        self.export_all_action.triggered.connect(self.export_all_structures)
+        self.export_all_action.triggered.connect(
+            lambda _checked=False: defer_if_popup_active(lambda: self.export_all_structures())
+        )
 
         self.export_selected_action = Action(
             QIcon(":/images/src/images/export1.svg"),
             self.tr("Export Selected ({selected})…").format(selected=0),
         )
-        self.export_selected_action.triggered.connect(self.export_selected_structures)
+        self.export_selected_action.triggered.connect(
+            lambda _checked=False: defer_if_popup_active(
+                lambda: self.export_selected_structures()
+            )
+        )
 
         self.export_removed_action = Action(
             QIcon(":/images/src/images/export1.svg"),
             self.tr("Export Removed ({removed})…").format(removed=0),
         )
-        self.export_removed_action.triggered.connect(self.export_removed_structures)
+        self.export_removed_action.triggered.connect(
+            lambda _checked=False: defer_if_popup_active(
+                lambda: self.export_removed_structures()
+            )
+        )
 
         self.export_current_action = Action(
             QIcon(":/images/src/images/export1.svg"),
             self.tr("Export Active ({active})…").format(active=0),
         )
-        self.export_current_action.triggered.connect(self.export_active_structures)
+        self.export_current_action.triggered.connect(
+            lambda _checked=False: defer_if_popup_active(
+                lambda: self.export_active_structures()
+            )
+        )
 
         self._refresh_export_actions()
 

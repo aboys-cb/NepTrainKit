@@ -35,7 +35,7 @@ from NepTrainKit.core.validation.grouping import eos_frame_groups, eos_group_fie
 from NepTrainKit.core.validation.protocols import Issue, get_protocol, read_frames
 from NepTrainKit.core.validation.service import INBOX_PROJECT, ModelDraft, parse_model_header
 from NepTrainKit.core.prediction_cache import find_output_groups, inspect_output_groups
-from NepTrainKit.ui.dialogs import call_path_dialog
+from NepTrainKit.ui.dialogs import call_path_dialog, run_native_file_dialog
 from NepTrainKit.ui.messages import translate_runtime_message
 from NepTrainKit.ui.threads import BackgroundTask
 from NepTrainKit.ui.widgets.validation_group_comparison import remember_import_markers
@@ -127,7 +127,12 @@ class SaveModelDialog(MessageBoxBase):
         self.widget.setMinimumWidth(480)
 
     def _choose_library(self):
-        folder = QFileDialog.getExistingDirectory(self, self.tr("Choose model library"), str(self.service.library.root))
+        folder = run_native_file_dialog(
+            QFileDialog.getExistingDirectory,
+            self,
+            self.tr("Choose model library"),
+            str(self.service.library.root),
+        )
         if not folder:
             return
         try:

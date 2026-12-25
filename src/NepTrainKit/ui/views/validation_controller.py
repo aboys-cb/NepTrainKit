@@ -61,6 +61,7 @@ from NepTrainKit.core.validation.service import (
     ModelRemovedDuringValidation,
     parse_model_header,
 )
+from NepTrainKit.ui.dialogs import defer_if_popup_active, run_native_file_dialog
 from NepTrainKit.ui.messages import translate_runtime_message
 from NepTrainKit.ui.threads import BackgroundTask
 from NepTrainKit.ui.views.validation_detail_panel import (
@@ -179,8 +180,16 @@ class ValidationController:
         host.import_folder_action = Action(
             FluentIcon.FOLDER, _tr("Import reference folder…"), host
         )
-        host.import_files_action.triggered.connect(lambda: host.import_reference_batch())
-        host.import_folder_action.triggered.connect(lambda: host.import_reference_batch(folder=True))
+        host.import_files_action.triggered.connect(
+            lambda _checked=False: defer_if_popup_active(
+                lambda: host.import_reference_batch()
+            )
+        )
+        host.import_folder_action.triggered.connect(
+            lambda _checked=False: defer_if_popup_active(
+                lambda: host.import_reference_batch(folder=True)
+            )
+        )
         host.import_package_action = Action(
             FluentIcon.DOWNLOAD.icon(color=palette.ACCENT),
             _tr("Import validation sharing package…"),
@@ -191,8 +200,16 @@ class ValidationController:
             _tr("Export validation sharing package…"),
             host,
         )
-        host.import_package_action.triggered.connect(lambda: host.import_validation_package())
-        host.export_package_action.triggered.connect(lambda: host.export_validation_package())
+        host.import_package_action.triggered.connect(
+            lambda _checked=False: defer_if_popup_active(
+                lambda: host.import_validation_package()
+            )
+        )
+        host.export_package_action.triggered.connect(
+            lambda _checked=False: defer_if_popup_active(
+                lambda: host.export_validation_package()
+            )
+        )
 
         host.star_action = Action(
             FluentIcon.HEART.icon(color=palette.PLOT_SELECTED), _tr("Star"), host
@@ -235,7 +252,11 @@ class ValidationController:
                 "source files are kept."
             )
         )
-        host.output_cache_action.triggered.connect(lambda: host.import_output_cache())
+        host.output_cache_action.triggered.connect(
+            lambda _checked=False: defer_if_popup_active(
+                lambda: host.import_output_cache()
+            )
+        )
         host.run_menu.addSeparator()
         host.run_menu.addAction(host.recalculate_action)
         host.run_menu.addAction(host.output_cache_action)
@@ -1361,7 +1382,8 @@ class ValidationController:
             )
             if not dialog.exec():
                 return
-            path, _ = QFileDialog.getSaveFileName(
+            path, _ = run_native_file_dialog(
+                QFileDialog.getSaveFileName,
                 host,
                 _tr("Export validation sharing package…"),
                 "validation.ntkpack",
@@ -1406,8 +1428,10 @@ class ValidationController:
 
         host = self.host
         if folder:
-            directory = QFileDialog.getExistingDirectory(
-                host, _tr("Select reference dataset folder")
+            directory = run_native_file_dialog(
+                QFileDialog.getExistingDirectory,
+                host,
+                _tr("Select reference dataset folder"),
             )
             paths = (
                 sorted(
@@ -1419,8 +1443,12 @@ class ValidationController:
                 else []
             )
         else:
-            paths, _ = QFileDialog.getOpenFileNames(
-                host, _tr("Select reference datasets"), "", "EXTXYZ (*.xyz *.extxyz)"
+            paths, _ = run_native_file_dialog(
+                QFileDialog.getOpenFileNames,
+                host,
+                _tr("Select reference datasets"),
+                "",
+                "EXTXYZ (*.xyz *.extxyz)",
             )
         if not paths:
             return None
@@ -1623,7 +1651,11 @@ class ValidationController:
         ]
         if not jobs:
             return None
-        folder = QFileDialog.getExistingDirectory(host, _tr("Select official .out cache folder"))
+        folder = run_native_file_dialog(
+            QFileDialog.getExistingDirectory,
+            host,
+            _tr("Select official .out cache folder"),
+        )
         if folder:
             return host._run_validation(jobs=jobs, cache_directory=folder)
         return None

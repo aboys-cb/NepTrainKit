@@ -3,6 +3,7 @@ from PySide6.QtWidgets import QFileDialog, QFormLayout, QHeaderView, QHBoxLayout
 from qfluentwidgets import BodyLabel, CaptionLabel, CheckBox, EditableComboBox, LineEdit, MessageBoxBase, PushButton, ScrollArea, SubtitleLabel, TableWidget
 
 from NepTrainKit.core.validation.package import available_suite_name, build_package, inspect_package
+from NepTrainKit.ui.dialogs import run_native_file_dialog
 
 
 class ValidationPackageDialog(MessageBoxBase):
@@ -145,7 +146,13 @@ class ImportValidationPackageDialog(ValidationPackageDialog):
         self._validate()
 
     def _browse(self):
-        path, _ = QFileDialog.getOpenFileName(self, self.tr("Import validation sharing package"), "", "NepTrainKit (*.ntkpack)")
+        path, _ = run_native_file_dialog(
+            QFileDialog.getOpenFileName,
+            self,
+            self.tr("Import validation sharing package"),
+            "",
+            "NepTrainKit (*.ntkpack)",
+        )
         if path:
             self.load_path(path)
 

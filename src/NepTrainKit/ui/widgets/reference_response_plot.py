@@ -15,6 +15,7 @@ from NepTrainKit.ui.widgets.validation_values import TABLE_ICON, show_curve_valu
 from NepTrainKit.ui.widgets.validation_model_picker import default_group_marker
 from NepTrainKit.core.io.atomic import atomic_text_output
 from NepTrainKit.core import MessageManager
+from NepTrainKit.ui.dialogs import run_native_file_dialog
 
 
 def _show_values(panel, summary, selected, entries):
@@ -150,7 +151,13 @@ def _show_values(panel, summary, selected, entries):
     buttons.addWidget(close)
 
     def save():
-        path, _ = QFileDialog.getSaveFileName(dialog, panel.tr("Export response values"), "", "CSV (*.csv)")
+        path, _ = run_native_file_dialog(
+            QFileDialog.getSaveFileName,
+            dialog,
+            panel.tr("Export response values"),
+            "",
+            "CSV (*.csv)",
+        )
         if path:
             try:
                 with atomic_text_output(path) as handle:

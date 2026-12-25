@@ -31,8 +31,8 @@ from copy import copy
 from pathlib import Path
 import warnings
 
-from PySide6.QtCore import Qt, QFile, QTimer
-from PySide6.QtGui import QIcon, QFontDatabase, QPalette, QColor
+from PySide6.QtCore import QEvent, Qt, QFile, QTimer
+from PySide6.QtGui import QIcon, QFontDatabase, QPainter, QPalette, QColor
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -71,6 +71,7 @@ from NepTrainKit.core.io.importers import ase_atoms_to_structure
 from NepTrainKit.core.magnetism import structure_to_ase
 from NepTrainKit.core.structure import Structure
 from NepTrainKit.ui.canvas.gl_probe import apply_startup_opengl_preference
+from NepTrainKit.ui.dialogs import has_active_popup_widget, is_native_file_dialog_active
 from NepTrainKit.ui.pages import *
 from NepTrainKit.ui.pages.show_nep import StatusPillStrip
 from NepTrainKit.ui.messages import MessageManager
@@ -126,15 +127,91 @@ def _register_gui_integrations() -> None:
     set_dump_import_prompt_handler(DumpImportDialog.ask_on_gui_thread)
 
 
+_NS_FULL_SIZE_CONTENT_VIEW_MASK = 1 << 15
+
+
 class NepTrainKitMainWindow(FluentWindow):
     """Main application window providing navigation between NepTrainKit pages."""
 
     def __init__(self) -> None:
+        self._macos_titlebar_dirty = True
         super().__init__()
+        self._macos_titlebar_dirty = True
         self._thread_shutdown = ThreadShutdownGuard(self)
         self.setMicaEffectEnabled(False)
         self._update_badge = None
         self.init_ui()
+
+    @staticmethod
+    def _should_skip_macos_titlebar_update() -> bool:
+        """Return True when mutating NSWindow styleMask could disrupt active dialogs/popups."""
+        if is_native_file_dialog_active() or has_active_popup_widget():
+            return True
+        app = QApplication.instance()
+        return app is not None and QApplication.activeModalWidget() is not None
+
+    def _macos_titlebar_style_applied(self) -> bool:
+        """Return True when the native NSWindow already has full-size content view applied."""
+        ns_window = getattr(self, "_MacFramelessWindowBase__nsWindow", None)
+        if ns_window is None:
+            return True
+        try:
+            mask_flag = _NS_FULL_SIZE_CONTENT_VIEW_MASK
+            try:
+                import Cocoa  # type: ignore
+
+                mask_flag = int(Cocoa.NSFullSizeContentViewWindowMask)
+            except Exception:
+                pass
+            return bool(int(ns_window.styleMask()) & mask_flag)
+        except Exception:
+            return True
+
+    def showEvent(self, event) -> None:
+        if sys.platform == "darwin":
+            self._macos_titlebar_dirty = True
+        super().showEvent(event)
+
+    def changeEvent(self, event) -> None:
+        if sys.platform == "darwin":
+            self._macos_titlebar_dirty = True
+            if (
+                event.type() in (QEvent.Type.WindowStateChange, QEvent.Type.Resize)
+                and self._should_skip_macos_titlebar_update()
+            ):
+                QWidget.changeEvent(self, event)
+                return
+        super().changeEvent(event)
+
+    def resizeEvent(self, event) -> None:
+        if sys.platform == "darwin":
+            self._macos_titlebar_dirty = True
+        super().resizeEvent(event)
+
+    def paintEvent(self, event) -> None:
+        if sys.platform != "darwin":
+            super().paintEvent(event)
+            return
+        QWidget.paintEvent(self, event)
+        bg = getattr(self, "backgroundColor", None)
+        if bg is not None and isinstance(self, QWidget):
+            painter = QPainter(self)
+            if painter.isActive():
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(bg)
+                painter.drawRect(self.rect())
+                painter.end()
+        if self._should_skip_macos_titlebar_update():
+            return
+        needs_update = (
+            getattr(self, "_macos_titlebar_dirty", True)
+            or not self._macos_titlebar_style_applied()
+        )
+        if needs_update:
+            update_titlebar = getattr(self, "_updateSystemTitleBar", None)
+            if callable(update_titlebar):
+                update_titlebar()
+            self._macos_titlebar_dirty = False
 
     @timeit
     def init_ui(self) -> None:
@@ -917,6 +994,21 @@ class NepTrainKitMainWindow(FluentWindow):
         floating = getattr(self, "training_set_audit_window", None)
         if floating is not None:
             floating.shutdown()
+        try:
+            from qfluentwidgets.common.router import qrouter
+
+            stacked = getattr(self, "stackedWidget", None)
+            if stacked is not None:
+                stacked_targets = {stacked, getattr(stacked, "view", None)} - {None}
+                for target in stacked_targets:
+                    qrouter.stackHistories.pop(target, None)
+                qrouter.history = [
+                    item
+                    for item in qrouter.history
+                    if getattr(item, "stacked", None) not in stacked_targets
+                ]
+        except Exception:
+            pass
         super().closeEvent(event)
 
     def open_file_dialog(self) -> None:

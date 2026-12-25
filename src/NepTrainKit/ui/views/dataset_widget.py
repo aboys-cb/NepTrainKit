@@ -28,7 +28,7 @@ from NepTrainKit.core.dataset.services import ModelItem, ProjectItem
 from NepTrainKit.core.validation.library import VIEWER_DEFAULT_MODEL_OPTION, VIEWER_MODEL_SECTION
 from NepTrainKit.ui.widgets.project_registry import RMSE_COLUMNS, RegistryDelegate, RegistryHeader, confirm_registry_deletion
 from NepTrainKit.ui.widgets.validation_model_picker import model_role
-from NepTrainKit.ui.dialogs import call_path_dialog
+from NepTrainKit.ui.dialogs import call_path_dialog, defer_if_popup_active
 from NepTrainKit.ui.messages import translate_runtime_error
 from NepTrainKit.ui.widgets import (
     AdvancedModelSearchDialog,
@@ -572,7 +572,11 @@ class ModelItemWidget(QWidget, DatasetManager):
         self.menu.addSeparator()
 
         create_action = Action(self.tr("New"), self.menu)
-        create_action.triggered.connect(lambda: self.create_model(modify=False))
+        create_action.triggered.connect(
+            lambda _checked=False: defer_if_popup_active(
+                lambda: self.create_model(modify=False)
+            )
+        )
         self.menu.addAction(create_action)
 
         modify_action = Action(self.tr("Modify"), self.menu)
@@ -580,7 +584,9 @@ class ModelItemWidget(QWidget, DatasetManager):
         self.menu.addAction(modify_action)
 
         open_action = Action(self.tr("Open folder"), self.menu)
-        open_action.triggered.connect(self.open_folder)
+        open_action.triggered.connect(
+            lambda _checked=False: defer_if_popup_active(lambda: self.open_folder())
+        )
         self.menu.addAction(open_action)
 
         delete_action = Action(self.tr("Delete"), self.menu)

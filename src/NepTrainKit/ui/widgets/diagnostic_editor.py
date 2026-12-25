@@ -11,6 +11,7 @@ from NepTrainKit.ui.widgets.input import AdaptiveCompactDoubleSpinBox, AdaptiveC
 from NepTrainKit import palette
 from NepTrainKit.config import Config
 from NepTrainKit.core.validation.protocols.diagnostic import DiagnosticSpec, KINDS, clean_seed, read_seed_structures
+from NepTrainKit.ui.dialogs import run_native_file_dialog
 from NepTrainKit.ui.messages import translate_runtime_message
 
 PARAMETERS_OPTION = "diagnostic_editor_parameters"
@@ -361,7 +362,8 @@ class DiagnosticEditor(QFrame):
         self.update_preview()
 
     def load_file(self):
-        path, _ = QFileDialog.getOpenFileName(
+        path, _ = run_native_file_dialog(
+            QFileDialog.getOpenFileName,
             self,
             self.tr("Select initial structure"),
             "",

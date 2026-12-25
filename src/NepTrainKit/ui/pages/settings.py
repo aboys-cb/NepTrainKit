@@ -30,6 +30,7 @@ from NepTrainKit.logging_config import (
 from NepTrainKit.runtime_package import MANAGED_RUNTIME_SPEC
 from NepTrainKit.ui.canvas import gl_probe
 from NepTrainKit.ui.canvas.canvas_factory import normalize_canvas_type
+from NepTrainKit.ui.dialogs import run_native_file_dialog
 from NepTrainKit.ui.messages import MessageManager
 from NepTrainKit.ui.threads import run_in_thread
 from NepTrainKit.ui.widgets import MyComboBoxSettingCard, DoubleSpinBoxSettingCard, LineEditSettingCard
@@ -735,8 +736,11 @@ class SettingsWidget(ScrollArea):
             self.refresh_library_usage()
             return
 
-        path = QFileDialog.getExistingDirectory(
-            self, self.tr("Choose an empty folder or an existing library"), str(resolve_library_root())
+        path = run_native_file_dialog(
+            QFileDialog.getExistingDirectory,
+            self,
+            self.tr("Choose an empty folder or an existing library"),
+            str(resolve_library_root()),
         )
         if not path:
             return

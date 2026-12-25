@@ -55,3 +55,120 @@ def test_invalid_view_and_row_alignment_rejected():
         evaluate({"view__x": np.array([[np.nan]])}, {"a": [0]})
     with pytest.raises(ValueError):
         evaluate({"scalar__x": np.arange(3), "group": ["a"]}, {"a": [0]})
+
+
+def test_numpy_cdist_and_min_cdist_rows_match_reference_and_stream_chunks(monkeypatch):
+    import NepTrainKit.core.io.sampler as sampler
+
+    rng = np.random.default_rng(12345)
+    X = rng.normal(size=(37, 11)).astype(np.float32)
+    Y = rng.normal(size=(19, 11)).astype(np.float32)
+    expected_sq = np.sum((X.astype(np.float64)[:, None, :] - Y.astype(np.float64)[None, :, :]) ** 2, axis=2)
+    expected_euc = np.sqrt(expected_sq)
+
+    dist = sampler.numpy_cdist(X, Y)
+    assert dist.dtype == np.float32
+    np.testing.assert_allclose(dist, expected_euc, rtol=1e-5, atol=1e-5)
+
+    min_sq = sampler.min_cdist_rows(X, Y, metric="sqeuclidean", chunk_rows=7)
+    min_euc = sampler.min_cdist_rows(X, Y, metric="euclidean", chunk_rows=7)
+    assert min_sq.dtype == np.float32
+    assert min_euc.dtype == np.float32
+    np.testing.assert_allclose(min_sq, expected_sq.min(axis=1), rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(min_euc, expected_euc.min(axis=1), rtol=1e-5, atol=1e-5)
+
+    # Empty inputs
+    assert sampler.min_cdist_rows(np.empty((0, 4), dtype=np.float32), Y[:, :4]).shape == (0,)
+    empty_ref = sampler.min_cdist_rows(X[:, :4], np.empty((0, 4), dtype=np.float32))
+    assert empty_ref.shape == (37,) and np.isinf(empty_ref).all()
+
+    # Pure-NumPy fallback when scipy is absent
+    monkeypatch.setattr(sampler, "_scipy_cdist", None)
+    np.testing.assert_allclose(sampler.numpy_cdist(X, Y), expected_euc, rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(
+        sampler.min_cdist_rows(X, Y, metric="sqeuclidean", chunk_rows=5),
+        expected_sq.min(axis=1),
+        rtol=1e-4,
+        atol=1e-4,
+    )
+
+
+def test_cdist_chunk_bounds_keep_temp_memory_under_64mb_and_avoid_full_matrix(monkeypatch):
+    import NepTrainKit.core.io.sampler as sampler
+
+    row_block, col_block = sampler._compute_cdist_block_sizes(50_000, 10_000, 60)
+    temp_bytes = row_block * col_block * 8 + (row_block + col_block) * 60 * 8
+    assert temp_bytes < 64 * 1024 * 1024
+
+    # Warm-start FPS fallback must use min_cdist_rows and never call numpy_cdist
+    rng = np.random.default_rng(7)
+    points = rng.normal(size=(50, 8)).astype(np.float32)
+    warm = rng.normal(size=(12, 8)).astype(np.float32)
+    monkeypatch.setattr(
+        sampler,
+        "numpy_cdist",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("numpy_cdist must not be called")),
+    )
+    chosen = sampler._farthest_point_sampling_numpy(points, n_samples=5, min_dist=0.0, selected_data=warm)
+    assert len(chosen) == 5 and len(set(chosen)) == 5
+
+
+@pytest.mark.parametrize("with_warm_start", [False, True])
+def test_incremental_fps_with_r2_delegates_to_native_trace_and_matches_fallback(
+    monkeypatch, with_warm_start
+):
+    import NepTrainKit.core.io.sampler as sampler
+
+    if sampler._native_sampling is None or not hasattr(
+        sampler._native_sampling, "farthest_point_sampling_trace"
+    ):
+        pytest.skip("native sampling trace helper is unavailable")
+
+    rng = np.random.default_rng(2026)
+    points = rng.normal(size=(80, 6)).astype(np.float32)
+    selected = rng.normal(size=(4, 6)).astype(np.float32) if with_warm_start else None
+
+    calls = []
+    real_trace = sampler._native_sampling.farthest_point_sampling_trace
+
+    def spy_trace(*args, **kwargs):
+        calls.append(args)
+        return real_trace(*args, **kwargs)
+
+    monkeypatch.setattr(sampler._native_sampling, "farthest_point_sampling_trace", spy_trace)
+    native_idx, native_r2 = sampler.incremental_fps_with_r2(
+        points,
+        r2_threshold=0.75,
+        n_samples=25,
+        min_dist=0.0,
+        selected_data=selected,
+    )
+    assert len(calls) == 1
+
+    # Compare against streaming Python fallback
+    monkeypatch.setattr(sampler, "_native_sampling", None)
+    py_idx, py_r2 = sampler.incremental_fps_with_r2(
+        points,
+        r2_threshold=0.75,
+        n_samples=25,
+        min_dist=0.0,
+        selected_data=selected,
+    )
+    assert native_idx == py_idx
+    assert native_r2 == pytest.approx(py_r2, abs=1e-5)
+
+    # Positive min_dist falls back cleanly without using numpy_cdist
+    monkeypatch.setattr(
+        sampler,
+        "numpy_cdist",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("numpy_cdist must not be called")),
+    )
+    min_dist_idx, min_dist_r2 = sampler.incremental_fps_with_r2(
+        points,
+        r2_threshold=0.99,
+        n_samples=25,
+        min_dist=2.5,
+        selected_data=selected,
+    )
+    assert len(min_dist_idx) == len(set(min_dist_idx))
+    assert 0.0 <= min_dist_r2 <= 1.0

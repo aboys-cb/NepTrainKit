@@ -125,6 +125,56 @@ class TestTaceResultData(unittest.TestCase):
             self.assertEqual(custom_desc_path.read_bytes(), stale_custom_bytes)
             self.assertEqual(default_desc_path.read_text(encoding="utf-8"), "9 9\n9 9\n")
 
+    def test_tace_sync_rules_and_storage_float64_dtype(self) -> None:
+        prev_precision = Config.get("nep", "data_precision", "float32")
+        try:
+            Config.set("nep", "data_precision", "float64")
+            dataset = self._load("predict_no_mforce.xyz")
+            self.assertEqual(dataset.energy.all_data.dtype, np.float64)
+            self.assertEqual(dataset.force.all_data.dtype, np.float64)
+            self.assertEqual(dataset.virial.all_data.dtype, np.float64)
+            self.assertIs(dataset.force, dataset._force_vector_dataset)
+            self.assertIn("energy", dataset.STRUCTURE_SYNC_RULES)
+            self.assertIn("force", dataset.STRUCTURE_SYNC_RULES)
+            self.assertIn("force_vector", dataset.STRUCTURE_SYNC_RULES)
+            self.assertIn("virial", dataset.STRUCTURE_SYNC_RULES)
+
+            before_energy_ver = dataset.energy.data.version
+            frame = dataset.structure.all_data[0]
+            frame.energy = frame.num_atoms * (-1.234567890123)
+            dataset.sync_structures("energy", [0])
+            self.assertGreater(dataset.energy.data.version, before_energy_ver)
+            np.testing.assert_allclose(
+                dataset.energy.all_data[0, dataset.energy.x_cols],
+                [-1.234567890123],
+                atol=1e-12,
+            )
+        finally:
+            Config.set("nep", "data_precision", prev_precision or "float32")
+
+    def test_tace_norm_mode_syncs_force_and_mforce_vectors_on_remove_and_revoke(self) -> None:
+        from NepTrainKit.core.types import ForcesMode
+
+        prev_mode = Config.get("widget", "forces_data", ForcesMode.Raw)
+        try:
+            Config.set("widget", "forces_data", ForcesMode.Norm)
+            dataset = self._load("predict_force_mag.xyz")
+            self.assertIsNot(dataset.force, dataset._force_vector_dataset)
+            self.assertIsNot(dataset.mforce, dataset._mforce_vector_dataset)
+            orig_force_atoms = dataset._force_vector_dataset.num
+            orig_mforce_atoms = dataset._mforce_vector_dataset.num
+            atoms_in_first = int(dataset.atoms_num_list[0])
+
+            dataset.remove(0)
+            self.assertEqual(dataset._force_vector_dataset.num, orig_force_atoms - atoms_in_first)
+            self.assertEqual(dataset._mforce_vector_dataset.num, orig_mforce_atoms - atoms_in_first)
+
+            dataset.revoke()
+            self.assertEqual(dataset._force_vector_dataset.num, orig_force_atoms)
+            self.assertEqual(dataset._mforce_vector_dataset.num, orig_mforce_atoms)
+        finally:
+            Config.set("widget", "forces_data", prev_mode if prev_mode is not None else ForcesMode.Raw)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -626,3 +626,253 @@ def test_start_play_with_no_available_frames_stops_timer():
     viewer.play_timer.start.assert_not_called()
     viewer.play_timer.stop.assert_called_once()
     button.setChecked.assert_called_once_with(False)
+
+
+def test_dirty_lifecycle_tracks_edits_and_resets_after_export(loaded_data, tmp_path):
+    data = loaded_data
+    assert data.is_dirty is False
+
+    # Delete marks dirty; exporting all resets clean
+    data.remove(0)
+    assert data.is_dirty is True
+    out_dir = tmp_path / "export_all"
+    out_dir.mkdir()
+    data.export_model_xyz(out_dir)
+    assert data.is_dirty is False
+
+    # Revoke marks dirty; exporting active resets clean
+    data.revoke()
+    assert data.is_dirty is True
+    data.export_active_xyz(tmp_path / "active.xyz")
+    assert data.is_dirty is False
+
+    # Metadata edit marks dirty
+    data.select([0])
+    data.update_structure_metadata([], {"Config_type": "dirty_tag"})
+    assert data.is_dirty is True
+
+    # Background UI export resets clean only when no newer edit occurred mid-export
+    callbacks = []
+
+    class FakeTask:
+        def __init__(self, *_a, **_kw):
+            self.succeeded = SimpleNamespace(connect=callbacks.append)
+            self.start_work = Mock()
+
+    viewer = SimpleNamespace(
+        nep_result_data=data,
+        _dataset_ready=lambda: True,
+        _choose_export_format=lambda: ("xyz", True, None),
+        isVisible=lambda: False,
+    )
+    viewer._export_structures = show_nep.ShowNepWidget._export_structures.__get__(viewer)
+    with (
+        patch.object(show_nep, "BackgroundTask", FakeTask),
+        patch.object(show_nep, "call_path_dialog", return_value=str(tmp_path / "ui_active.xyz")),
+    ):
+        show_nep.ShowNepWidget.export_active_structures(viewer)
+
+    assert len(callbacks) == 1
+    # Newer edit happens while background export is in flight
+    data.remove(1)
+    callbacks[0](None)
+    assert data.is_dirty is True
+
+    # Next export without mid-flight edits clears dirty on completion
+    callbacks.clear()
+    with (
+        patch.object(show_nep, "BackgroundTask", FakeTask),
+        patch.object(show_nep, "call_path_dialog", return_value=str(tmp_path / "ui_active2.xyz")),
+    ):
+        show_nep.ShowNepWidget.export_active_structures(viewer)
+    callbacks[0](None)
+    assert data.is_dirty is False
+
+
+def test_set_work_path_guards_unsaved_in_memory_dataset_when_interactive(tmp_path):
+    from PySide6.QtCore import QUrl
+
+    xyz = tmp_path / "new.xyz"
+    xyz.write_text("", encoding="utf-8")
+    in_memory_data = SimpleNamespace(load_flag=True, _is_unsaved_in_memory=True, is_dirty=True)
+
+    viewer = SimpleNamespace(
+        path_label=SimpleNamespace(getUrl=lambda: QUrl()),
+        nep_result_data=in_memory_data,
+        check_nep_result=Mock(),
+        isVisible=lambda: True,
+        tr=lambda s: s,
+    )
+
+    class DeclinedBox:
+        prompts = []
+
+        def __init__(self, title, content, _parent=None):
+            type(self).prompts.append((title, content))
+
+        def exec_(self):
+            return 0
+
+        def result(self):
+            return 0
+
+    class AcceptedBox(DeclinedBox):
+        def exec_(self):
+            return 1
+
+        def result(self):
+            return 1
+
+    with (
+        patch.object(show_nep, "matches_result_loader", return_value=True),
+        patch.object(show_nep, "MessageBox", DeclinedBox),
+    ):
+        show_nep.ShowNepWidget.set_work_path(viewer, str(xyz))
+    viewer.check_nep_result.assert_not_called()
+    assert DeclinedBox.prompts and "in-memory" in DeclinedBox.prompts[-1][1]
+
+    with (
+        patch.object(show_nep, "matches_result_loader", return_value=True),
+        patch.object(show_nep, "MessageBox", AcceptedBox),
+    ):
+        show_nep.ShowNepWidget.set_work_path(viewer, str(xyz))
+    viewer.check_nep_result.assert_called_once_with(str(xyz))
+
+    # Headless (non-visible) real widget with unpatched MessageBox does not block
+    viewer_hidden = SimpleNamespace(
+        path_label=SimpleNamespace(getUrl=lambda: QUrl()),
+        nep_result_data=in_memory_data,
+        check_nep_result=Mock(),
+        isVisible=lambda: False,
+        tr=lambda s: s,
+    )
+    with patch.object(show_nep, "matches_result_loader", return_value=True):
+        show_nep.ShowNepWidget.set_work_path(viewer_hidden, str(xyz))
+    viewer_hidden.check_nep_result.assert_called_once_with(str(xyz))
+
+
+def test_export_all_structures_prompts_before_overwriting_existing_xyz_files(tmp_path):
+    (tmp_path / "export_good_model.xyz").write_text("existing\n", encoding="utf-8")
+    data = SimpleNamespace(
+        structure=SimpleNamespace(now_data=[object()], remove_data=[]),
+        select_index=set(),
+        prepare_export=Mock(return_value=Mock()),
+    )
+    viewer = SimpleNamespace(
+        nep_result_data=data,
+        _dataset_ready=lambda: True,
+        _choose_export_format=lambda: ("xyz", True, None),
+        isVisible=lambda: True,
+        tr=lambda s: s,
+    )
+    viewer._export_structures = show_nep.ShowNepWidget._export_structures.__get__(viewer)
+
+    class DeclinedBox:
+        messages = []
+
+        def __init__(self, _title, content, _parent=None):
+            type(self).messages.append(content)
+
+        def exec_(self):
+            return 0
+
+        def result(self):
+            return 0
+
+    class AcceptedBox(DeclinedBox):
+        def exec_(self):
+            return 1
+
+        def result(self):
+            return 1
+
+    with (
+        patch.object(show_nep, "call_path_dialog", return_value=str(tmp_path)),
+        patch.object(show_nep, "BackgroundTask") as worker_cls,
+        patch.object(show_nep, "MessageBox", DeclinedBox),
+    ):
+        show_nep.ShowNepWidget.export_all_structures(viewer)
+    worker_cls.assert_not_called()
+    assert DeclinedBox.messages and "export_good_model.xyz" in DeclinedBox.messages[-1]
+
+    with (
+        patch.object(show_nep, "call_path_dialog", return_value=str(tmp_path)),
+        patch.object(show_nep, "BackgroundTask") as worker_cls,
+        patch.object(show_nep, "MessageBox", AcceptedBox),
+    ):
+        show_nep.ShowNepWidget.export_all_structures(viewer)
+    worker_cls.return_value.start_work.assert_called_once()
+
+
+def test_main_window_close_and_handoff_guards_unsaved_changes():
+    import NepTrainKit.main as main_module
+
+    def _make_window(*, visible=True, show_nep_dirty=False, in_memory=False, workflow_dirty=False, closing=False):
+        window = main_module.NepTrainKitMainWindow.__new__(main_module.NepTrainKitMainWindow)
+        window.isVisible = lambda: visible
+        window._thread_shutdown = SimpleNamespace(closing=closing, request_close=Mock(return_value=True))
+        window.training_set_audit_window = None
+        window._make_dataset_handoff_thread = None
+        window._make_dataset_handoff_token = None
+        window.switchTo = Mock()
+        data = SimpleNamespace(is_dirty=show_nep_dirty, _is_unsaved_in_memory=in_memory)
+        window.show_nep_interface = SimpleNamespace(nep_result_data=data, check_nep_result=Mock())
+        editor = SimpleNamespace(_workflow_dirty=workflow_dirty, workspace_card_widget=SimpleNamespace(cards=[object()]))
+        window.make_data_workspace = SimpleNamespace(
+            stack=SimpleNamespace(count=lambda: 1, widget=lambda _i: editor)
+        )
+        return window
+
+    # 1. Visible + dirty ShowNep + user declines close -> event ignored
+    win = _make_window(visible=True, show_nep_dirty=True, in_memory=True)
+    event = Mock()
+    with patch.object(main_module, "MessageBox") as box_cls:
+        box_cls.return_value.exec.return_value = 0
+        main_module.NepTrainKitMainWindow.closeEvent(win, event)
+    event.ignore.assert_called_once()
+    win._thread_shutdown.request_close.assert_not_called()
+
+    # 2. Visible + dirty MakeDataWorkspace + user declines close -> event ignored
+    win_wf = _make_window(visible=True, workflow_dirty=True)
+    event_wf = Mock()
+    with patch.object(main_module, "MessageBox") as box_cls:
+        box_cls.return_value.exec.return_value = 0
+        main_module.NepTrainKitMainWindow.closeEvent(win_wf, event_wf)
+    event_wf.ignore.assert_called_once()
+
+    # 3. Hidden window (offscreen headless test) never prompts even when dirty
+    win_hidden = _make_window(visible=False, show_nep_dirty=True, workflow_dirty=True)
+    event_hidden = Mock()
+    with (
+        patch.object(main_module, "MessageBox") as box_cls,
+        patch.object(main_module.FluentWindow, "closeEvent", lambda *_a: None),
+    ):
+        main_module.NepTrainKitMainWindow.closeEvent(win_hidden, event_hidden)
+    box_cls.assert_not_called()
+    win_hidden._thread_shutdown.request_close.assert_called_once()
+
+    # 4. open_make_dataset_output guards overwriting dirty ShowNep dataset when visible
+    win_handoff = _make_window(visible=True, show_nep_dirty=True)
+    with (
+        patch.object(main_module, "MessageBox") as box_cls,
+        patch.object(main_module, "run_in_thread") as run_mock,
+    ):
+        box_cls.return_value.exec.return_value = 0
+        main_module.NepTrainKitMainWindow.open_make_dataset_output(
+            win_handoff,
+            [Atoms("Fe", positions=[[0, 0, 0]])],
+        )
+    box_cls.assert_called_once()
+    run_mock.assert_not_called()
+
+    with (
+        patch.object(main_module, "MessageBox") as box_cls,
+        patch.object(main_module, "run_in_thread", return_value=SimpleNamespace(isRunning=lambda: False)) as run_mock,
+    ):
+        box_cls.return_value.exec.return_value = 1
+        main_module.NepTrainKitMainWindow.open_make_dataset_output(
+            win_handoff,
+            [Atoms("Fe", positions=[[0, 0, 0]])],
+        )
+    box_cls.assert_called_once()
+    run_mock.assert_called_once()

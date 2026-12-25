@@ -32,7 +32,14 @@ from NepTrainKit.core.types import ForcesMode, parse_forces_mode
 from NepTrainKit.core.utils import aggregate_per_atom_to_structure, concat_nep_dft_array
 from NepTrainKit.paths import as_path, get_bundled_nep89_path
 
-from .base import NepPlotData, ResultData
+from .base import (
+    NepPlotData,
+    ResultData,
+    StructureSyncRule,
+    collect_energy_sync,
+    collect_force_sync,
+    collect_virial_sync,
+)
 
 
 class TaceResultData(ResultData):
@@ -42,6 +49,13 @@ class TaceResultData(ResultData):
     _force_dataset: NepPlotData
     _virial_dataset: NepPlotData
     _mforce_dataset: NepPlotData | None
+
+    STRUCTURE_SYNC_RULES = {
+        'energy': StructureSyncRule('energy', 'x_cols', collect_energy_sync),
+        'force': StructureSyncRule('force', 'x_cols', collect_force_sync),
+        'force_vector': StructureSyncRule('_force_vector_dataset', 'x_cols', collect_force_sync),
+        'virial': StructureSyncRule('virial', 'x_cols', collect_virial_sync),
+    }
 
     def __init__(
         self,
@@ -175,24 +189,25 @@ class TaceResultData(ResultData):
         return inst
 
     @staticmethod
-    def _safe_float_array(value: Any) -> npt.NDArray[np.float32]:
+    def _safe_float_array(value: Any, *, dtype: Any = None) -> npt.NDArray[np.floating]:
+        target_dtype = get_storage_float_dtype() if dtype is None else dtype
         if value is None:
-            return np.array([], dtype=np.float32)
+            return np.array([], dtype=target_dtype)
         if isinstance(value, np.ndarray):
-            return np.asarray(value, dtype=np.float32).ravel()
+            return np.asarray(value, dtype=target_dtype).ravel()
         if isinstance(value, (list, tuple)):
             try:
-                return np.asarray(value, dtype=np.float32).ravel()
+                return np.asarray(value, dtype=target_dtype).ravel()
             except Exception:
-                return np.array([], dtype=np.float32)
+                return np.array([], dtype=target_dtype)
         text = str(value).strip().replace(",", " ")
         if not text:
-            return np.array([], dtype=np.float32)
+            return np.array([], dtype=target_dtype)
         parts = [p for p in text.split() if p]
         try:
-            return np.asarray(parts, dtype=np.float32).ravel()
+            return np.asarray(parts, dtype=target_dtype).ravel()
         except Exception:
-            return np.array([], dtype=np.float32)
+            return np.array([], dtype=target_dtype)
 
     @staticmethod
     def _extract_dft_mforce(structure: Structure) -> npt.NDArray[np.floating] | None:
@@ -223,73 +238,101 @@ class TaceResultData(ResultData):
         if not structures:
             self._energy_dataset = NepPlotData([], title="energy")
             self._force_dataset = NepPlotData([], title="force")
+            self._force_vector_dataset = None
             self._virial_dataset = NepPlotData([], title="virial")
             self._mforce_dataset = None
+            self._mforce_vector_dataset = None
             return
+
+        storage_dtype = get_storage_float_dtype()
+        active_atoms_num = self.atoms_num_list[self.structure.now_indices]
 
         # ----- energy -----
         ref_energy = np.array(
             [s.energy if getattr(s, "has_energy", False) else np.nan for s in structures],
-            dtype=np.float32,
+            dtype=np.float64,
         )
         pred_energy = np.array(
             [float(getattr(s, "additional_fields", {}).get("TACE_energy", np.nan)) for s in structures],
-            dtype=np.float32,
+            dtype=np.float64,
         )
         energy_array = concat_nep_dft_array(pred_energy, ref_energy)
-        energy_array = (energy_array / self.atoms_num_list.reshape(-1, 1)).astype(np.float32, copy=False)
+        energy_array = np.asarray(
+            energy_array / active_atoms_num.reshape(-1, 1),
+            dtype=storage_dtype,
+        )
         self._energy_dataset = NepPlotData(energy_array, title="energy")
 
         # ----- force -----
-        def _force_or_nan(structure: Structure, key: str) -> npt.NDArray[np.float32]:
+        def _force_or_nan(structure: Structure, key: str) -> npt.NDArray[np.floating]:
             props = getattr(structure, "atomic_properties", {}) or {}
             if key in props:
-                return np.asarray(props[key], dtype=np.float32).reshape(-1, 3)
-            return np.full((len(structure), 3), np.nan, dtype=np.float32)
+                return np.asarray(props[key], dtype=storage_dtype).reshape(-1, 3)
+            return np.full((len(structure), 3), np.nan, dtype=storage_dtype)
 
         ref_forces = np.vstack(
             [
-                s.forces.astype(np.float32, copy=False).reshape(-1, 3)
+                np.asarray(s.forces, dtype=storage_dtype).reshape(-1, 3)
                 if getattr(s, "has_forces", False)
-                else np.full((len(s), 3), np.nan, dtype=np.float32)
+                else np.full((len(s), 3), np.nan, dtype=storage_dtype)
                 for s in structures
             ],
-            dtype=np.float32,
+            dtype=storage_dtype,
         )
-        pred_forces = np.vstack([_force_or_nan(s, "TACE_forces") for s in structures], dtype=np.float32)
-        force_array = concat_nep_dft_array(pred_forces, ref_forces)
+        pred_forces = np.vstack(
+            [_force_or_nan(s, "TACE_forces") for s in structures],
+            dtype=storage_dtype,
+        )
+        force_array = np.asarray(
+            concat_nep_dft_array(pred_forces, ref_forces),
+            dtype=storage_dtype,
+        )
 
         default_forces = parse_forces_mode(Config.get("widget", "forces_data", ForcesMode.Raw))
         self._force_vector_dataset = (
-            NepPlotData(force_array, group_list=self.atoms_num_list, title="force")
+            NepPlotData(force_array, group_list=active_atoms_num, title="force")
             if force_array.size != 0
             else None
         )
         if force_array.size != 0 and default_forces == ForcesMode.Norm:
-            force_array = aggregate_per_atom_to_structure(force_array, self.atoms_num_list, map_func=np.linalg.norm, axis=0)
-            self._force_dataset = NepPlotData(force_array, title="force")
+            norm_force_array = aggregate_per_atom_to_structure(
+                force_array,
+                active_atoms_num,
+                map_func=np.linalg.norm,
+                axis=0,
+            )
+            self._force_dataset = NepPlotData(norm_force_array, title="force")
+        elif self._force_vector_dataset is not None:
+            self._force_dataset = self._force_vector_dataset
         else:
-            self._force_dataset = NepPlotData(force_array, group_list=self.atoms_num_list, title="force")
+            self._force_dataset = NepPlotData(force_array, group_list=1, title="force")
 
         # ----- virial (no stress) -----
         ref_v6 = np.vstack(
-            [s.nep_virial.astype(np.float32, copy=False).reshape(1, 6) if getattr(s, "has_virial", False) else np.full((1, 6), np.nan, dtype=np.float32) for s in structures],
-            dtype=np.float32,
+            [
+                np.asarray(s.nep_virial, dtype=np.float64).reshape(1, 6)
+                if getattr(s, "has_virial", False)
+                else np.full((1, 6), np.nan, dtype=np.float64)
+                for s in structures
+            ],
+            dtype=np.float64,
         )
-        pred_v6_list: list[npt.NDArray[np.float32]] = []
+        pred_v6_list: list[npt.NDArray[np.float64]] = []
         for s in structures:
             raw = getattr(s, "additional_fields", {}).get("TACE_virials", None)
-            arr = self._safe_float_array(raw)
+            arr = self._safe_float_array(raw, dtype=np.float64)
             if arr.size == 9:
-                v6 = arr[[0, 4, 8, 1, 5, 6]]
-                v6 = v6 / float(len(s) or 1)
+                v6 = arr[[0, 4, 8, 1, 5, 6]] / float(len(s) or 1)
             elif arr.size == 6:
                 v6 = arr / float(len(s) or 1)
             else:
-                v6 = np.full((6,), np.nan, dtype=np.float32)
-            pred_v6_list.append(np.asarray(v6, dtype=np.float32).reshape(1, 6))
-        pred_v6 = np.vstack(pred_v6_list, dtype=np.float32)
-        virial_array = concat_nep_dft_array(pred_v6, ref_v6)
+                v6 = np.full((6,), np.nan, dtype=np.float64)
+            pred_v6_list.append(np.asarray(v6, dtype=np.float64).reshape(1, 6))
+        pred_v6 = np.vstack(pred_v6_list, dtype=np.float64)
+        virial_array = np.asarray(
+            concat_nep_dft_array(pred_v6, ref_v6),
+            dtype=storage_dtype,
+        )
         self._virial_dataset = NepPlotData(virial_array, title="virial")
 
         # ----- optional magnetic force (mforce) -----
@@ -303,20 +346,32 @@ class TaceResultData(ResultData):
                 break
 
         if not has_mforce_all:
+            self._mforce_vector_dataset = None
             self._mforce_dataset = None
             return
 
         try:
-            storage_dtype = get_storage_float_dtype()
             ref_mf = np.vstack([self._extract_dft_mforce(s) for s in structures], dtype=storage_dtype)  # type: ignore[arg-type]
             pred_mf = np.vstack([self._extract_tace_mforce(s) for s in structures], dtype=storage_dtype)  # type: ignore[arg-type]
-            mforce_array = concat_nep_dft_array(pred_mf, ref_mf)
-            self._mforce_vector_dataset = NepPlotData(mforce_array, group_list=self.atoms_num_list, title="mforce")
+            mforce_array = np.asarray(
+                concat_nep_dft_array(pred_mf, ref_mf),
+                dtype=storage_dtype,
+            )
+            self._mforce_vector_dataset = NepPlotData(
+                mforce_array,
+                group_list=active_atoms_num,
+                title="mforce",
+            )
             if mforce_array.size != 0 and default_forces == ForcesMode.Norm:
-                mforce_array = aggregate_per_atom_to_structure(mforce_array, self.atoms_num_list, map_func=np.linalg.norm, axis=0)
-                self._mforce_dataset = NepPlotData(mforce_array, title="mforce")
+                norm_mforce_array = aggregate_per_atom_to_structure(
+                    mforce_array,
+                    active_atoms_num,
+                    map_func=np.linalg.norm,
+                    axis=0,
+                )
+                self._mforce_dataset = NepPlotData(norm_mforce_array, title="mforce")
             else:
-                self._mforce_dataset = NepPlotData(mforce_array, group_list=self.atoms_num_list, title="mforce")
+                self._mforce_dataset = self._mforce_vector_dataset
         except Exception:
             logger.debug(traceback.format_exc())
             self._mforce_vector_dataset = None

@@ -365,10 +365,12 @@ def export_descriptor_data(
     desc_rows = descriptor.convert_index(selected)
     descriptor_data = descriptor.all_data[desc_rows, :]
 
-    if energy is not None and getattr(energy, "num", 0) != 0:
+    if energy is not None and getattr(energy, "num", 0) != 0 and getattr(energy, "cols", 1) != 0:
         energy_rows = energy.convert_index(selected)
-        energy_data = energy.all_data[energy_rows, 1]
-        descriptor_data = np.column_stack((descriptor_data, energy_data))
+        x_cols = getattr(energy, "x_cols", 1)
+        energy_data = energy.all_data[energy_rows, x_cols]
+        if energy_data.size != 0:
+            descriptor_data = np.column_stack((descriptor_data, energy_data))
 
     with open(path, "w", encoding="utf8") as handle:
         np.savetxt(handle, descriptor_data, fmt="%.6g", delimiter="\t")

@@ -6,8 +6,15 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QProgressDialog, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import (
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QProgressDialog,
+    QVBoxLayout,
+    QWidget,
+)
 from loguru import logger
 from qfluentwidgets import MessageBox
 
@@ -38,6 +45,9 @@ from NepTrainKit.ui.widgets import (
 from NepTrainKit.ui.widgets.plot_stage_chrome import (
     OutlierCalloutPill,
     PlotStageHeaderBar,
+    PropertySparkCardStrip,
+    _build_fallback_spark_payloads,
+    _extract_xy_arrays,
     compute_fallback_dataset_metrics,
     normalize_range_mode,
     normalize_thumbnail_dock,
@@ -121,18 +131,37 @@ class NepResultPlotWidget(QWidget):
         self.stage_header.thumbnailDockRequested.connect(self._on_thumbnail_dock_requested)
         self._stage_layout.addWidget(self.stage_header, 0)
 
-        self.canvas_stage = _CanvasStageContainer(self.stage_frame)
+        self.stage_body = QWidget(self.stage_frame)
+        self.stage_body.setObjectName("plotStageBody")
+        self._body_grid = QGridLayout(self.stage_body)
+        self._body_grid.setContentsMargins(0, 0, 0, 0)
+        self._body_grid.setSpacing(0)
+
+        self.canvas_stage = _CanvasStageContainer(self.stage_body)
         self.canvas_stage.setObjectName("plotCanvasStage")
         self.canvas_stage.resized.connect(self._reposition_outlier_pill)
         self._layout = QHBoxLayout(self.canvas_stage)
-        self._layout.setContentsMargins(1, 1, 1, 1)
+        self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(0)
         self.canvas_stage.setLayout(self._layout)
-        self._stage_layout.addWidget(self.canvas_stage, 1)
+
+        self.spark_strip = PropertySparkCardStrip(self.stage_body, dock="bottom")
+        self.spark_strip.hide()
+        self.spark_strip.datasetActivated.connect(self._on_spark_card_activated)
+        self.spark_strip.pointPickRequested.connect(self._on_spark_point_pick_requested)
+
+        self._spark_dock = ""
+        self._apply_spark_strip_dock("bottom")
+        self._stage_layout.addWidget(self.stage_body, 1)
 
         self.outlier_pill = OutlierCalloutPill(self.canvas_stage)
         self.outlier_pill.hide()
         self.outlier_pill.rangeModeToggleRequested.connect(self._on_range_mode_requested)
+
+        self._spark_refresh_timer = QTimer(self)
+        self._spark_refresh_timer.setSingleShot(True)
+        self._spark_refresh_timer.setInterval(16)
+        self._spark_refresh_timer.timeout.connect(self._refresh_spark_strip)
 
         self._outer_layout.addWidget(self.stage_frame, 1)
 
@@ -291,6 +320,10 @@ class NepResultPlotWidget(QWidget):
             canvas.structureIndexChanged.connect(self.structureIndexChanged.emit)
         except (AttributeError, RuntimeError, TypeError):
             pass
+        try:
+            canvas.structureIndexChanged.connect(self._schedule_spark_strip_refresh)
+        except (AttributeError, RuntimeError, TypeError):
+            pass
         for signal_name in ("CurrentAxesChanged", "viewMetaChanged"):
             signal = getattr(canvas, signal_name, None)
             if signal is not None:
@@ -298,10 +331,20 @@ class NepResultPlotWidget(QWidget):
                     signal.connect(self.refresh_stage_chrome)
                 except (AttributeError, RuntimeError, TypeError):
                     pass
+        overlays_signal = getattr(canvas, "overlaysChanged", None)
+        if overlays_signal is not None:
+            try:
+                overlays_signal.connect(self._schedule_spark_strip_refresh)
+            except (AttributeError, RuntimeError, TypeError):
+                pass
 
     def _disconnect_canvas_signals(self, canvas) -> None:
         try:
             canvas.structureIndexChanged.disconnect(self.structureIndexChanged.emit)
+        except (AttributeError, RuntimeError, TypeError):
+            pass
+        try:
+            canvas.structureIndexChanged.disconnect(self._schedule_spark_strip_refresh)
         except (AttributeError, RuntimeError, TypeError):
             pass
         for signal_name in ("CurrentAxesChanged", "viewMetaChanged"):
@@ -311,16 +354,247 @@ class NepResultPlotWidget(QWidget):
                     signal.disconnect(self.refresh_stage_chrome)
                 except (AttributeError, RuntimeError, TypeError):
                     pass
+        overlays_signal = getattr(canvas, "overlaysChanged", None)
+        if overlays_signal is not None:
+            try:
+                overlays_signal.disconnect(self._schedule_spark_strip_refresh)
+            except (AttributeError, RuntimeError, TypeError):
+                pass
 
     @staticmethod
     def _enable_external_chrome(canvas) -> None:
-        """Ask the canvas to suppress its internal OpenGL main title/RMSE overlay."""
+        """Ask the canvas to suppress its internal OpenGL chrome and subplot thumbnails."""
         setter = getattr(canvas, "set_external_chrome_enabled", None)
         if callable(setter):
             try:
                 setter(True)
             except Exception:
                 pass
+        main_only_setter = getattr(canvas, "set_main_only_mode", None)
+        if callable(main_only_setter):
+            try:
+                main_only_setter(True)
+            except Exception:
+                pass
+
+    def _apply_spark_strip_dock(self, dock: str) -> None:
+        """Arrange ``canvas_stage`` and ``spark_strip`` in bottom or side dock positions."""
+        normalized = normalize_thumbnail_dock(dock)
+        grid = getattr(self, "_body_grid", None)
+        canvas_stage = getattr(self, "canvas_stage", None)
+        strip = getattr(self, "spark_strip", None)
+        if grid is None or canvas_stage is None or strip is None:
+            self._spark_dock = normalized
+            return
+        if normalized == getattr(self, "_spark_dock", "") and grid.indexOf(strip) >= 0:
+            strip.set_dock(normalized)
+            return
+
+        grid.removeWidget(canvas_stage)
+        grid.removeWidget(strip)
+        grid.setRowStretch(0, 0)
+        grid.setRowStretch(1, 0)
+        grid.setColumnStretch(0, 0)
+        grid.setColumnStretch(1, 0)
+
+        if normalized == "side":
+            grid.addWidget(canvas_stage, 0, 0)
+            grid.addWidget(strip, 0, 1)
+            grid.setRowStretch(0, 1)
+            grid.setColumnStretch(0, 1)
+            grid.setColumnStretch(1, 0)
+        else:
+            grid.addWidget(canvas_stage, 0, 0)
+            grid.addWidget(strip, 1, 0)
+            grid.setRowStretch(0, 1)
+            grid.setRowStretch(1, 0)
+            grid.setColumnStretch(0, 1)
+
+        self._spark_dock = normalized
+        strip.set_dock(normalized)
+
+    def _schedule_spark_strip_refresh(self, *_args) -> None:
+        """Coalesce rapid overlay/current-frame updates into a 16ms spark-card repaint."""
+        timer = getattr(self, "_spark_refresh_timer", None)
+        if timer is not None:
+            try:
+                timer.start()
+                return
+            except RuntimeError:
+                return
+        self._refresh_spark_strip()
+
+    def _refresh_spark_strip(self) -> None:
+        """Refresh the native Qt KPI spark-card strip from the active canvas."""
+        strip = getattr(self, "spark_strip", None)
+        if strip is None:
+            return
+        timer = getattr(self, "_spark_refresh_timer", None)
+        if timer is not None:
+            try:
+                if timer.isActive():
+                    timer.stop()
+            except RuntimeError:
+                pass
+
+        canvas = getattr(self, "canvas", None)
+        result_data = getattr(canvas, "nep_result_data", None) if canvas is not None else None
+        datasets = list(getattr(result_data, "datasets", None) or [])
+        if len(datasets) <= 1:
+            strip.clear()
+            strip.hide()
+            return
+
+        dock = normalize_thumbnail_dock(
+            getattr(canvas, "thumbnail_dock", getattr(self, "_spark_dock", "bottom"))
+        )
+        self._apply_spark_strip_dock(dock)
+
+        payloads = None
+        get_payloads = getattr(canvas, "get_spark_card_payloads", None)
+        if callable(get_payloads):
+            try:
+                payloads = get_payloads()
+            except Exception:
+                logger.debug(traceback.format_exc())
+                payloads = None
+        if not payloads:
+            payloads = _build_fallback_spark_payloads(canvas)
+
+        if not payloads or len(payloads) <= 1:
+            strip.clear()
+            strip.hide()
+            return
+
+        strip.update_payloads(payloads)
+        strip.show()
+
+    def _on_spark_card_activated(self, dataset_index: int) -> None:
+        """Promote a double-clicked spark card's dataset into the main plot."""
+        canvas = getattr(self, "canvas", None)
+        if canvas is None:
+            return
+        idx = int(dataset_index)
+        activate = getattr(canvas, "activate_dataset_by_index", None)
+        if callable(activate):
+            try:
+                activate(idx)
+            except Exception:
+                logger.debug(traceback.format_exc())
+        else:
+            axes_list = getattr(canvas, "axes_list", None) or []
+            set_axes = getattr(canvas, "set_current_axes", None)
+            if 0 <= idx < len(axes_list) and callable(set_axes):
+                try:
+                    set_axes(axes_list[idx])
+                except Exception:
+                    pass
+        self.refresh_stage_chrome()
+
+    def _fallback_pick_structure_in_dataset(
+        self,
+        canvas: Any,
+        dataset_index: int,
+        x0: float,
+        y0: float,
+        dx: float,
+        dy: float,
+    ) -> int | None:
+        """Pure-Python nearest-point fallback when ``canvas.pick_structure_in_dataset`` is absent."""
+        result_data = getattr(canvas, "nep_result_data", None)
+        datasets = list(getattr(result_data, "datasets", None) or [])
+        if not (0 <= dataset_index < len(datasets)):
+            return None
+        ds = datasets[dataset_index]
+
+        x_arr = None
+        y_arr = None
+        row_sidx = None
+        scale = 1
+
+        lookup_fn = getattr(canvas, "_overlay_position_lookup", None)
+        if callable(lookup_fn):
+            try:
+                lookup = lookup_fn(ds)
+                x_arr = lookup.get("x")
+                y_arr = lookup.get("y")
+                row_sidx = lookup.get("row_sidx")
+                scale = max(1, int(lookup.get("scale", 1) or 1))
+            except Exception:
+                x_arr = None
+
+        if x_arr is None or y_arr is None or row_sidx is None:
+            x_arr, y_arr = _extract_xy_arrays(ds)
+            if x_arr is None or y_arr is None or x_arr.size == 0:
+                return None
+            group_arr = getattr(ds, "group_array", None)
+            if group_arr is not None and getattr(group_arr, "now_data", None) is not None:
+                row_sidx = np.asarray(group_arr.now_data, dtype=np.int64).ravel()
+                cols = int(getattr(ds, "cols", 0) or 0)
+                scale = cols if (cols > 0 and row_sidx.size * cols == x_arr.size) else 1
+            elif getattr(ds, "structure_index", None) is not None:
+                row_sidx = np.asarray(ds.structure_index, dtype=np.int64).ravel()
+                scale = 1
+            else:
+                row_sidx = np.arange(min(x_arr.size, y_arr.size), dtype=np.int64)
+                scale = 1
+
+        n = min(int(x_arr.size), int(y_arr.size))
+        if n == 0 or row_sidx.size == 0:
+            return None
+        xv = np.asarray(x_arr[:n], dtype=np.float64)
+        yv = np.asarray(y_arr[:n], dtype=np.float64)
+        safe_dx = max(abs(float(dx)), 1e-12)
+        safe_dy = max(abs(float(dy)), 1e-12)
+        mask = (
+            (xv > -10000)
+            & np.isfinite(xv)
+            & np.isfinite(yv)
+            & (np.abs(xv - x0) <= safe_dx)
+            & (np.abs(yv - y0) <= safe_dy)
+        )
+        if not np.any(mask):
+            return None
+        cand_idx = np.flatnonzero(mask)
+        dist2 = ((xv[cand_idx] - x0) / safe_dx) ** 2 + ((yv[cand_idx] - y0) / safe_dy) ** 2
+        nearest = int(np.argmin(dist2))
+        if float(dist2[nearest]) > 1.0:
+            return None
+        point_index = int(cand_idx[nearest])
+        row_index = point_index // scale if scale > 1 else point_index
+        if row_index >= row_sidx.size:
+            return None
+        struct_index = int(row_sidx[row_index])
+        canvas_sig = getattr(canvas, "structureIndexChanged", None)
+        if canvas_sig is not None and callable(getattr(canvas_sig, "emit", None)):
+            canvas_sig.emit(struct_index)
+        else:
+            self.structureIndexChanged.emit(struct_index)
+        return struct_index
+
+    def _on_spark_point_pick_requested(
+        self,
+        dataset_index: int,
+        x0: float,
+        y0: float,
+        dx: float,
+        dy: float,
+    ) -> None:
+        """Pick the nearest structure in a spark card without switching the main plot."""
+        canvas = getattr(self, "canvas", None)
+        if canvas is None:
+            return
+        idx = int(dataset_index)
+        picker = getattr(canvas, "pick_structure_in_dataset", None)
+        if callable(picker):
+            try:
+                picker(idx, float(x0), float(y0), float(dx), float(dy))
+            except Exception:
+                logger.debug(traceback.format_exc())
+            return
+        self._fallback_pick_structure_in_dataset(
+            canvas, idx, float(x0), float(y0), float(dx), float(dy)
+        )
 
     def _reposition_outlier_pill(self) -> None:
         """Keep the floating outlier callout anchored cleanly inside the stage."""
@@ -361,10 +635,11 @@ class NepResultPlotWidget(QWidget):
         return datasets[0]
 
     def refresh_stage_chrome(self) -> None:
-        """Synchronize the Qt plot stage header and floating outlier pill with the canvas."""
+        """Synchronize the Qt plot stage header, floating outlier pill, and spark-card strip."""
         header = getattr(self, "stage_header", None)
         pill = getattr(self, "outlier_pill", None)
-        if header is None and pill is None:
+        strip = getattr(self, "spark_strip", None)
+        if header is None and pill is None and strip is None:
             return
 
         canvas = getattr(self, "canvas", None)
@@ -376,6 +651,9 @@ class NepResultPlotWidget(QWidget):
                 header.hide()
             if pill is not None:
                 pill.update_summary(None, has_dataset=False)
+            if strip is not None:
+                strip.clear()
+                strip.hide()
             return
 
         active_dataset = self._active_canvas_dataset(canvas)
@@ -424,6 +702,9 @@ class NepResultPlotWidget(QWidget):
             if not pill.isHidden():
                 pill.position_in_parent()
 
+        if strip is not None:
+            self._refresh_spark_strip()
+
     def _on_range_mode_requested(self, mode: str) -> None:
         """Apply a Smart Focus / Full Range request from the header or outlier pill."""
         normalized = normalize_range_mode(mode)
@@ -464,6 +745,7 @@ class NepResultPlotWidget(QWidget):
         header = getattr(self, "stage_header", None)
         if header is not None:
             header.set_thumbnail_dock(normalized)
+        self._apply_spark_strip_dock(normalized)
         self.refresh_stage_chrome()
 
     def swith_canvas(self, canvas_type: CanvasMode = CanvasMode.VISPY, dataset=None, preserve_state=False) -> bool:

@@ -7,14 +7,23 @@ status-bar frame counts or toolbar max-error actions.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import re
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QFontDatabase
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFontDatabase,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPen,
+)
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QButtonGroup,
     QFrame,
     QHBoxLayout,
@@ -22,6 +31,7 @@ from PySide6.QtWidgets import (
     QLayout,
     QPushButton,
     QSizePolicy,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -536,16 +546,18 @@ class PlotStageHeaderBar(QFrame):
         mono_family = _monospace_font_family()
         self.rmse_chip = QLabel(self.metrics_container)
         self.rmse_chip.setObjectName("plotRmseChip")
+        self.rmse_chip.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.rmse_chip.setFixedHeight(24)
         self.rmse_chip.setStyleSheet(
             f"QLabel#plotRmseChip {{"
             f" background-color: {palette.ACCENT_SOFT};"
             f" border: 1px solid {palette.ACCENT_BORDER};"
-            f" border-radius: 11px;"
+            f" border-radius: 6px;"
             f" color: {palette.ACCENT_PRESSED};"
             f" font-family: {mono_family};"
             f" font-size: 11px;"
             f" font-weight: 700;"
-            f" padding: 2px 8px;"
+            f" padding: 0 8px;"
             f"}}"
         )
         metrics_layout.addWidget(self.rmse_chip)
@@ -553,20 +565,24 @@ class PlotStageHeaderBar(QFrame):
         neutral_chip_style = (
             f" background-color: {palette.SURFACE_SUBTLE};"
             f" border: 1px solid {palette.BORDER};"
-            f" border-radius: 11px;"
+            f" border-radius: 6px;"
             f" color: {palette.TEXT_PRIMARY};"
             f" font-family: {mono_family};"
             f" font-size: 11px;"
             f" font-weight: 500;"
-            f" padding: 2px 8px;"
+            f" padding: 0 8px;"
         )
         self.mae_chip = QLabel(self.metrics_container)
         self.mae_chip.setObjectName("plotMaeChip")
+        self.mae_chip.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.mae_chip.setFixedHeight(24)
         self.mae_chip.setStyleSheet(f"QLabel#plotMaeChip {{{neutral_chip_style}}}")
         metrics_layout.addWidget(self.mae_chip)
 
         self.r2_chip = QLabel(self.metrics_container)
         self.r2_chip.setObjectName("plotR2Chip")
+        self.r2_chip.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.r2_chip.setFixedHeight(24)
         self.r2_chip.setStyleSheet(f"QLabel#plotR2Chip {{{neutral_chip_style}}}")
         metrics_layout.addWidget(self.r2_chip)
 
@@ -925,6 +941,7 @@ class OutlierCalloutPill(QPushButton):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("outlierCalloutPill")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setFixedHeight(26)
@@ -950,11 +967,11 @@ class OutlierCalloutPill(QPushButton):
                 f"QPushButton#outlierCalloutPill {{"
                 f" background-color: {palette.ACCENT_SOFT};"
                 f" border: 1px solid {palette.ACCENT_BORDER};"
-                f" border-radius: 13px;"
+                f" border-radius: 8px;"
                 f" color: {palette.ACCENT_PRESSED};"
                 f" font-size: 11.5px;"
                 f" font-weight: 600;"
-                f" padding: 0 12px;"
+                f" padding: 0 11px;"
                 f"}}"
                 f"QPushButton#outlierCalloutPill:hover {{"
                 f" background-color: {palette.SURFACE_ACTIVE};"
@@ -972,11 +989,11 @@ class OutlierCalloutPill(QPushButton):
             f"QPushButton#outlierCalloutPill {{"
             f" background-color: {palette.WARNING_SOFT};"
             f" border: 1px solid {palette.WARNING_BORDER};"
-            f" border-radius: 13px;"
+            f" border-radius: 8px;"
             f" color: {palette.WARNING_STRONG};"
             f" font-size: 11.5px;"
             f" font-weight: 700;"
-            f" padding: 0 12px;"
+            f" padding: 0 11px;"
             f"}}"
             f"QPushButton#outlierCalloutPill:hover {{"
             f" background-color: {palette.WARNING_SOFT};"
@@ -1058,7 +1075,7 @@ class OutlierCalloutPill(QPushButton):
         self.show()
         self.position_in_parent()
 
-    def position_in_parent(self, inset_x: int = 86, inset_y: int = 26) -> None:
+    def position_in_parent(self, inset_x: int = 70, inset_y: int = 16) -> None:
         """Anchor the pill inside the top-left of the main plot, clear of axis labels."""
         parent = self.parentWidget()
         if parent is None:
@@ -1080,3 +1097,1322 @@ class OutlierCalloutPill(QPushButton):
             y = max(8, parent_h - height - 8)
         self.setGeometry(x, y, width, height)
         self.raise_()
+
+
+# ---------------------------------------------------------------------------
+# Native HiDPI Qt KPI Spark-Cards (PropertySparkCard & PropertySparkCardStrip)
+# ---------------------------------------------------------------------------
+
+_SPARK_VECTOR_LIMIT = 1500
+_SPARK_RASTER_SAMPLE_LIMIT = 262144
+_SPARK_OVERLAY_VECTOR_LIMIT = 1000
+_SPARK_OVERLAY_SAMPLE_LIMIT = 131072
+_SPARK_CURRENT_DOT_LIMIT = 48
+
+_BASE_CIRCULAR_KERNEL_5X5: tuple[tuple[int, int, float], ...] = (
+    (0, 0, 1.0),
+    (-1, 0, 0.76),
+    (1, 0, 0.76),
+    (0, -1, 0.76),
+    (0, 1, 0.76),
+    (-1, -1, 0.45),
+    (-1, 1, 0.45),
+    (1, -1, 0.45),
+    (1, 1, 0.45),
+    (-2, 0, 0.22),
+    (2, 0, 0.22),
+    (0, -2, 0.22),
+    (0, 2, 0.22),
+)
+
+_OVERLAY_CIRCULAR_KERNEL_3X3: tuple[tuple[int, int, float], ...] = (
+    (0, 0, 1.0),
+    (-1, 0, 0.62),
+    (1, 0, 0.62),
+    (0, -1, 0.62),
+    (0, 1, 0.62),
+    (-1, -1, 0.24),
+    (-1, 1, 0.24),
+    (1, -1, 0.24),
+    (1, 1, 0.24),
+)
+
+_SPARK_CARD_TITLES: dict[str, str] = {
+    "descriptor": "Descriptor",
+    "energy": "Energy",
+    "force": "Force",
+    "virial": "Virial",
+    "stress": "Stress",
+    "mforce": "MForce",
+    "spin": "Spin",
+    "bec": "BEC",
+    "dipole": "Dipole",
+    "polar diag": "Polar Diag",
+    "polar nodiag": "Polar NoDiag",
+    "polarizability": "Polar",
+}
+
+_EMPTY_POS_2D = np.empty((0, 2), dtype=np.float32)
+_EMPTY_1D = np.empty(0, dtype=np.float32)
+
+
+def _spark_card_title(metrics: Mapping[str, Any] | None, raw_title: str) -> str:
+    """Resolve the concise left-aligned card title for a spark card."""
+    title = str(raw_title or (metrics.get("title") if isinstance(metrics, Mapping) else "") or "").strip()
+    display = str((metrics.get("display_title") if isinstance(metrics, Mapping) else "") or "").strip()
+    key = title.lower()
+    canonical = _SPARK_CARD_TITLES.get(key)
+    if canonical is not None:
+        if not display or display.lower() in {key, canonical.lower()}:
+            return canonical
+        return display
+    return _humanize_plot_title(title, display)
+
+
+def _compact_spark_badge_text(metrics: Mapping[str, Any] | None, raw_title: str) -> str:
+    """Format the compact right-aligned badge string on a KPI spark card."""
+    title = str(raw_title or (metrics.get("title") if isinstance(metrics, Mapping) else "") or "").strip()
+    if title.lower() == "descriptor":
+        return "PCA"
+    if not isinstance(metrics, Mapping):
+        return ""
+    if not bool(metrics.get("has_metrics", False)):
+        return ""
+    cleaned = _clean_metric_value(metrics.get("rmse_text"))
+    if not cleaned:
+        return ""
+    compact = re.sub(r"/atom\b", "/at", cleaned)
+    compact = compact.replace("(m.a.u./at)", "m.a.u./at").replace("(a.u./at)", "a.u./at")
+    return compact.strip()
+
+
+def _normalize_range_pair(rng: Any) -> tuple[float, float]:
+    """Normalize a 2-element axis range into finite ordered ``(lo, hi)`` bounds."""
+    try:
+        lo = float(rng[0])
+        hi = float(rng[1])
+    except Exception:
+        return (0.0, 1.0)
+    if not (np.isfinite(lo) and np.isfinite(hi)):
+        return (0.0, 1.0)
+    if hi < lo:
+        lo, hi = hi, lo
+    if hi - lo <= 1e-12:
+        pad = max(abs(lo) * 0.05, 0.5)
+        return (lo - pad, hi + pad)
+    return (lo, hi)
+
+
+def _fallback_data_range(
+    x: np.ndarray,
+    y: np.ndarray,
+    parity_mode: bool,
+    range_mode: str = "smart",
+) -> tuple[list[float], list[float]]:
+    """Compute finite view bounds for fallback spark payloads when canvas cache is absent."""
+    del range_mode
+    n = min(int(x.size), int(y.size))
+    if n == 0:
+        return [0.0, 1.0], [0.0, 1.0]
+    xv = x[:n]
+    yv = y[:n]
+    mask = (xv > -10000) & np.isfinite(xv) & np.isfinite(yv)
+    if not np.any(mask):
+        return [0.0, 1.0], [0.0, 1.0]
+    vx = xv[mask]
+    vy = yv[mask]
+    xmin, xmax = float(np.min(vx)), float(np.max(vx))
+    ymin, ymax = float(np.min(vy)), float(np.max(vy))
+    if parity_mode:
+        lo = min(xmin, ymin)
+        hi = max(xmax, ymax)
+        span = hi - lo
+        pad = span * 0.03 if (np.isfinite(span) and span > 0.0) else max(abs(lo) * 0.03, 0.5)
+        bounds = [lo - pad, hi + pad]
+        return bounds, list(bounds)
+    xspan = xmax - xmin
+    yspan = ymax - ymin
+    xpad = xspan * 0.03 if (np.isfinite(xspan) and xspan > 0.0) else max(abs(xmin) * 0.03, 0.5)
+    ypad = yspan * 0.03 if (np.isfinite(yspan) and yspan > 0.0) else max(abs(ymin) * 0.03, 0.5)
+    return [xmin - xpad, xmax + xpad], [ymin - ypad, ymax + ypad]
+
+
+def _index_set_signature(indices: set[int]) -> tuple[int, int, int, int]:
+    """Build a fast deterministic content signature for a structure-index set."""
+    n = len(indices)
+    if n == 0:
+        return (0, 0, 0, 0)
+    return (n, min(indices), max(indices), sum(indices))
+
+
+def _extract_positions_for_structure_indices(dataset: Any, indices: set[int]) -> np.ndarray:
+    """Extract ``(M, 2)`` coordinates for ``indices`` from a dataset without VisPy cache."""
+    if dataset is None or not indices:
+        return _EMPTY_POS_2D
+    try:
+        idx_arr = np.fromiter(indices, dtype=np.int64)
+        convert = getattr(dataset, "convert_index", None)
+        all_data = getattr(dataset, "all_data", None)
+        x_cols = getattr(dataset, "x_cols", None)
+        y_cols = getattr(dataset, "y_cols", None)
+        if callable(convert) and all_data is not None and x_cols is not None and y_cols is not None:
+            row_idx = np.asarray(convert(idx_arr), dtype=np.int64).ravel()
+            if row_idx.size == 0:
+                return _EMPTY_POS_2D
+            data_obj = getattr(dataset, "data", None)
+            mask_arr = getattr(data_obj, "mask_array", None)
+            if mask_arr is not None:
+                mask = np.asarray(mask_arr, dtype=bool).ravel()
+                valid = (row_idx >= 0) & (row_idx < mask.size)
+                row_idx = row_idx[valid]
+                row_idx = row_idx[mask[row_idx]]
+            if row_idx.size == 0:
+                return _EMPTY_POS_2D
+            rows = np.asarray(all_data)[row_idx]
+            x_slice = y_cols if bool(getattr(dataset, "prediction_only", False)) else x_cols
+            px = rows[:, x_slice].ravel()
+            py = rows[:, y_cols].ravel()
+            return np.column_stack([px, py]).astype(np.float32, copy=False)
+    except Exception:
+        pass
+
+    try:
+        x_vals, y_vals = _extract_xy_arrays(dataset)
+        if x_vals is None or y_vals is None or x_vals.size == 0:
+            return _EMPTY_POS_2D
+        sidx = getattr(dataset, "structure_index", None)
+        if sidx is None:
+            group_arr = getattr(dataset, "group_array", None)
+            sidx = getattr(group_arr, "now_data", None) if group_arr is not None else None
+        if sidx is None:
+            return _EMPTY_POS_2D
+        sidx_arr = np.asarray(sidx, dtype=np.int64).ravel()
+        cols = int(getattr(dataset, "cols", 0) or 0)
+        if cols > 1 and sidx_arr.size * cols == x_vals.size:
+            sidx_arr = np.repeat(sidx_arr, cols)
+        count = min(x_vals.size, y_vals.size, sidx_arr.size)
+        if count == 0:
+            return _EMPTY_POS_2D
+        mask = np.isin(sidx_arr[:count], np.fromiter(indices, dtype=np.int64))
+        if not np.any(mask):
+            return _EMPTY_POS_2D
+        return np.column_stack([x_vals[:count][mask], y_vals[:count][mask]]).astype(np.float32, copy=False)
+    except Exception:
+        return _EMPTY_POS_2D
+
+
+def _extract_current_positions_fallback(dataset: Any, structure_index: int | None) -> tuple[np.ndarray, np.ndarray]:
+    """Extract ``(cx, cy)`` arrays for the active structure index without VisPy cache."""
+    if dataset is None or structure_index is None:
+        return (_EMPTY_1D, _EMPTY_1D)
+    pos = _extract_positions_for_structure_indices(dataset, {int(structure_index)})
+    if pos.size == 0:
+        return (_EMPTY_1D, _EMPTY_1D)
+    return (pos[:, 0], pos[:, 1])
+
+
+def _build_fallback_spark_payloads(canvas: Any) -> list[dict[str, Any]]:
+    """Build ``get_spark_card_payloads()``-compatible dicts directly from ``canvas``.
+
+    Used automatically when ``canvas`` is a test stub, placeholder, or legacy
+    canvas that does not implement ``get_spark_card_payloads()``.
+    """
+    if canvas is None:
+        return []
+    result_data = getattr(canvas, "nep_result_data", None)
+    datasets = list(getattr(result_data, "datasets", None) or [])
+    if not datasets:
+        return []
+
+    active_index: int | None = None
+    get_active = getattr(canvas, "get_active_dataset_index", None)
+    if callable(get_active):
+        try:
+            raw_idx = get_active()
+            if raw_idx is not None:
+                active_index = int(raw_idx)
+        except Exception:
+            active_index = None
+    if active_index is None:
+        current_axes = getattr(canvas, "current_axes", None)
+        get_axes_ds = getattr(canvas, "get_axes_dataset", None)
+        if current_axes is not None and callable(get_axes_ds):
+            try:
+                active_ds = get_axes_ds(current_axes)
+                for i, ds in enumerate(datasets):
+                    if ds is active_ds:
+                        active_index = i
+                        break
+            except Exception:
+                pass
+    if active_index is None or not (0 <= active_index < len(datasets)):
+        active_index = 0
+
+    range_mode = normalize_range_mode(getattr(canvas, "range_mode", "smart"))
+    selected = {int(i) for i in (getattr(result_data, "select_index", None) or ())}
+    reject_raw = {int(i) for i in (getattr(result_data, "reject_index", None) or ())}
+    display_reject = reject_raw - selected if selected else reject_raw
+    search = {int(i) for i in (getattr(canvas, "_search_highlight_indices", None) or ())}
+    loaded: set[int] = set()
+    loaded_by_plot = getattr(canvas, "_loaded_by_plot", None)
+    if isinstance(loaded_by_plot, Mapping):
+        for bucket in loaded_by_plot.values():
+            if bucket:
+                loaded.update(int(i) for i in bucket)
+
+    raw_struct_idx = getattr(canvas, "structure_index", None)
+    structure_index = int(raw_struct_idx) if raw_struct_idx is not None else None
+    selection_sig = (
+        _index_set_signature(selected),
+        _index_set_signature(search),
+        _index_set_signature(loaded),
+        _index_set_signature(display_reject),
+    )
+    overlay_sig = (*selection_sig, structure_index)
+
+    gpu_cache = getattr(canvas, "_dataset_cache", None)
+    has_gpu_cache = (
+        gpu_cache is not None
+        and callable(getattr(gpu_cache, "arrays", None))
+        and callable(getattr(gpu_cache, "active_indices", None))
+        and callable(getattr(gpu_cache, "dataset_range", None))
+    )
+    overlay_lookup_fn = getattr(canvas, "_overlay_positions_for_indices", None)
+    get_metrics_fn = getattr(canvas, "get_dataset_metrics", None)
+
+    payloads: list[dict[str, Any]] = []
+    for idx, ds in enumerate(datasets):
+        raw_title = str(getattr(ds, "title", "") or "").strip()
+        parity_mode = bool(getattr(ds, "parity_mode", raw_title.lower() != "descriptor"))
+
+        metrics = None
+        if callable(get_metrics_fn):
+            try:
+                metrics = get_metrics_fn(ds)
+            except TypeError:
+                metrics = None
+            except Exception:
+                metrics = None
+        if not isinstance(metrics, Mapping) or (
+            not metrics.get("title") and not metrics.get("display_title")
+        ):
+            metrics = compute_fallback_dataset_metrics(ds)
+        else:
+            metrics = dict(metrics)
+
+        active_indices: np.ndarray | None = None
+        if has_gpu_cache:
+            try:
+                x_arr, y_arr, _sidx = gpu_cache.arrays(ds)
+                active_indices = gpu_cache.active_indices(ds)
+                x_range, y_range = gpu_cache.dataset_range(ds, parity_mode, range_mode)
+            except Exception:
+                x_arr, y_arr = _extract_xy_arrays(ds)
+                x_arr = _EMPTY_1D if x_arr is None else x_arr
+                y_arr = _EMPTY_1D if y_arr is None else y_arr
+                x_range, y_range = _fallback_data_range(x_arr, y_arr, parity_mode, range_mode)
+        else:
+            x_arr, y_arr = _extract_xy_arrays(ds)
+            x_arr = _EMPTY_1D if x_arr is None else x_arr
+            y_arr = _EMPTY_1D if y_arr is None else y_arr
+            x_range, y_range = _fallback_data_range(x_arr, y_arr, parity_mode, range_mode)
+
+        data_obj = getattr(ds, "data", None)
+        version_key = (
+            id(ds),
+            getattr(data_obj, "version", 0),
+            int(getattr(ds, "_plot_coord_version", getattr(ds, "_content_version", 0)) or 0),
+            range_mode,
+            tuple(float(v) for v in x_range),
+            tuple(float(v) for v in y_range),
+            int(x_arr.size),
+            0 if active_indices is None else int(len(active_indices)),
+        )
+
+        if callable(overlay_lookup_fn):
+            def _make_lazy(target_ds: Any, target_set: set[int]):
+                if not target_set:
+                    return _EMPTY_POS_2D
+                return lambda d=target_ds, s=frozenset(target_set): overlay_lookup_fn(d, set(s))
+        else:
+            def _make_lazy(target_ds: Any, target_set: set[int]):
+                if not target_set:
+                    return _EMPTY_POS_2D
+                return lambda d=target_ds, s=frozenset(target_set): _extract_positions_for_structure_indices(d, set(s))
+
+        if structure_index is not None:
+            if callable(overlay_lookup_fn):
+                try:
+                    cpos = overlay_lookup_fn(ds, {structure_index})
+                    current_pos = (cpos[:, 0], cpos[:, 1]) if cpos.size else (_EMPTY_1D, _EMPTY_1D)
+                except Exception:
+                    current_pos = _extract_current_positions_fallback(ds, structure_index)
+            else:
+                current_pos = _extract_current_positions_fallback(ds, structure_index)
+        else:
+            current_pos = (_EMPTY_1D, _EMPTY_1D)
+
+        payloads.append(
+            {
+                "dataset_index": idx,
+                "dataset": ds,
+                "active": idx == active_index,
+                "metrics": metrics,
+                "x": x_arr,
+                "y": y_arr,
+                "active_indices": active_indices,
+                "x_range": list(x_range),
+                "y_range": list(y_range),
+                "parity_mode": parity_mode,
+                "version_key": version_key,
+                "selected_pos": _make_lazy(ds, selected),
+                "search_pos": _make_lazy(ds, search),
+                "loaded_pos": _make_lazy(ds, loaded),
+                "reject_pos": _make_lazy(ds, display_reject),
+                "current_pos": current_pos,
+                "selection_signature": selection_sig,
+                "overlay_signature": overlay_sig,
+            }
+        )
+    return payloads
+
+
+def _resolve_overlay_positions(value: Any) -> np.ndarray:
+    """Resolve a lazy callable or ndarray overlay field into an ``(M, 2)`` float32 array."""
+    if value is None:
+        return _EMPTY_POS_2D
+    if callable(value):
+        try:
+            value = value()
+        except Exception:
+            return _EMPTY_POS_2D
+    if value is None:
+        return _EMPTY_POS_2D
+    if isinstance(value, tuple) and len(value) == 2:
+        ax = np.asarray(value[0], dtype=np.float32).ravel()
+        ay = np.asarray(value[1], dtype=np.float32).ravel()
+        n = min(ax.size, ay.size)
+        if n == 0:
+            return _EMPTY_POS_2D
+        return np.column_stack([ax[:n], ay[:n]]).astype(np.float32, copy=False)
+    arr = np.asarray(value, dtype=np.float32)
+    if arr.ndim == 2 and arr.shape[0] > 0 and arr.shape[1] >= 2:
+        return arr[:, :2]
+    return _EMPTY_POS_2D
+
+
+def _resolve_current_positions(value: Any) -> tuple[np.ndarray, np.ndarray]:
+    """Resolve ``current_pos`` from ``(cx, cy)`` tuple or ``(M, 2)`` ndarray defensively."""
+    if value is None:
+        return (_EMPTY_1D, _EMPTY_1D)
+    if callable(value):
+        try:
+            value = value()
+        except Exception:
+            return (_EMPTY_1D, _EMPTY_1D)
+    if value is None:
+        return (_EMPTY_1D, _EMPTY_1D)
+    if isinstance(value, np.ndarray):
+        if value.ndim == 2 and value.shape[0] > 0 and value.shape[1] >= 2:
+            return (
+                np.asarray(value[:, 0], dtype=np.float64).ravel(),
+                np.asarray(value[:, 1], dtype=np.float64).ravel(),
+            )
+        return (_EMPTY_1D, _EMPTY_1D)
+    if isinstance(value, tuple) and len(value) == 2:
+        cx = np.asarray(value[0], dtype=np.float64).ravel()
+        cy = np.asarray(value[1], dtype=np.float64).ravel()
+        n = min(cx.size, cy.size)
+        if n == 0:
+            return (_EMPTY_1D, _EMPTY_1D)
+        return (cx[:n], cy[:n])
+    arr = np.asarray(value, dtype=np.float64)
+    if arr.ndim == 2 and arr.shape[0] > 0 and arr.shape[1] >= 2:
+        return (arr[:, 0].ravel(), arr[:, 1].ravel())
+    return (_EMPTY_1D, _EMPTY_1D)
+
+
+def _overlay_signature_without_current(payload: Mapping[str, Any]) -> Any:
+    """Derive a cache key for static overlays that ignores ``structure_index`` changes."""
+    sel_sig = payload.get("selection_signature")
+    if sel_sig is not None:
+        return sel_sig
+    ov_sig = payload.get("overlay_signature")
+    if ov_sig is not None:
+        if isinstance(ov_sig, tuple):
+            if len(ov_sig) >= 5:
+                return ov_sig[:-1]
+            if len(ov_sig) == 2 and isinstance(ov_sig[0], tuple):
+                return ov_sig[0]
+        return ov_sig
+
+    # Minimal dict fallback without explicit signature: fingerprint non-callable arrays.
+    parts = []
+    for key in ("selected_pos", "search_pos", "loaded_pos", "reject_pos"):
+        val = payload.get(key)
+        if val is None:
+            parts.append(0)
+        elif callable(val):
+            parts.append(("callable", id(val)))
+        else:
+            arr = np.asarray(val)
+            parts.append(
+                (
+                    arr.shape,
+                    int(arr.ctypes.data) if arr.size else 0,
+                    float(arr.flat[0]) if arr.size else 0.0,
+                    float(arr.flat[-1]) if arr.size else 0.0,
+                )
+            )
+    return tuple(parts)
+
+
+def _splat_circular_kernel(
+    alpha_grid: np.ndarray,
+    kernel: tuple[tuple[int, int, float], ...],
+    pad: int,
+) -> np.ndarray:
+    """Splat a 2D float32 alpha grid with a circular radial weight kernel via max-blend."""
+    h, w = alpha_grid.shape
+    padded = np.pad(alpha_grid, pad, mode="constant")
+    out = alpha_grid.copy()
+    for dr, dc, weight in kernel:
+        if dr == 0 and dc == 0:
+            continue
+        r0 = pad + dr
+        c0 = pad + dc
+        np.maximum(out, padded[r0 : r0 + h, c0 : c0 + w] * weight, out=out)
+    return out
+
+
+def _render_base_scatter_qimage(
+    x: np.ndarray,
+    y: np.ndarray,
+    active_indices: np.ndarray | None,
+    x_range: tuple[float, float],
+    y_range: tuple[float, float],
+    logical_w: int,
+    logical_h: int,
+    dpr: float,
+) -> QImage:
+    """Render cached HiDPI base scatter QImage (vector <= 1500 pts, 5x5 circular kernel > 1500)."""
+    pw = max(1, int(logical_w))
+    ph = max(1, int(logical_h))
+    scale = max(1.0, float(dpr))
+    img_w = max(1, int(round(pw * scale)))
+    img_h = max(1, int(round(ph * scale)))
+
+    x_min, x_max = x_range
+    y_min, y_max = y_range
+    x_span = x_max - x_min
+    y_span = y_max - y_min
+
+    x_arr = np.asarray(x).reshape(-1)
+    y_arr = np.asarray(y).reshape(-1)
+    if active_indices is None:
+        n_active = min(int(x_arr.size), int(y_arr.size))
+    else:
+        act_arr = np.asarray(active_indices, dtype=np.int64).reshape(-1)
+        n_active = int(act_arr.size)
+
+    if n_active == 0 or not (np.isfinite(x_span) and np.isfinite(y_span) and x_span > 0.0 and y_span > 0.0):
+        empty = QImage(img_w, img_h, QImage.Format.Format_RGBA8888)
+        empty.setDevicePixelRatio(scale)
+        empty.fill(Qt.GlobalColor.transparent)
+        return empty
+
+    if n_active <= _SPARK_VECTOR_LIMIT:
+        if active_indices is None:
+            ax = x_arr[:n_active]
+            ay = y_arr[:n_active]
+        else:
+            ax = x_arr[act_arr]
+            ay = y_arr[act_arr]
+        mask = (ax > -10000) & np.isfinite(ax) & np.isfinite(ay)
+        img = QImage(img_w, img_h, QImage.Format.Format_ARGB32_Premultiplied)
+        img.setDevicePixelRatio(scale)
+        img.fill(Qt.GlobalColor.transparent)
+        if not np.any(mask):
+            return img
+
+        vx = np.asarray(ax[mask], dtype=np.float64)
+        vy = np.asarray(ay[mask], dtype=np.float64)
+        u = ((vx - x_min) / x_span) * pw
+        v = ((y_max - vy) / y_span) * ph
+        in_view = (u >= -2.5) & (u <= pw + 2.5) & (v >= -2.5) & (v <= ph + 2.5)
+        if not np.any(in_view):
+            return img
+
+        painter = QPainter(img)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setBrush(QBrush(QColor(2, 132, 199, int(round(0.32 * 255)))))
+            painter.setPen(QPen(QColor(3, 105, 161, int(round(0.58 * 255))), 0.6))
+            for px, py in zip(u[in_view], v[in_view]):
+                painter.drawEllipse(QPointF(float(px), float(py)), 1.8, 1.8)
+        finally:
+            painter.end()
+        return img
+
+    # Fast strided 2D bincount + smooth 5x5 circular radial kernel rasterizer.
+    step = max(1, n_active // _SPARK_RASTER_SAMPLE_LIMIT)
+    if active_indices is None:
+        sx = x_arr[:n_active:step]
+        sy = y_arr[:n_active:step]
+    else:
+        sampled = act_arr[::step]
+        sx = x_arr[sampled]
+        sy = y_arr[sampled]
+
+    mask = (sx > -10000) & np.isfinite(sx) & np.isfinite(sy)
+    if not np.any(mask):
+        empty = QImage(img_w, img_h, QImage.Format.Format_RGBA8888)
+        empty.setDevicePixelRatio(scale)
+        empty.fill(Qt.GlobalColor.transparent)
+        return empty
+
+    vx = np.asarray(sx[mask], dtype=np.float64)
+    vy = np.asarray(sy[mask], dtype=np.float64)
+    px = np.floor(((vx - x_min) / x_span) * (img_w - 1) + 0.5).astype(np.int64)
+    py = np.floor(((y_max - vy) / y_span) * (img_h - 1) + 0.5).astype(np.int64)
+    in_bounds = (px >= 0) & (px < img_w) & (py >= 0) & (py < img_h)
+    if not np.any(in_bounds):
+        empty = QImage(img_w, img_h, QImage.Format.Format_RGBA8888)
+        empty.setDevicePixelRatio(scale)
+        empty.fill(Qt.GlobalColor.transparent)
+        return empty
+
+    flat = py[in_bounds] * img_w + px[in_bounds]
+    counts = np.bincount(flat, minlength=img_w * img_h).reshape(img_h, img_w)
+    occ = counts > 0
+    alpha = np.zeros((img_h, img_w), dtype=np.float32)
+    occ_counts = counts[occ].astype(np.float32)
+    log_counts = np.log1p(occ_counts)
+    denom = max(4.5, float(np.max(log_counts)))
+    alpha[occ] = np.clip(0.28 + 0.52 * (log_counts / denom), 0.28, 0.80)
+
+    splatted = _splat_circular_kernel(alpha, _BASE_CIRCULAR_KERNEL_5X5, pad=2)
+    rgba = np.zeros((img_h, img_w, 4), dtype=np.uint8)
+    rgba[..., 0] = 2
+    rgba[..., 1] = 132
+    rgba[..., 2] = 199
+    rgba[..., 3] = np.clip(splatted * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    img = QImage(rgba.data, img_w, img_h, img_w * 4, QImage.Format.Format_RGBA8888).copy()
+    img.setDevicePixelRatio(scale)
+    return img
+
+
+def _render_overlay_qimage(
+    layers: Sequence[tuple[np.ndarray, str]],
+    x_range: tuple[float, float],
+    y_range: tuple[float, float],
+    logical_w: int,
+    logical_h: int,
+    dpr: float,
+) -> QImage | None:
+    """Render cached HiDPI overlay QImage (1.8px circles < 1000 pts, 3x3 circular kernel >= 1000)."""
+    non_empty = [(pos, color) for pos, color in layers if pos is not None and pos.size > 0]
+    if not non_empty:
+        return None
+
+    pw = max(1, int(logical_w))
+    ph = max(1, int(logical_h))
+    scale = max(1.0, float(dpr))
+    img_w = max(1, int(round(pw * scale)))
+    img_h = max(1, int(round(ph * scale)))
+
+    x_min, x_max = x_range
+    y_min, y_max = y_range
+    x_span = x_max - x_min
+    y_span = y_max - y_min
+    if not (np.isfinite(x_span) and np.isfinite(y_span) and x_span > 0.0 and y_span > 0.0):
+        return None
+
+    canvas_img = QImage(img_w, img_h, QImage.Format.Format_ARGB32_Premultiplied)
+    canvas_img.setDevicePixelRatio(scale)
+    canvas_img.fill(Qt.GlobalColor.transparent)
+    drew_any = False
+
+    painter = QPainter(canvas_img)
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        for pos, hex_color in non_empty:
+            n_pts = int(pos.shape[0])
+            qcolor = QColor(hex_color)
+            if n_pts < _SPARK_OVERLAY_VECTOR_LIMIT:
+                ox = np.asarray(pos[:, 0], dtype=np.float64)
+                oy = np.asarray(pos[:, 1], dtype=np.float64)
+                mask = (ox > -10000) & np.isfinite(ox) & np.isfinite(oy)
+                if not np.any(mask):
+                    continue
+                u = ((ox[mask] - x_min) / x_span) * pw
+                v = ((y_max - oy[mask]) / y_span) * ph
+                in_view = (u >= -2.5) & (u <= pw + 2.5) & (v >= -2.5) & (v <= ph + 2.5)
+                if not np.any(in_view):
+                    continue
+                fill_color = QColor(qcolor)
+                fill_color.setAlpha(232)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QBrush(fill_color))
+                for px, py in zip(u[in_view], v[in_view]):
+                    painter.drawEllipse(QPointF(float(px), float(py)), 1.8, 1.8)
+                drew_any = True
+            else:
+                step = max(1, n_pts // _SPARK_OVERLAY_SAMPLE_LIMIT)
+                ox = np.asarray(pos[::step, 0], dtype=np.float64)
+                oy = np.asarray(pos[::step, 1], dtype=np.float64)
+                mask = (ox > -10000) & np.isfinite(ox) & np.isfinite(oy)
+                if not np.any(mask):
+                    continue
+                px = np.floor(((ox[mask] - x_min) / x_span) * (img_w - 1) + 0.5).astype(np.int64)
+                py = np.floor(((y_max - oy[mask]) / y_span) * (img_h - 1) + 0.5).astype(np.int64)
+                in_bounds = (px >= 0) & (px < img_w) & (py >= 0) & (py < img_h)
+                if not np.any(in_bounds):
+                    continue
+                flat = py[in_bounds] * img_w + px[in_bounds]
+                counts = np.bincount(flat, minlength=img_w * img_h).reshape(img_h, img_w)
+                occ = counts > 0
+                alpha = np.zeros((img_h, img_w), dtype=np.float32)
+                occ_counts = counts[occ].astype(np.float32)
+                log_counts = np.log1p(occ_counts)
+                denom = max(3.5, float(np.max(log_counts)))
+                alpha[occ] = np.clip(0.54 + 0.36 * (log_counts / denom), 0.54, 0.90)
+                splatted = _splat_circular_kernel(alpha, _OVERLAY_CIRCULAR_KERNEL_3X3, pad=1)
+                rgba = np.zeros((img_h, img_w, 4), dtype=np.uint8)
+                rgba[..., 0] = qcolor.red()
+                rgba[..., 1] = qcolor.green()
+                rgba[..., 2] = qcolor.blue()
+                rgba[..., 3] = np.clip(splatted * 255.0 + 0.5, 0, 255).astype(np.uint8)
+                layer_img = QImage(
+                    rgba.data, img_w, img_h, img_w * 4, QImage.Format.Format_RGBA8888
+                ).copy()
+                layer_img.setDevicePixelRatio(scale)
+                painter.drawImage(QRectF(0.0, 0.0, float(pw), float(ph)), layer_img)
+                drew_any = True
+    finally:
+        painter.end()
+
+    return canvas_img if drew_any else None
+
+
+class _SparkScatterView(QWidget):
+    """Framed anti-aliased HiDPI mini-plot inside a :class:`PropertySparkCard`."""
+
+    pointPickRequested = Signal(int, float, float, float, float)
+    doubleClicked = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("sparkScatterView")
+        self.setCursor(Qt.CursorShape.CrossCursor)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setMinimumHeight(58)
+        self._payload: Mapping[str, Any] | None = None
+        self._dataset_index: int = -1
+        self._raw_title: str = ""
+        self._parity_mode: bool = True
+        self._x_range: tuple[float, float] = (0.0, 1.0)
+        self._y_range: tuple[float, float] = (0.0, 1.0)
+        self._current_xy: tuple[np.ndarray, np.ndarray] = (_EMPTY_1D, _EMPTY_1D)
+        self._base_cache_key: tuple[Any, ...] | None = None
+        self._base_image: QImage | None = None
+        self._overlay_cache_key: tuple[Any, ...] | None = None
+        self._overlay_image: QImage | None = None
+
+    def set_dock(self, dock: str) -> None:
+        """Adjust minimum mini-plot height for bottom strip vs right side dock."""
+        normalized = normalize_thumbnail_dock(dock)
+        self.setMinimumHeight(48 if normalized == "side" else 58)
+
+    def clear(self) -> None:
+        """Clear payload state and cached raster images."""
+        self._payload = None
+        self._dataset_index = -1
+        self._raw_title = ""
+        self._current_xy = (_EMPTY_1D, _EMPTY_1D)
+        self._base_cache_key = None
+        self._base_image = None
+        self._overlay_cache_key = None
+        self._overlay_image = None
+        self.update()
+
+    def set_payload(self, payload: Mapping[str, Any]) -> None:
+        """Bind a new dataset snapshot and repaint while preserving valid caches."""
+        self._payload = payload
+        self._dataset_index = int(payload.get("dataset_index", -1))
+        metrics = payload.get("metrics")
+        self._raw_title = str(
+            payload.get("title")
+            or (metrics.get("title") if isinstance(metrics, Mapping) else "")
+            or ""
+        ).strip()
+        self._parity_mode = bool(
+            payload.get("parity_mode", self._raw_title.lower() != "descriptor")
+        )
+        self._x_range = _normalize_range_pair(payload.get("x_range"))
+        self._y_range = _normalize_range_pair(payload.get("y_range"))
+        self._current_xy = _resolve_current_positions(payload.get("current_pos"))
+        self.update()
+
+    def _plot_rect(self, width: float | None = None, height: float | None = None) -> QRectF:
+        w = float(self.width() if width is None else width)
+        h = float(self.height() if height is None else height)
+        pad = 4.0  # 1px inner frame stroke + 3px plot padding
+        if w <= 2.0 * pad + 1.0:
+            pad_x = max(0.0, (w - 1.0) * 0.5)
+        else:
+            pad_x = pad
+        if h <= 2.0 * pad + 1.0:
+            pad_y = max(0.0, (h - 1.0) * 0.5)
+        else:
+            pad_y = pad
+        return QRectF(pad_x, pad_y, max(1.0, w - 2.0 * pad_x), max(1.0, h - 2.0 * pad_y))
+
+    def _ensure_base_image(self, pw: int, ph: int, dpr: float) -> QImage | None:
+        if self._payload is None:
+            return None
+        version_key = self._payload.get("version_key")
+        dpr_key = round(max(1.0, float(dpr)), 2)
+        key = (version_key, self._x_range, self._y_range, pw, ph, dpr_key)
+        if key == self._base_cache_key and self._base_image is not None:
+            return self._base_image
+
+        x_arr = self._payload.get("x", _EMPTY_1D)
+        y_arr = self._payload.get("y", _EMPTY_1D)
+        active_indices = self._payload.get("active_indices")
+        img = _render_base_scatter_qimage(
+            x_arr,
+            y_arr,
+            active_indices,
+            self._x_range,
+            self._y_range,
+            pw,
+            ph,
+            dpr_key,
+        )
+        self._base_cache_key = key
+        self._base_image = img
+        return img
+
+    def _ensure_overlay_image(self, pw: int, ph: int, dpr: float) -> QImage | None:
+        if self._payload is None:
+            return None
+        version_key = self._payload.get("version_key")
+        ov_sig = _overlay_signature_without_current(self._payload)
+        dpr_key = round(max(1.0, float(dpr)), 2)
+        key = (version_key, ov_sig, self._x_range, self._y_range, pw, ph, dpr_key)
+        if key == self._overlay_cache_key:
+            return self._overlay_image
+
+        layers = (
+            (_resolve_overlay_positions(self._payload.get("loaded_pos")), palette.PLOT_LOADED_OVERLAY),
+            (_resolve_overlay_positions(self._payload.get("search_pos")), palette.PLOT_SHOW),
+            (_resolve_overlay_positions(self._payload.get("reject_pos")), palette.PLOT_REJECT),
+            (_resolve_overlay_positions(self._payload.get("selected_pos")), palette.PLOT_SELECTED),
+        )
+        img = _render_overlay_qimage(
+            layers,
+            self._x_range,
+            self._y_range,
+            pw,
+            ph,
+            dpr_key,
+        )
+        self._overlay_cache_key = key
+        self._overlay_image = img
+        return img
+
+    def render_base_image(
+        self,
+        width: int | None = None,
+        height: int | None = None,
+        dpr: float | None = None,
+    ) -> QImage | None:
+        """Return the cached or freshly rasterized HiDPI base scatter QImage."""
+        rect = self._plot_rect(width, height)
+        pw = max(1, int(round(rect.width())))
+        ph = max(1, int(round(rect.height())))
+        scale = float(self.devicePixelRatioF() or 1.0) if dpr is None else float(dpr)
+        return self._ensure_base_image(pw, ph, scale)
+
+    def render_overlay_image(
+        self,
+        width: int | None = None,
+        height: int | None = None,
+        dpr: float | None = None,
+    ) -> QImage | None:
+        """Return the cached or freshly rendered HiDPI overlay QImage."""
+        rect = self._plot_rect(width, height)
+        pw = max(1, int(round(rect.width())))
+        ph = max(1, int(round(rect.height())))
+        scale = float(self.devicePixelRatioF() or 1.0) if dpr is None else float(dpr)
+        return self._ensure_overlay_image(pw, ph, scale)
+
+    def pixel_to_data(
+        self,
+        px: float,
+        py: float,
+        hit_radius_px: float = 6.0,
+    ) -> tuple[float, float, float, float] | None:
+        """Convert widget pixel coordinates and hit radius into ``(x0, y0, dx, dy)``."""
+        plot_rect = self._plot_rect()
+        pw = plot_rect.width()
+        ph = plot_rect.height()
+        if pw <= 0.0 or ph <= 0.0:
+            return None
+        x_min, x_max = self._x_range
+        y_min, y_max = self._y_range
+        x_span = x_max - x_min
+        y_span = y_max - y_min
+        if not (np.isfinite(x_span) and np.isfinite(y_span) and x_span > 0.0 and y_span > 0.0):
+            return None
+        fx = (float(px) - plot_rect.left()) / pw
+        fy = (plot_rect.bottom() - float(py)) / ph
+        x0 = x_min + fx * x_span
+        y0 = y_min + fy * y_span
+        dx = max((float(hit_radius_px) / pw) * x_span, 1e-12)
+        dy = max((float(hit_radius_px) / ph) * y_span, 1e-12)
+        return (float(x0), float(y0), float(dx), float(dy))
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt override
+        if event.button() == Qt.MouseButton.LeftButton:
+            if self._payload is not None and self._dataset_index >= 0:
+                pos = event.position()
+                coords = self.pixel_to_data(pos.x(), pos.y(), hit_radius_px=6.0)
+                if coords is not None:
+                    x0, y0, dx, dy = coords
+                    self.pointPickRequested.emit(self._dataset_index, x0, y0, dx, dy)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 - Qt override
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.doubleClicked.emit()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt override
+        w = self.width()
+        h = self.height()
+        if w <= 2 or h <= 2:
+            return
+
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            frame_rect = QRectF(0.5, 0.5, float(w) - 1.0, float(h) - 1.0)
+            frame_path = QPainterPath()
+            frame_path.addRoundedRect(frame_rect, 4.0, 4.0)
+
+            # Inner framed plot backdrop
+            painter.fillPath(frame_path, QColor("#FCFDFF"))
+
+            painter.save()
+            painter.setClipPath(frame_path)
+
+            plot_rect = self._plot_rect(float(w), float(h))
+            pw = max(1, int(round(plot_rect.width())))
+            ph = max(1, int(round(plot_rect.height())))
+
+            # Subtle 3x2 reference grid lines inside inner frame
+            grid_pen = QPen(QColor("#EEF2F6"), 1.0)
+            painter.setPen(grid_pen)
+            for frac in (0.25, 0.50, 0.75):
+                gx = frame_rect.left() + frac * frame_rect.width()
+                painter.drawLine(QPointF(gx, frame_rect.top()), QPointF(gx, frame_rect.bottom()))
+            for frac in (1.0 / 3.0, 2.0 / 3.0):
+                gy = frame_rect.top() + frac * frame_rect.height()
+                painter.drawLine(QPointF(frame_rect.left(), gy), QPointF(frame_rect.right(), gy))
+
+            if self._payload is not None:
+                dpr = max(1.0, float(self.devicePixelRatioF() or 1.0))
+                base_img = self._ensure_base_image(pw, ph, dpr)
+                if base_img is not None:
+                    painter.drawImage(plot_rect, base_img)
+
+                # Un-occluded 45-degree y = x parity diagonal
+                x_min, x_max = self._x_range
+                y_min, y_max = self._y_range
+                x_span = x_max - x_min
+                y_span = y_max - y_min
+                if (
+                    self._parity_mode
+                    and self._raw_title.lower() != "descriptor"
+                    and x_span > 0.0
+                    and y_span > 0.0
+                ):
+                    d0 = max(x_min, y_min)
+                    d1 = min(x_max, y_max)
+                    if d1 > d0:
+                        px0 = plot_rect.left() + ((d0 - x_min) / x_span) * plot_rect.width()
+                        py0 = plot_rect.bottom() - ((d0 - y_min) / y_span) * plot_rect.height()
+                        px1 = plot_rect.left() + ((d1 - x_min) / x_span) * plot_rect.width()
+                        py1 = plot_rect.bottom() - ((d1 - y_min) / y_span) * plot_rect.height()
+                        diag_pen = QPen(QColor("#475569"), 1.15)
+                        diag_pen.setDashPattern([3.0, 3.0])
+                        diag_pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+                        painter.setPen(diag_pen)
+                        painter.drawLine(QPointF(px0, py0), QPointF(px1, py1))
+
+                # Cached selection / search / loaded / reject overlay image
+                overlay_img = self._ensure_overlay_image(pw, ph, dpr)
+                if overlay_img is not None:
+                    painter.drawImage(plot_rect, overlay_img)
+
+                # Current-frame target marker (drawn directly so scrubbing never busts overlay cache)
+                cx, cy = self._current_xy
+                if cx.size > 0 and x_span > 0.0 and y_span > 0.0:
+                    valid = (cx > -10000) & np.isfinite(cx) & np.isfinite(cy)
+                    if np.any(valid):
+                        vx = cx[valid]
+                        vy = cy[valid]
+                        px_arr = plot_rect.left() + ((vx - x_min) / x_span) * plot_rect.width()
+                        py_arr = plot_rect.bottom() - ((vy - y_min) / y_span) * plot_rect.height()
+                        in_box = (
+                            (px_arr >= plot_rect.left() - 5.0)
+                            & (px_arr <= plot_rect.right() + 5.0)
+                            & (py_arr >= plot_rect.top() - 5.0)
+                            & (py_arr <= plot_rect.bottom() + 5.0)
+                        )
+                        if np.any(in_box):
+                            px_arr = px_arr[in_box]
+                            py_arr = py_arr[in_box]
+                            n_cur = int(px_arr.size)
+                            current_color = QColor(palette.PLOT_CURRENT)
+                            halo_color = QColor(palette.PLOT_CURRENT_HALO)
+                            if n_cur <= 3:
+                                painter.setBrush(Qt.BrushStyle.NoBrush)
+                                halo_pen = QPen(halo_color, 2.6)
+                                ring_pen = QPen(current_color, 1.6)
+                                for mx, my in zip(px_arr, py_arr):
+                                    center = QPointF(float(mx), float(my))
+                                    painter.setPen(halo_pen)
+                                    painter.drawEllipse(center, 3.8, 3.8)
+                                    painter.setPen(ring_pen)
+                                    painter.drawEllipse(center, 3.8, 3.8)
+                            else:
+                                if n_cur > _SPARK_CURRENT_DOT_LIMIT:
+                                    idx = np.linspace(0, n_cur - 1, _SPARK_CURRENT_DOT_LIMIT, dtype=np.int64)
+                                    px_arr = px_arr[idx]
+                                    py_arr = py_arr[idx]
+                                painter.setBrush(QBrush(current_color))
+                                painter.setPen(QPen(halo_color, 0.5))
+                                for mx, my in zip(px_arr, py_arr):
+                                    painter.drawEllipse(QPointF(float(mx), float(my)), 1.6, 1.6)
+
+            painter.restore()
+            painter.setPen(QPen(QColor("#E2E8F0"), 1.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(frame_path)
+        finally:
+            painter.end()
+
+
+class PropertySparkCard(QFrame):
+    """Native rounded Qt KPI spark-card with single-click picking and double-click switch."""
+
+    activated = Signal(int)
+    pointPickRequested = Signal(int, float, float, float, float)
+
+    def __init__(self, dataset_index: int = 0, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("propertySparkCard")
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.setMouseTracking(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setStyleSheet("QFrame#propertySparkCard { background: transparent; border: none; }")
+
+        self._dataset_index = int(dataset_index)
+        self._active = False
+        self._hovered = False
+        self._badge_active_style: bool | None = None
+
+        root_layout = QVBoxLayout(self)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+
+        header_row = QHBoxLayout()
+        header_row.setContentsMargins(8, 6, 8, 3)
+        header_row.setSpacing(4)
+
+        self.title_label = QLabel(self)
+        self.title_label.setObjectName("sparkCardTitleLabel")
+        self.title_label.setMinimumWidth(0)
+        self.title_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.title_label.setStyleSheet(
+            f"QLabel#sparkCardTitleLabel {{"
+            f" background: transparent;"
+            f" border: none;"
+            f" color: {palette.TEXT_PRIMARY};"
+            f" font-size: 11.5px;"
+            f" font-weight: 700;"
+            f"}}"
+        )
+        header_row.addWidget(self.title_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        header_row.addStretch(1)
+
+        self.metric_badge = QLabel(self)
+        self.metric_badge.setObjectName("sparkCardMetricBadge")
+        self.metric_badge.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.metric_badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.metric_badge.setFixedHeight(19)
+        self.metric_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.metric_badge.hide()
+        header_row.addWidget(self.metric_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        root_layout.addLayout(header_row)
+
+        plot_wrap = QWidget(self)
+        plot_wrap.setStyleSheet("background: transparent; border: none;")
+        plot_layout = QVBoxLayout(plot_wrap)
+        plot_layout.setContentsMargins(7, 0, 7, 6)
+        plot_layout.setSpacing(0)
+
+        self.scatter_view = _SparkScatterView(plot_wrap)
+        self.scatter_view.pointPickRequested.connect(self.pointPickRequested.emit)
+        self.scatter_view.doubleClicked.connect(self._emit_activated)
+        plot_layout.addWidget(self.scatter_view, 1)
+        root_layout.addWidget(plot_wrap, 1)
+
+        self._apply_badge_style(False)
+
+    @property
+    def dataset_index(self) -> int:
+        """Canonical dataset index represented by this card."""
+        return self._dataset_index
+
+    @property
+    def is_active(self) -> bool:
+        """Whether this card's dataset is currently shown in the main plot."""
+        return self._active
+
+    def _emit_activated(self) -> None:
+        if self._dataset_index >= 0:
+            self.activated.emit(self._dataset_index)
+
+    def _apply_badge_style(self, active: bool) -> None:
+        if self._badge_active_style is active:
+            return
+        self._badge_active_style = active
+        mono_family = _monospace_font_family()
+        if active:
+            bg = palette.ACCENT_SOFT
+            fg = palette.ACCENT_PRESSED
+        else:
+            bg = "#F1F5F9"
+            fg = "#334155"
+        self.metric_badge.setStyleSheet(
+            f"QLabel#sparkCardMetricBadge {{"
+            f" background-color: {bg};"
+            f" border: none;"
+            f" border-radius: 5px;"
+            f" color: {fg};"
+            f" font-family: {mono_family};"
+            f" font-size: 10px;"
+            f" font-weight: 600;"
+            f" padding: 0 5px;"
+            f"}}"
+        )
+
+    def set_dock(self, dock: str) -> None:
+        """Adjust inner plot minimum height for bottom vs right dock layout."""
+        self.scatter_view.set_dock(dock)
+
+    def set_active(self, active: bool) -> None:
+        """Toggle active accent border, top accent bar, and metric badge highlight."""
+        flag = bool(active)
+        if flag == self._active:
+            return
+        self._active = flag
+        self._apply_badge_style(flag)
+        self.update()
+
+    def set_payload(self, payload: Mapping[str, Any]) -> None:
+        """Update title, metric badge, active state, and mini-plot payload."""
+        self._dataset_index = int(payload.get("dataset_index", self._dataset_index))
+        metrics = payload.get("metrics") if isinstance(payload.get("metrics"), Mapping) else {}
+        raw_title = str(payload.get("title") or metrics.get("title") or "").strip()
+
+        title_text = _spark_card_title(metrics, raw_title)
+        badge_text = _compact_spark_badge_text(metrics, raw_title)
+        self.title_label.setText(title_text)
+        if badge_text:
+            self.metric_badge.setText(badge_text)
+            self.metric_badge.show()
+        else:
+            self.metric_badge.setText("")
+            self.metric_badge.hide()
+
+        tooltip = f"{title_text} · {badge_text}" if badge_text else title_text
+        self.setToolTip(tooltip)
+
+        self.set_active(bool(payload.get("active", False)))
+        self.scatter_view.set_payload(payload)
+
+    def enterEvent(self, event) -> None:  # noqa: N802 - Qt override
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt override
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 - Qt override
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._emit_activated()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt override
+        w = self.width()
+        h = self.height()
+        if w <= 2 or h <= 2:
+            return
+
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            if self._active:
+                rect = QRectF(0.75, 0.75, float(w) - 1.5, float(h) - 1.5)
+                card_path = QPainterPath()
+                card_path.addRoundedRect(rect, 8.0, 8.0)
+
+                painter.fillPath(card_path, QColor("#FFFFFF"))
+                painter.save()
+                painter.setClipPath(card_path)
+                painter.fillRect(QRectF(0.0, 0.0, float(w), 28.0), QColor("#F2FBFB"))
+                painter.fillRect(QRectF(0.0, 0.0, float(w), 3.0), QColor(palette.ACCENT))
+                painter.restore()
+
+                painter.setPen(QPen(QColor(palette.ACCENT), 1.5))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawPath(card_path)
+            else:
+                rect = QRectF(0.5, 0.5, float(w) - 1.0, float(h) - 1.0)
+                card_path = QPainterPath()
+                card_path.addRoundedRect(rect, 8.0, 8.0)
+
+                painter.fillPath(card_path, QColor("#FFFFFF"))
+                border_color = QColor(palette.ACCENT_BORDER if self._hovered else palette.BORDER_STRONG)
+                painter.setPen(QPen(border_color, 1.0))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawPath(card_path)
+        finally:
+            painter.end()
+
+
+class PropertySparkCardStrip(QFrame):
+    """Docked horizontal strip or vertical side column of :class:`PropertySparkCard` items."""
+
+    datasetActivated = Signal(int)
+    pointPickRequested = Signal(int, float, float, float, float)
+
+    def __init__(self, parent: QWidget | None = None, *, dock: str = "bottom") -> None:
+        super().__init__(parent)
+        self.setObjectName("propertySparkCardStrip")
+        self._dock: str = ""
+        self._cards: list[PropertySparkCard] = []
+        self._layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
+        self.set_dock(dock)
+
+    @property
+    def dock(self) -> str:
+        """Current dock placement: ``'bottom'`` or ``'side'``."""
+        return self._dock
+
+    @property
+    def cards(self) -> list[PropertySparkCard]:
+        """Ordered list of spark cards currently displayed in canonical dataset order."""
+        return list(self._cards)
+
+    def card_for_dataset(self, dataset_index: int) -> PropertySparkCard | None:
+        """Return the spark card displaying ``dataset_index``, if present."""
+        target = int(dataset_index)
+        for card in self._cards:
+            if card.dataset_index == target:
+                return card
+        return None
+
+    def set_dock(self, dock: str) -> None:
+        """Switch layout orientation, spacing, dimensions, and chrome for bottom vs side dock."""
+        normalized = normalize_thumbnail_dock(dock)
+        if normalized == self._dock:
+            return
+        self._dock = normalized
+        if normalized == "side":
+            self._layout.setDirection(QBoxLayout.Direction.TopToBottom)
+            self._layout.setContentsMargins(6, 8, 8, 8)
+            self._layout.setSpacing(7)
+            self.setMinimumHeight(0)
+            self.setMaximumHeight(16777215)
+            self.setFixedWidth(204)
+            self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
+            self.setStyleSheet(
+                f"QFrame#propertySparkCardStrip {{"
+                f" background-color: {palette.SURFACE_SUBTLE};"
+                f" border: none;"
+                f" border-left: 1px solid {palette.BORDER};"
+                f" border-bottom-right-radius: 7px;"
+                f"}}"
+            )
+        else:
+            self._layout.setDirection(QBoxLayout.Direction.LeftToRight)
+            self._layout.setContentsMargins(8, 6, 8, 7)
+            self._layout.setSpacing(8)
+            self.setMinimumWidth(0)
+            self.setMaximumWidth(16777215)
+            self.setFixedHeight(104)
+            self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            self.setStyleSheet(
+                f"QFrame#propertySparkCardStrip {{"
+                f" background-color: {palette.SURFACE_SUBTLE};"
+                f" border: none;"
+                f" border-top: 1px solid {palette.BORDER};"
+                f" border-bottom-left-radius: 7px;"
+                f" border-bottom-right-radius: 7px;"
+                f"}}"
+            )
+        for card in self._cards:
+            card.set_dock(normalized)
+        self._layout.invalidate()
+        self.updateGeometry()
+
+    def clear(self) -> None:
+        """Remove and dispose all spark cards."""
+        while self._cards:
+            card = self._cards.pop()
+            self._layout.removeWidget(card)
+            card.setParent(None)
+            card.deleteLater()
+
+    def update_payloads(self, payloads: Sequence[Mapping[str, Any]]) -> None:
+        """Synchronize cards in canonical fixed dataset order, reusing card instances."""
+        ordered = sorted(
+            payloads,
+            key=lambda item: int(item.get("dataset_index", 0)),
+        )
+        wanted = len(ordered)
+        while len(self._cards) > wanted:
+            card = self._cards.pop()
+            self._layout.removeWidget(card)
+            card.setParent(None)
+            card.deleteLater()
+
+        while len(self._cards) < wanted:
+            card = PropertySparkCard(len(self._cards), self)
+            card.set_dock(self._dock)
+            card.activated.connect(self.datasetActivated.emit)
+            card.pointPickRequested.connect(self.pointPickRequested.emit)
+            self._layout.addWidget(card, 1)
+            self._cards.append(card)
+
+        for card, payload in zip(self._cards, ordered):
+            card.set_payload(payload)

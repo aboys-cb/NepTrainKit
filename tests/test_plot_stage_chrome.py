@@ -11,8 +11,9 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QWidget
+from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QBoxLayout, QLabel, QPushButton, QWidget
 
 os.environ["LOCALAPPDATA"] = str(Path(__file__).resolve().parent / "_localappdata")
 
@@ -25,6 +26,9 @@ from NepTrainKit.ui.views.toolbar import NepDisplayGraphicsToolBar
 from NepTrainKit.ui.widgets.plot_stage_chrome import (
     OutlierCalloutPill,
     PlotStageHeaderBar,
+    PropertySparkCard,
+    PropertySparkCardStrip,
+    _build_fallback_spark_payloads,
     compute_fallback_dataset_metrics,
 )
 
@@ -730,8 +734,12 @@ def test_header_bar_polish_proportions_and_narrow_compaction(qapp):
         assert header.metrics_container.layout().spacing() == 6
 
         for chip in (header.rmse_chip, header.mae_chip, header.r2_chip):
-            assert "padding: 2px 8px;" in chip.styleSheet()
-            assert "border-radius: 11px;" in chip.styleSheet()
+            assert chip.minimumHeight() == 24
+            assert chip.maximumHeight() == 24
+            assert chip.height() == 24
+            assert chip.testAttribute(Qt.WidgetAttribute.WA_StyledBackground) is True
+            assert "padding: 0 8px;" in chip.styleSheet()
+            assert "border-radius: 6px;" in chip.styleSheet()
 
         for pill in (header.range_mode_control, header.thumbnail_dock_control):
             assert pill.height() == 28
@@ -789,9 +797,11 @@ def test_outlier_callout_pill_default_inset_and_height(qapp):
     pill = OutlierCalloutPill(host)
     try:
         assert pill.minimumHeight() == 26
+        assert pill.maximumHeight() == 26
         assert pill.height() == 26
-        assert "border-radius: 13px;" in pill.styleSheet()
-        assert "padding: 0 12px;" in pill.styleSheet()
+        assert pill.testAttribute(Qt.WidgetAttribute.WA_StyledBackground) is True
+        assert "border-radius: 8px;" in pill.styleSheet()
+        assert "padding: 0 11px;" in pill.styleSheet()
 
         pill.update_summary(
             {
@@ -805,8 +815,8 @@ def test_outlier_callout_pill_default_inset_and_height(qapp):
             has_dataset=True,
         )
         assert not pill.isHidden()
-        assert pill.x() == 86
-        assert pill.y() == 26
+        assert pill.x() == 70
+        assert pill.y() == 16
         assert pill.height() == 26
     finally:
         host.deleteLater()
@@ -878,3 +888,486 @@ def test_fallback_metrics_avoids_seven_digit_mev_and_handles_mixed_rmse_mae_scal
     mixed_metrics = compute_fallback_dataset_metrics(mixed_stress)
     assert mixed_metrics["rmse_text"] == "1.00 GPa"
     assert mixed_metrics["mae_text"] == "500.00 MPa"
+
+
+class _SparkContractMockCanvas(_ContractMockCanvas):
+    """Canvas stub implementing Wave 7 Task A main-only + spark-card contract."""
+
+    overlaysChanged = Signal()
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.main_only_mode = False
+        self.pick_calls: list[tuple[int, float, float, float, float]] = []
+        self.pick_return_value: int | None = None
+        self.overlay_resolver_calls = 0
+
+    def set_main_only_mode(self, enabled: bool) -> None:
+        self.main_only_mode = bool(enabled)
+
+    def pick_structure_in_dataset(
+        self,
+        dataset_index: int,
+        x0: float,
+        y0: float,
+        dx: float,
+        dy: float,
+    ) -> int | None:
+        self.pick_calls.append((int(dataset_index), float(x0), float(y0), float(dx), float(dy)))
+        if self.pick_return_value is not None:
+            self.structure_index = int(self.pick_return_value)
+            self.structureIndexChanged.emit(self.structure_index)
+            self.overlaysChanged.emit()
+            return self.structure_index
+        return None
+
+    def get_spark_card_payloads(self) -> list[dict]:
+        payloads = _build_fallback_spark_payloads(self)
+        for item in payloads:
+            orig_selected = item["selected_pos"]
+
+            def _tracked_selected(fn=orig_selected):
+                self.overlay_resolver_calls += 1
+                return fn() if callable(fn) else fn
+
+            item["selected_pos"] = _tracked_selected
+            item["overlay_signature"] = (
+                len(getattr(self.nep_result_data, "select_index", set()) or ()),
+                len(self._search_highlight_indices),
+                0,
+                len(getattr(self.nep_result_data, "reject_index", set()) or ()),
+                int(self.structure_index),
+            )
+            item.pop("selection_signature", None)
+        return payloads
+
+
+def _make_five_property_payloads(active_index: int = 1) -> list[dict]:
+    rng = np.random.default_rng(7)
+    specs = [
+        ("descriptor", "Descriptor", False, False, "", 200),
+        ("energy", "Energy", True, True, "3401.3 eV/atom", 180),
+        ("force", "Force", True, True, "231.8 meV/Å", 2400),
+        ("virial", "Virial", True, True, "14.25 meV/atom", 180),
+        ("stress", "Stress", True, True, "8.68 GPa", 180),
+    ]
+    payloads = []
+    for idx, (title, display_title, parity, has_metrics, rmse_text, count) in enumerate(specs):
+        x = rng.uniform(-10.0, 10.0, size=count).astype(np.float32)
+        y = (x + rng.normal(0.0, 0.35, size=count)).astype(np.float32)
+        payloads.append(
+            {
+                "dataset_index": idx,
+                "active": idx == active_index,
+                "metrics": {
+                    "title": title,
+                    "display_title": display_title,
+                    "unit": "",
+                    "parity": parity,
+                    "has_metrics": has_metrics,
+                    "rmse": 0.1 if has_metrics else float("nan"),
+                    "rmse_text": rmse_text,
+                    "mae": 0.08 if has_metrics else float("nan"),
+                    "mae_text": rmse_text,
+                    "r2": 0.999 if has_metrics else float("nan"),
+                    "r2_text": "0.9990" if has_metrics else "",
+                },
+                "x": x,
+                "y": y,
+                "active_indices": None,
+                "x_range": [-10.5, 10.5],
+                "y_range": [-10.5, 10.5],
+                "parity_mode": parity,
+                "version_key": ("v1", idx, count),
+                "selected_pos": np.column_stack([x[:12], y[:12]]),
+                "search_pos": np.empty((0, 2), dtype=np.float32),
+                "loaded_pos": np.empty((0, 2), dtype=np.float32),
+                "reject_pos": np.empty((0, 2), dtype=np.float32),
+                "current_pos": (x[:1], y[:1]) if title != "force" else (x[:60], y[:60]),
+                "overlay_signature": (12, 0, 0, 0, 0),
+            }
+        )
+    return payloads
+
+
+def test_spark_card_strip_canonical_order_badges_and_dock_switching(qapp):
+    strip = PropertySparkCardStrip(dock="bottom")
+    try:
+        # Deliberately pass out-of-order payloads to confirm canonical dataset_index ordering.
+        payloads = _make_five_property_payloads(active_index=1)
+        shuffled = [payloads[3], payloads[0], payloads[4], payloads[2], payloads[1]]
+        strip.update_payloads(shuffled)
+
+        assert len(strip.cards) == 5
+        assert [c.dataset_index for c in strip.cards] == [0, 1, 2, 3, 4]
+        assert [c.title_label.text() for c in strip.cards] == [
+            "Descriptor",
+            "Energy",
+            "Force",
+            "Virial",
+            "Stress",
+        ]
+        assert [c.metric_badge.text() for c in strip.cards] == [
+            "PCA",
+            "3401.3 eV/at",
+            "231.8 meV/Å",
+            "14.25 meV/at",
+            "8.68 GPa",
+        ]
+        assert [c.is_active for c in strip.cards] == [False, True, False, False, False]
+
+        # Metric badges stay guaranteed-rounded under Qt QSS (2 * 5 <= 19).
+        for card in strip.cards:
+            badge = card.metric_badge
+            assert badge.minimumHeight() == 19
+            assert badge.maximumHeight() == 19
+            assert badge.testAttribute(Qt.WidgetAttribute.WA_StyledBackground) is True
+            assert "border-radius: 5px;" in badge.styleSheet()
+            assert card.scatter_view.minimumHeight() == 58
+
+        # Bottom dock vs side dock geometry and orientation.
+        assert strip.dock == "bottom"
+        assert strip.minimumHeight() == 104
+        assert strip.maximumHeight() == 104
+        assert strip._layout.direction() == QBoxLayout.Direction.LeftToRight
+
+        strip.set_dock("side")
+        assert strip.dock == "side"
+        assert strip.minimumWidth() == 204
+        assert strip.maximumWidth() == 204
+        assert strip.maximumHeight() == 16777215
+        assert strip._layout.direction() == QBoxLayout.Direction.TopToBottom
+        assert all(c.scatter_view.minimumHeight() == 48 for c in strip.cards)
+
+        strip.set_dock("bottom")
+        assert strip.dock == "bottom"
+        assert strip.minimumHeight() == 104
+        assert strip.maximumWidth() == 16777215
+        assert strip._layout.direction() == QBoxLayout.Direction.LeftToRight
+        assert all(c.scatter_view.minimumHeight() == 58 for c in strip.cards)
+
+        # Updating active state reuses existing card instances without jumping slots.
+        original_ids = [id(c) for c in strip.cards]
+        strip.update_payloads(_make_five_property_payloads(active_index=2))
+        assert [id(c) for c in strip.cards] == original_ids
+        assert [c.is_active for c in strip.cards] == [False, False, True, False, False]
+    finally:
+        strip.close()
+        strip.deleteLater()
+
+
+def test_spark_card_single_click_picks_without_switching_and_double_click_switches(qapp):
+    strip = PropertySparkCardStrip(dock="bottom")
+    picked: list[tuple[int, float, float, float, float]] = []
+    activated: list[int] = []
+    strip.pointPickRequested.connect(lambda idx, x0, y0, dx, dy: picked.append((idx, x0, y0, dx, dy)))
+    strip.datasetActivated.connect(activated.append)
+    try:
+        strip.update_payloads(_make_five_property_payloads(active_index=0))
+        strip.resize(900, 104)
+        strip.show()
+        qapp.processEvents()
+
+        force_card = strip.card_for_dataset(2)
+        assert force_card is not None
+        scatter = force_card.scatter_view
+        center = scatter.rect().center()
+
+        # Single-click inside mini-plot emits pointPickRequested only, NEVER datasetActivated.
+        QTest.mouseClick(scatter, Qt.MouseButton.LeftButton, pos=center)
+        qapp.processEvents()
+        assert len(picked) == 1
+        assert picked[0][0] == 2
+        assert abs(picked[0][1]) < 0.6
+        assert abs(picked[0][2]) < 0.6
+        assert picked[0][3] > 0.0
+        assert picked[0][4] > 0.0
+        assert activated == []
+
+        # Single-click on card header also does NOT switch active dataset.
+        QTest.mouseClick(force_card, Qt.MouseButton.LeftButton, pos=QPoint(12, 10))
+        qapp.processEvents()
+        assert activated == []
+
+        # Double-click on mini-plot activates/switches that dataset into the main plot.
+        QTest.mouseDClick(scatter, Qt.MouseButton.LeftButton, pos=center)
+        qapp.processEvents()
+        assert activated == [2]
+
+        # Double-click on card header also activates/switches that dataset.
+        energy_card = strip.card_for_dataset(1)
+        assert energy_card is not None
+        QTest.mouseDClick(energy_card, Qt.MouseButton.LeftButton, pos=QPoint(12, 10))
+        qapp.processEvents()
+        assert activated == [2, 1]
+    finally:
+        strip.close()
+        strip.deleteLater()
+
+
+def test_spark_scatter_vector_and_circular_raster_hidpi_images_and_overlay_caching(qapp):
+    card = PropertySparkCard(dataset_index=0)
+    try:
+        card.resize(180, 92)
+        card.show()
+        qapp.processEvents()
+
+        # 1. Vector path (<= 1500 points) at 2x HiDPI
+        vec_x = np.linspace(-5.0, 5.0, 320, dtype=np.float32)
+        vec_y = (vec_x * 0.95).astype(np.float32)
+        lazy_calls = 0
+
+        def _lazy_selected():
+            nonlocal lazy_calls
+            lazy_calls += 1
+            return np.column_stack([vec_x[:25], vec_y[:25]])
+
+        vec_payload = {
+            "dataset_index": 0,
+            "active": True,
+            "metrics": {"title": "energy", "has_metrics": True, "rmse_text": "1.20 meV/atom"},
+            "x": vec_x,
+            "y": vec_y,
+            "active_indices": None,
+            "x_range": [-5.5, 5.5],
+            "y_range": [-5.5, 5.5],
+            "parity_mode": True,
+            "version_key": ("vec", 1),
+            "selected_pos": _lazy_selected,
+            "search_pos": None,
+            "loaded_pos": None,
+            "reject_pos": None,
+            "current_pos": (np.array([0.0], dtype=np.float32), np.array([0.0], dtype=np.float32)),
+            "overlay_signature": (25, 0, 0, 0, 0),
+        }
+        card.set_payload(vec_payload)
+        vec_img = card.scatter_view.render_base_image(width=160, height=60, dpr=2.0)
+        assert vec_img is not None and not vec_img.isNull()
+        assert vec_img.devicePixelRatio() == pytest.approx(2.0)
+        assert vec_img.width() > 250 and vec_img.height() > 80
+
+        ov_img_1 = card.scatter_view.render_overlay_image(width=160, height=60, dpr=2.0)
+        assert ov_img_1 is not None and not ov_img_1.isNull()
+        assert lazy_calls == 1
+
+        # Changing only structure_index in overlay_signature must hit cache and NOT invoke lazy callable.
+        vec_payload_next = dict(vec_payload)
+        vec_payload_next["current_pos"] = (
+            np.array([1.0], dtype=np.float32),
+            np.array([0.95], dtype=np.float32),
+        )
+        vec_payload_next["overlay_signature"] = (25, 0, 0, 0, 7)
+        card.set_payload(vec_payload_next)
+        ov_img_2 = card.scatter_view.render_overlay_image(width=160, height=60, dpr=2.0)
+        assert ov_img_2 is ov_img_1
+        assert lazy_calls == 1
+
+        # 2. Circular-kernel raster path (> 1500 points) + dense overlay (>= 1000 points) at 2x HiDPI
+        # Put a single isolated cluster center plus > 1500 points to verify circular 5x5 falloff.
+        n_pts = 4000
+        rx = np.zeros(n_pts, dtype=np.float32)
+        ry = np.zeros(n_pts, dtype=np.float32)
+        raster_payload = {
+            "dataset_index": 2,
+            "active": False,
+            "metrics": {"title": "force", "has_metrics": True, "rmse_text": "180.5 meV/Å"},
+            "x": rx,
+            "y": ry,
+            "active_indices": None,
+            "x_range": [-10.0, 10.0],
+            "y_range": [-10.0, 10.0],
+            "parity_mode": True,
+            "version_key": ("raster", 1),
+            "selected_pos": np.column_stack([rx[:1500], ry[:1500]]),
+            "search_pos": None,
+            "loaded_pos": None,
+            "reject_pos": None,
+            "current_pos": (np.linspace(-4, 4, 60, dtype=np.float32), np.linspace(-4, 4, 60, dtype=np.float32)),
+            "overlay_signature": (1500, 0, 0, 0, 3),
+        }
+        card.set_payload(raster_payload)
+        raster_img = card.scatter_view.render_base_image(width=160, height=60, dpr=2.0)
+        assert raster_img is not None and not raster_img.isNull()
+        assert raster_img.devicePixelRatio() == pytest.approx(2.0)
+
+        # Verify circular 5x5 kernel shape: center opaque, axial-2 non-zero, (2,2) corner transparent.
+        cx = int(np.floor(0.5 * (raster_img.width() - 1) + 0.5))
+        cy = int(np.floor(0.5 * (raster_img.height() - 1) + 0.5))
+        center_a = raster_img.pixelColor(cx, cy).alpha()
+        axial1_a = raster_img.pixelColor(cx + 1, cy).alpha()
+        diag1_a = raster_img.pixelColor(cx + 1, cy + 1).alpha()
+        axial2_a = raster_img.pixelColor(cx + 2, cy).alpha()
+        corner22_a = raster_img.pixelColor(cx + 2, cy + 2).alpha()
+        assert center_a > axial1_a > diag1_a > axial2_a > 0
+        assert corner22_a == 0
+
+        # Dense overlay (>= 1000 points) renders valid HiDPI 3x3 circular dot kernel image.
+        dense_ov = card.scatter_view.render_overlay_image(width=160, height=60, dpr=2.0)
+        assert dense_ov is not None and not dense_ov.isNull()
+        assert dense_ov.pixelColor(cx, cy).alpha() > 0
+
+        # Full card paintEvent (active + inactive + >3 current dots) paints cleanly without errors.
+        pixmap_inactive = card.grab()
+        assert not pixmap_inactive.isNull()
+        card.set_active(True)
+        pixmap_active = card.grab()
+        assert not pixmap_active.isNull()
+    finally:
+        card.close()
+        card.deleteLater()
+
+
+def test_nep_result_plot_widget_wires_spark_strip_gestures_dock_and_main_only_mode(qapp):
+    mock_canvas = _SparkContractMockCanvas()
+    mock_canvas.pick_return_value = 2
+
+    with patch.object(
+        nep_view_module,
+        "create_result_canvas",
+        return_value=(mock_canvas, False),
+    ):
+        widget = NepResultPlotWidget()
+
+    emitted_structures: list[int] = []
+    widget.structureIndexChanged.connect(emitted_structures.append)
+    try:
+        assert mock_canvas.main_only_mode is True
+        margins = widget._layout.contentsMargins()
+        assert (margins.left(), margins.top(), margins.right(), margins.bottom()) == (0, 0, 0, 0)
+        assert widget.spark_strip.isHidden()
+
+        # Single dataset hides the spark strip.
+        single_ds = NepPlotData(
+            np.array([[1.0, 1.0], [2.0, 2.0]], dtype=np.float32),
+            title="energy",
+        )
+        widget.set_dataset(SimpleNamespace(datasets=[single_ds], select_index=set(), reject_index=set()))
+        assert widget.spark_strip.isHidden()
+
+        # Five datasets populate spark strip in canonical order.
+        datasets = [
+            NepPlotData(np.array([[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]], dtype=np.float32), title="descriptor", parity_mode=False),
+            NepPlotData(np.array([[1.01, 1.0], [2.02, 2.0], [3.01, 3.0]], dtype=np.float32), title="energy"),
+            NepPlotData(np.array([[0.1, 0.0], [1.1, 1.0], [2.1, 2.0]], dtype=np.float32), title="force"),
+            NepPlotData(np.array([[0.5, 0.5], [1.5, 1.5], [2.5, 2.5]], dtype=np.float32), title="virial"),
+            NepPlotData(np.array([[0.2, 0.2], [1.2, 1.2], [2.2, 2.2]], dtype=np.float32), title="stress"),
+        ]
+        result_data = SimpleNamespace(datasets=datasets, select_index={1}, reject_index=set())
+        widget.resize(960, 620)
+        widget.set_dataset(result_data)
+        widget.show()
+        qapp.processEvents()
+
+        assert not widget.spark_strip.isHidden()
+        assert [c.title_label.text() for c in widget.spark_strip.cards] == [
+            "Descriptor",
+            "Energy",
+            "Force",
+            "Virial",
+            "Stress",
+        ]
+        assert mock_canvas.get_active_dataset_index() == 0
+
+        # Single-click on Force spark card picks structure WITHOUT switching active main dataset,
+        # and emits structureIndexChanged exactly once (no double emission).
+        force_card = widget.spark_strip.card_for_dataset(2)
+        assert force_card is not None
+        QTest.mouseClick(
+            force_card.scatter_view,
+            Qt.MouseButton.LeftButton,
+            pos=force_card.scatter_view.rect().center(),
+        )
+        qapp.processEvents()
+        assert len(mock_canvas.pick_calls) == 1
+        assert mock_canvas.pick_calls[0][0] == 2
+        assert mock_canvas.get_active_dataset_index() == 0
+        assert emitted_structures == [2]
+
+        # Double-click on Force spark card switches the active main plot to Force (index 2).
+        QTest.mouseDClick(
+            force_card.scatter_view,
+            Qt.MouseButton.LeftButton,
+            pos=force_card.scatter_view.rect().center(),
+        )
+        qapp.processEvents()
+        assert mock_canvas.get_active_dataset_index() == 2
+        assert widget.stage_header.title_label.text() == "Force Parity"
+        assert widget.spark_strip.card_for_dataset(2).is_active is True
+        assert widget.spark_strip.card_for_dataset(0).is_active is False
+
+        # Switching dock Bottom <-> Right repositions spark_strip in _body_grid.
+        widget.stage_header.dock_side_button.click()
+        qapp.processEvents()
+        assert widget.spark_strip.dock == "side"
+        idx_in_grid = widget._body_grid.indexOf(widget.spark_strip)
+        row, col, _rs, _cs = widget._body_grid.getItemPosition(idx_in_grid)
+        assert (row, col) == (0, 1)
+
+        widget.stage_header.dock_bottom_button.click()
+        qapp.processEvents()
+        assert widget.spark_strip.dock == "bottom"
+        idx_in_grid = widget._body_grid.indexOf(widget.spark_strip)
+        row, col, _rs, _cs = widget._body_grid.getItemPosition(idx_in_grid)
+        assert (row, col) == (1, 0)
+
+        # overlaysChanged coalesces via 16ms QTimer and refreshes spark strip.
+        result_data.select_index = {0, 1, 2}
+        mock_canvas.overlaysChanged.emit()
+        mock_canvas.overlaysChanged.emit()
+        assert widget._spark_refresh_timer.isActive()
+        QTest.qWait(40)
+        qapp.processEvents()
+        assert not widget._spark_refresh_timer.isActive()
+    finally:
+        widget.close()
+        widget.deleteLater()
+
+
+def test_nep_result_plot_widget_spark_pick_fallback_without_canvas_picker(qapp):
+    """When pick_structure_in_dataset is absent on a canvas stub, fallback picks nearest point."""
+    stub_canvas = _ContractMockCanvas()
+    assert not hasattr(stub_canvas, "pick_structure_in_dataset")
+
+    with patch.object(
+        nep_view_module,
+        "create_result_canvas",
+        return_value=(stub_canvas, False),
+    ):
+        widget = NepResultPlotWidget()
+
+    emitted: list[int] = []
+    widget.structureIndexChanged.connect(emitted.append)
+    try:
+        ds0 = NepPlotData(
+            np.array([[0.0, 0.0], [5.0, 5.0], [10.0, 10.0]], dtype=np.float32),
+            title="descriptor",
+            parity_mode=False,
+        )
+        ds1 = NepPlotData(
+            np.array([[0.0, 0.0], [5.0, 5.0], [10.0, 10.0]], dtype=np.float32),
+            title="energy",
+        )
+        widget.set_dataset(SimpleNamespace(datasets=[ds0, ds1], select_index=set(), reject_index=set()))
+        widget.resize(800, 540)
+        widget.show()
+        qapp.processEvents()
+
+        # Trigger point pick right on structure 1 at (5.0, 5.0) in energy subplot.
+        widget.spark_strip.pointPickRequested.emit(1, 5.05, 4.95, 0.5, 0.5)
+        qapp.processEvents()
+        assert emitted == [1]
+        # Active main plot did NOT switch away from dataset 0.
+        assert stub_canvas.get_active_dataset_index() == 0
+    finally:
+        widget.close()
+        widget.deleteLater()
+
+
+def test_nep_result_plot_widget_new_pattern_spark_methods_safe():
+    widget = NepResultPlotWidget.__new__(NepResultPlotWidget)
+    widget.canvas = SimpleNamespace()
+    NepResultPlotWidget._apply_spark_strip_dock(widget, "side")
+    NepResultPlotWidget._refresh_spark_strip(widget)
+    NepResultPlotWidget._schedule_spark_strip_refresh(widget)
+    NepResultPlotWidget._on_spark_card_activated(widget, 0)
+    NepResultPlotWidget._on_spark_point_pick_requested(widget, 0, 0.0, 0.0, 1.0, 1.0)

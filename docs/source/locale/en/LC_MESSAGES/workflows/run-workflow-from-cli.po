@@ -9,7 +9,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: NepTrainKit 3.0.1.dev29\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-25 09:59+0800\n"
+"POT-Creation-Date: 2026-12-25 12:48+0800\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -21,12 +21,12 @@ msgstr ""
 "Generated-By: Babel 2.18.0\n"
 
 #: ../../source/workflows/run-workflow-from-cli.md:1
-#: 9f4dbfbfb2fb45df9491ac90268608da
+#: cd4d3ed751cb48f183e9f57af91e2b46
 msgid "命令行与脚本自动化"
 msgstr "Command-Line & Script Automation"
 
 #: ../../source/workflows/run-workflow-from-cli.md:3
-#: bcc434d30b244e9a890c7e5bd6608a8f
+#: 3dfd802234d54a6d8f73e02fb112ce4c
 msgid ""
 "如果不方便开图形界面（例如在 Linux 计算节点、Slurm 作业或批处理脚本里），可以直接用 `nepkit` "
 "的子命令运行工作流、检查训练集、评测模型和查询卡片参数；直接输入不带子命令的 `nepkit` 仍然照常打开桌面软件。"
@@ -38,77 +38,78 @@ msgstr ""
 "app as usual."
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: 8b1bfcfa29164c198eed83edf10365db
+#: e2b7bfc14f1245f3b4a6543a6daaf181
 msgid "子命令"
 msgstr "Subcommand"
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: c2e5ed69006b488cad0667268ea06bd3
+#: 23d5757d98694557b5c31ce7a89d5d72
 msgid "用来做什么"
 msgstr "What it does"
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: a0cdb2e08a5048adbb7d2615642bedaa
-#, fuzzy
+#: a3f333a9ea35470fa25758079d69e9bc
 msgid "`nepkit workflow`"
-msgstr "nepkit workflow preview flow.json\n"
+msgstr "`nepkit workflow`"
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: 75e21456950949ff80c7318a78781785
+#: 87ad9f6698c5400eb9c8850603f17643
 msgid "预览、校验并执行「构建数据集」导出的 JSON 工作流"
 msgstr "Preview, validate, and run JSON workflows exported from Make Dataset"
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: c3bdb65a2f5c474d96976913b4643b50
+#: eb143a795bd841e4b2193b5c6d1962a0
 msgid "`nepkit audit`"
 msgstr ""
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: 34a04c5de7184ecba803f86bfb330618
+#: b3e444fd6307433bb7e8752ad5aa5738
 msgid "在终端运行训练集评估，输出文本摘要或脱敏 JSON"
 msgstr ""
 "Run Training Set Audit from the terminal and output a text summary or "
 "redacted JSON"
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: 61fb0777f59c46b28bfe0269cce9085d
+#: 98c865a7a63e47318d8bb9ca4a930586
 msgid "`nepkit validate`（或 `nepkit-validate`）"
 msgstr "`nepkit validate` (or `nepkit-validate`)"
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: a50d33ead79a406abb0eb782faf45484
+#: 879adc5e151d424baa76fa315f6fdde5
 msgid "登记模型、导入验证集、在验证套件上批量跑分"
 msgstr "Capture models, import benchmarks, and run validation suites"
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: 3fa097f070aa44089d098b47047930b0
+#: 835cf25849f7406a84a31949d8322861
 msgid "`nepkit cards`"
 msgstr ""
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: d79103f423c8432e86180b6f9258edf9
+#: 1c872368130b40a0821380aba1be6176
 msgid "查看全部可用卡片及其参数清单"
 msgstr "List all available cards and their parameter definitions"
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: 25982de713c24392b7fafd0ffed69423
+#: 7ed1eb85fcc8499c98dbdc732dce49c1
 msgid "`nepkit mcp`"
 msgstr ""
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: 9da0fc1964cc4f7eb608ffc7d025d845
-msgid "启动本地只读 MCP 服务，供 AI 客户端调用（详见 [用 AI 和 MCP 协作](ai-and-mcp.md)）"
+#: 2e27e3fdd23c4c9fa7428f0c39343d1f
+msgid ""
+"启动本地只读 MCP 服务（6 个只读工具），供 AI 客户端调用（详见 [用 Agent Skills 和本地 MCP 协作](ai-and-"
+"mcp.md)）"
 msgstr ""
-"Start the local read-only MCP server for AI clients (see [Working with AI"
-" Assistants and Local MCP](ai-and-mcp.md))"
+"Start the local read-only MCP server (6 read-only tools) for AI clients "
+"(see [Working with Agent Skills and Local MCP](ai-and-mcp.md))"
 
 #: ../../source/workflows/run-workflow-from-cli.md:15
-#: 0130a74bd70240579c64b7a9338eb89d
+#: 8ee2d793a0ed4d31b063e2770b0c30ea
 msgid "校验和运行工作流（`nepkit workflow`）"
 msgstr "Validate and run workflows (`nepkit workflow`)"
 
 #: ../../source/workflows/run-workflow-from-cli.md:17
-#: d007b7f3a4e44bc880340b4fd896879f
+#: 7dddf2ec23804c7ea54b8b98d40bf7ef
 msgid "在「构建数据集」页把工作流导出为 JSON 后，可以不开图形界面直接复现整条流程。适合批量重跑、 写进流水线、或者在服务器上生成训练集。"
 msgstr ""
 "After exporting a workflow as JSON from Make Dataset, you can replay the "
@@ -116,12 +117,12 @@ msgstr ""
 "scripts, or generating datasets on a server."
 
 #: ../../source/workflows/run-workflow-from-cli.md:20
-#: b71908ad12f7447b87eed1addfb8a36f
+#: 5e01361ae7034e1b9fb08ba0cf915a68
 msgid "前提"
 msgstr "Requirements"
 
 #: ../../source/workflows/run-workflow-from-cli.md:22
-#: 1c8ceb19e6344e928d0fbd9fd5ac36ed
+#: 453600097c5946a49f54f3d655c11e8f
 msgid ""
 "工作流必须是当前版本导出的 JSON，也就是每张卡片带有 `params` 对象。旧版本导出的扁平格式 "
 "（参数直接写在卡片顶层）不支持命令行读取，需要先在界面里打开并重新导出一次。遇到这种文件时 命令行会明确报错，不会静默按默认值运行。"
@@ -134,29 +135,29 @@ msgstr ""
 "values."
 
 #: ../../source/workflows/run-workflow-from-cli.md:26
-#: c2e5ed69006b488cad0667268ea06bd3
+#: 6053dd9ea4554f23997f0b3d39fc8d42
 msgid "先看会做什么"
 msgstr "Preview What Will Happen"
 
 #: ../../source/workflows/run-workflow-from-cli.md:28
-#: fcbe528b69fe474189fd427592350af6
+#: 22e2cb7cfa8844af9e4192c5a7b8b961
 msgid "执行前建议先 `preview`。它只解析 JSON，不产生任何结构："
 msgstr ""
 "Before running, use `preview`. It only parses the JSON and produces no "
 "structures:"
 
 #: ../../source/workflows/run-workflow-from-cli.md:30
-#: a0cdb2e08a5048adbb7d2615642bedaa
+#: 2cfa4014d2194c3cb3ea9fcc6d396a8a
 msgid "nepkit workflow preview flow.json\n"
 msgstr "nepkit workflow preview flow.json\n"
 
 #: ../../source/workflows/run-workflow-from-cli.md:34
-#: 633df7d9d87c4d4ea380d698315dff32
+#: 9a6bcd162b224601b2ad87931f985130
 msgid "输出示例："
 msgstr "Example output:"
 
 #: ../../source/workflows/run-workflow-from-cli.md:36
-#: 6fde674569ef4d72b897d2c3169ca09e
+#: ff76f373023740c5be3ec0ca2c664c8f
 msgid ""
 "workflow: flow.json\n"
 "saved by: 3.0.1 (schema 2)\n"
@@ -185,29 +186,29 @@ msgstr ""
 "no structures were produced; use 'run' to execute\n"
 
 #: ../../source/workflows/run-workflow-from-cli.md:51
-#: 7155ea3d3a634ea5924ae7e407f98c66
+#: 049bda25ea724fb1982fe46fe2e92c6f
 msgid "加上 `-i` 可以看到输入结构数量："
 msgstr "Add `-i` to see the input structure count:"
 
 #: ../../source/workflows/run-workflow-from-cli.md:53
-#: 89af6860a301474f84796b7691d1e63a
+#: c8d30e9d7eee489e8c5575ea8adc1620
 msgid "nepkit workflow preview flow.json -i input.xyz\n"
 msgstr "nepkit workflow preview flow.json -i input.xyz\n"
 
 #: ../../source/workflows/run-workflow-from-cli.md:57
-#: a87ab4f091bf41bc971dcd7b7fdb97c7
+#: 8d41d2e3f5fd4370b7a33c7ffb2bce24
 msgid "如果工作流是生成型的（例如原型构建卡），`input` 会显示 `not required`，此时 `run` 不需要 `-i`。"
 msgstr ""
 "If the workflow generates its own structures (for example a prototype "
 "builder card), `input` shows `not required` and `run` does not need `-i`."
 
 #: ../../source/workflows/run-workflow-from-cli.md:59
-#: b4549c3841484a80893df82a44afd40e
+#: 1d8be79dfb2b4c46baafae88c5a86e10
 msgid "先做严格校验"
 msgstr "Validate the JSON first"
 
 #: ../../source/workflows/run-workflow-from-cli.md:61
-#: 20a717b73dde42f1b6abf3cfae10f80e
+#: 576a36056dff479289d2b9519108c5a5
 msgid ""
 "如果是自己手改过 JSON，或者拿到了别人（包括 AI）生成的工作流，可以先跑一次 `validate` 检查 schema "
 "版本、卡片类名和所有参数是否合法，不会真正生成结构："
@@ -217,31 +218,31 @@ msgstr ""
 "names, and every parameter without generating structures:"
 
 #: ../../source/workflows/run-workflow-from-cli.md:64
-#: 708ce9f3bbab4c77a5b1959baae016ea
+#: 279f05e7533c4977b936d06b7e546587
 msgid ""
 "nepkit workflow validate flow.json\n"
 "nepkit workflow validate flow.json --json\n"
 msgstr ""
 
 #: ../../source/workflows/run-workflow-from-cli.md:69
-#: ee31289e69b44987889bc5b9952f0360
+#: 67caec226e76415fbe5c1f147cf851bc
 msgid "校验通过返回 `0`，参数缺失或格式不对会逐项指出并按非零状态退出。"
 msgstr ""
 "Validation exits `0` when clean, or lists every missing or invalid field "
 "and exits non-zero."
 
 #: ../../source/workflows/run-workflow-from-cli.md:71
-#: 85875bc37b96444aaf3b0e6ea2e97ff7
+#: bdf823c1565a484f86722f4ce5e2f6aa
 msgid "执行并导出"
 msgstr "Run and Export"
 
 #: ../../source/workflows/run-workflow-from-cli.md:73
-#: 75a80aa38a2b41de9f899797974c7a20
+#: 4eec203243f445d7996e7384fb5bcdf0
 msgid "nepkit workflow run flow.json -i input.xyz -o output.xyz\n"
 msgstr "nepkit workflow run flow.json -i input.xyz -o output.xyz\n"
 
 #: ../../source/workflows/run-workflow-from-cli.md:77
-#: aa3077e6119b4966b9383673dbb2fe9d
+#: 8ec6a8a5a2814c648e273c95d29c4f88
 msgid "默认导出**全部卡片**的输出，也就是每一级的结果都会写进同一个文件。这和在界面里用 「查看全部输出」导出的范围一致。"
 msgstr ""
 "By default every **card** output is exported, so each stage's result "
@@ -249,14 +250,14 @@ msgstr ""
 "the interface."
 
 #: ../../source/workflows/run-workflow-from-cli.md:80
-#: 810df67c013649868859c2fde628c546
+#: 6c417528559d46d59b9a65117e1718a6
 msgid "按需只导出某张卡片的结果，用 `--card` 指定卡片类名，可以重复多次："
 msgstr ""
 "To export only one card's result, pass its class name with `--card`; "
 "repeat it for several cards:"
 
 #: ../../source/workflows/run-workflow-from-cli.md:82
-#: d4a71d951aa54f5d9501736c3e20abbd
+#: aaee0fe7cc96476684e616444a8f2935
 msgid ""
 "nepkit workflow run flow.json -i input.xyz -o only_supercell.xyz --card "
 "SuperCellCard\n"
@@ -269,33 +270,33 @@ msgstr ""
 "    --card SuperCellCard --card PerturbCard\n"
 
 #: ../../source/workflows/run-workflow-from-cli.md:88
-#: ffaab84f62fa4f3dbc4b0f7c5d89a31a
+#: ae0044fd0cb142c68aa211ba308e39d6
 msgid "卡片类名就是 JSON 里的 `class` 字段，和界面中卡片对应的类一致。"
 msgstr ""
 "The card class name is the `class` field in the JSON, the same class the "
 "card uses in the interface."
 
 #: ../../source/workflows/run-workflow-from-cli.md:90
-#: dfe8eadcb0ac4952b4c4ed7dd4313817
+#: ff63a08f07f0470ead34b372b9d95b1a
 msgid "输出格式为 extxyz，与界面导出保持一致。`-q` 只打印错误，适合放进脚本。"
 msgstr ""
 "The output format is extxyz, consistent with the interface. `-q` prints "
 "errors only, which suits scripts."
 
 #: ../../source/workflows/run-workflow-from-cli.md:92
-#: 0373b053b5e44abc952e7f0e1e03ae27
+#: 409f53b51bf24d1ca6dc769b67e6d073
 msgid "输出分两路"
 msgstr "Two Separate Streams"
 
 #: ../../source/workflows/run-workflow-from-cli.md:94
-#: 3de5d54ea9ed47c4bc362cd54537df23
+#: 3e979cf4de914999bc7e3b553c0ce76c
 msgid "结果摘要走标准输出，错误走标准错误，脚本可以直接分开读："
 msgstr ""
 "The result summary goes to standard output and errors go to standard "
 "error, so a script can read each separately:"
 
 #: ../../source/workflows/run-workflow-from-cli.md:96
-#: bea713f286e84fc8b0edf36b41995024
+#: 69ee82ba501348828e02e92877ad3cba
 msgid ""
 "$ nepkit workflow run flow.json -i input.xyz -o out.xyz\n"
 "SuperCellCard        1 in       1 out\n"
@@ -310,7 +311,7 @@ msgstr ""
 "written: out.xyz\n"
 
 #: ../../source/workflows/run-workflow-from-cli.md:104
-#: 6f030116fab8475f96f1314704cab686
+#: f5179843f29548468e7916f6e710d5fd
 msgid "每张卡一行，按执行顺序排列，`in` 是这张卡收到多少结构，`out` 是它产出多少。这样能直接看出 哪一步在扩增、哪一步在过滤："
 msgstr ""
 "One row per card in execution order: `in` is how many structures the card"
@@ -318,7 +319,7 @@ msgstr ""
 "step expands and which one filters:"
 
 #: ../../source/workflows/run-workflow-from-cli.md:107
-#: 0de2df20f5dc4445a0c4bb094e4b883a
+#: 49ef45e77cd749dab9f4062ec96ee19f
 msgid ""
 "SuperCellCard         1 in       1 out\n"
 "CellStrainCard        1 in    1331 out\n"
@@ -331,7 +332,7 @@ msgstr ""
 "PerturbCard        1381 in   69050 out\n"
 
 #: ../../source/workflows/run-workflow-from-cli.md:114
-#: 8657d9376483438e84ec39573b6706c8
+#: 66b21641f8e14598b020fd3d01b8bf57
 msgid "最后一行的 `total` 里，输入数是整条流程的输入，输出数是全部卡片输出之和，通常大于最后一级； 只想看某一级时用 `--card`。"
 msgstr ""
 "In the closing `total` row the input is the workflow input and the output"
@@ -339,14 +340,14 @@ msgstr ""
 "use `--card` to see a single stage."
 
 #: ../../source/workflows/run-workflow-from-cli.md:117
-#: f2269747657b49609e30e6956cbfdfa5
+#: 8e5ad326523f42d5b34b0cff987b0c1b
 msgid "输出只用 ASCII 字符，所以在 Windows 中文终端（cp936）里不会乱码，也可以直接按空白列拆开："
 msgstr ""
 "The output uses ASCII only, so it is not garbled in a Windows Chinese "
 "console (cp936) and can be split on whitespace:"
 
 #: ../../source/workflows/run-workflow-from-cli.md:119
-#: bb3f0fa31bdc49e1b09faf967ae72077
+#: b6473259ce1e431b85d007e53f851f45
 #, python-brace-format
 msgid ""
 "nepkit workflow run flow.json -i input.xyz -o out.xyz | awk '$3==\"in\" "
@@ -356,7 +357,7 @@ msgstr ""
 "{print $1, $5}'\n"
 
 #: ../../source/workflows/run-workflow-from-cli.md:123
-#: f3201e26200d4a97aa904e15b30a91a2
+#: e48618f3a7d5429e9b38b3ce5091bb0d
 msgid "默认情况下标准错误只会出现错误信息，不会混入库内部的计时和调试日志——即使界面里把日志级别 设成了「调试」也一样，因为命令行不以界面设置为准。"
 msgstr ""
 "By default standard error carries only errors and never the library's "
@@ -364,22 +365,22 @@ msgstr ""
 "\"Debug\": the command line does not follow the interface setting."
 
 #: ../../source/workflows/run-workflow-from-cli.md:126
-#: c6105e19dba749fbad88238f05fee564
+#: ce646b1f97ee4e8c835caf667ea1a882
 msgid "需要看库内部的诊断信息（例如某张卡的耗时）时加 `-v`："
 msgstr "Add `-v` to see library diagnostics such as per-card timings:"
 
 #: ../../source/workflows/run-workflow-from-cli.md:128
-#: a8a7a92dfb2a48d4aca919eccbc9c44b
+#: 0bd0e11417fe44678e5adde59da02c8a
 msgid "nepkit workflow run flow.json -i input.xyz -o out.xyz -v\n"
 msgstr "nepkit workflow run flow.json -i input.xyz -o out.xyz -v\n"
 
 #: ../../source/workflows/run-workflow-from-cli.md:132
-#: 92469743dac94c158b856da31aa3cb0a
+#: 2f5830b6ee6f4285b33b4c9f8dacabcc
 msgid "此时标准错误会出现类似这样的内容："
 msgstr "Standard error then contains lines such as:"
 
 #: ../../source/workflows/run-workflow-from-cli.md:134
-#: a949a9bc17514d84b72e3a18354ca382
+#: 6411a22a05ff4187bf94ad40d0ddd97f
 msgid ""
 "2026-11-05 16:05:01 | DEBUG | NepTrainKit.utils:wrapper:35 - Function "
 "'descriptors' executed in 0.0017 seconds\n"
@@ -389,112 +390,113 @@ msgstr ""
 
 #: ../../source/workflows/run-workflow-from-cli.md
 #: ../../source/workflows/run-workflow-from-cli.md:138
-#: 1085bd72d9a6448e8a23d481b5a6aeef
+#: 3c931948836a41eba30772aa7a4caab6 40b4d9aa9cd44bdab8a8657a8b3f8358
+#: e738270997dc47f1905193ebf53d977a
 msgid "退出码"
 msgstr "Exit Codes"
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: f504cdadde2f41b99ccde4d061f5971e
+#: 1bc4ae5a460648f9a7f0ad00dd4dacfd 80734b23ebad4e5886b05dc09e8af0b9
 msgid "含义"
 msgstr "Meaning"
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: f9befb027e0942b9808b25812d5240f1
+#: 6fc4c5cc8af04c16bd8e6a47f5be83dc 93f8dbadeb0948e1a54f6c6f63bf539c
 msgid "`0`"
 msgstr "`0`"
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: 7d5ad8ea675948aaa68b6bfd5f9b2f2d
+#: bf8a05d07bda4c99abe72dc5d2b586ab
 msgid "成功"
 msgstr "Succeeded"
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: fbf39ee27ab04981bffd6398d5f13bfa
+#: 550de0870fce42e58dbc6663f163a2db 687ae6644a8c41d8a8b3f1205db725ff
 msgid "`2`"
 msgstr "`2`"
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: 4141f741bb994ca7a5cc06eb95be3400
+#: da6d22c540a146cbb7707094d9c52404
 msgid "JSON 无法读取、卡片类未知、输入文件不存在，或某张卡片执行失败"
 msgstr ""
 "The JSON cannot be read, the card class is unknown, the input file does "
 "not exist, or a card failed."
 
 #: ../../source/workflows/run-workflow-from-cli.md:145
-#: a1bd41a442a741969f52843df905411d
+#: 27af73c7ad1c4d379fdc41541206726c
 msgid "任何一张卡片失败都会立即中止整条流程，并在错误信息里指明是哪张卡，不会输出半成品结果。"
 msgstr ""
 "Any card failure aborts the whole pipeline immediately and the message "
 "names the failing card; no partial results are written."
 
 #: ../../source/workflows/run-workflow-from-cli.md:147
-#: 986f0166e8524380825b72f9fbfc4b2a
+#: b147d41a430e47b683b3ff139a579cae
 msgid "在 Python 脚本里调用"
 msgstr "Call It From a Python Script"
 
 #: ../../source/workflows/run-workflow-from-cli.md:149
-#: 7de845815b074b0b9b66bb2e08812c93
+#: 468e5194237846eb825e4d7d344cd8ff
 msgid "界面和命令行的能力，脚本里都能用。三个入口按需要选一个："
 msgstr ""
 "Everything the interface and command line can do is available from a "
 "script. Pick one of three entry points:"
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: 62ca12fad442492999ed0580429e2275
+#: d204ac2e48f14b4d9c98028e4479da1c
 msgid "用途"
 msgstr "Goal"
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: b3ae10c47bc1457db047d18a42f867d0
+#: 44e81cd2c128402baecacb189e313b7a
 msgid "入口"
 msgstr "Entry point"
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: 90731f3bb26a4f8183f3bc9692fc61f6
+#: b69e4c8a6bbd499ab7968838e93216f5
 msgid "一次跑完，拿到结果"
 msgstr "Run once and take the result"
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: 6a2a9f5c0927481da8ef63db42a484ca
+#: 14af18baf42843f1b599c3d5750a2221
 msgid "`run_workflow(payload, structures)`"
 msgstr "`run_workflow(payload, structures)`"
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: 6252f2a90ea64b14a4303f9fc6c5cac4
+#: 74d83f1f3ca0430ababb1ab629e6b069
 msgid "先看计划、再决定是否执行"
 msgstr "Inspect the plan before deciding to run"
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: 0a6bde5c11984d12bbff9d43221850cb
+#: e0aa80be6b654815bcf4ca863ebf4d65
 msgid "`load_workflow(payload)` 返回的 `WorkflowRun`"
 msgstr "The `WorkflowRun` returned by `load_workflow(payload)`"
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: eb5340f79eb844e68ad450198b2e09a4
+#: a25d3a6afb2c48e4bd748f7b3b809636
 msgid "同一份流程反复跑"
 msgstr "Run the same workflow repeatedly"
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: 35c8d677c3be4faa99cbd538a02f6705
+#: cd411d7c9055428c8d81fb15f411e74c
 msgid "复用一个 `WorkflowRun`，省去重复解析"
 msgstr ""
 "When rerunning in batch, reuse one `load_workflow` result to skip "
 "repeated parsing:"
 
 #: ../../source/workflows/run-workflow-from-cli.md:157
-#: 2b7a741dad99490c824a337a08ef8f3f
+#: 814f803f179f4232a1b147ad8a783083
 msgid "`payload` 可以是 JSON 文件路径、JSON 文本，或已经解析好的 dict。"
 msgstr ""
 "`payload` may be a path to a JSON file, JSON text, or an already parsed "
 "dict."
 
 #: ../../source/workflows/run-workflow-from-cli.md:159
-#: 64c3ca4868e645a8bc48e4c750c4e2c4
+#: bcdbc3e281744a34bbbc6cfd260d3ff6
 msgid "最小例子"
 msgstr "Minimal example"
 
 #: ../../source/workflows/run-workflow-from-cli.md:161
-#: 8c8a274073164abbb758e5fa8b0f40e7
+#: a18b2aba7a884f04aa9fa0c74e411dd8
 msgid ""
 "from ase.io import read\n"
 "from NepTrainKit.core.workflow import run_workflow\n"
@@ -525,7 +527,7 @@ msgstr ""
 "format=\"extxyz\")\n"
 
 #: ../../source/workflows/run-workflow-from-cli.md:176
-#: 33ccb9e0007e481893e6502035f81f36
+#: 8c00bc48fad24616b0e9d66d317a7793
 msgid ""
 "`run_workflow` 只负责计算，**不写文件**。要保存时自己写，这样结果可以直接交给后续处理，不必 先落盘再读回来。写 extxyz "
 "时用 `prepare_magnetic_extxyz_export` 包装一下，磁矩信息才会正确 写成 extxyz "
@@ -538,12 +540,12 @@ msgstr ""
 "standard extxyz fields exactly as the interface export does."
 
 #: ../../source/workflows/run-workflow-from-cli.md:180
-#: 927b7b665b6a4e26b4f48e2c0b3ba9c6
+#: ef70813c5f5d437083786885473bf2b3
 msgid "先看计划再执行"
 msgstr "Inspect the plan before running"
 
 #: ../../source/workflows/run-workflow-from-cli.md:182
-#: 47819a4b92214a81a3b57a6e779aa66e
+#: e4f5726e28114d30b38d8f087da078b0
 msgid ""
 "from NepTrainKit.core.workflow import load_workflow\n"
 "\n"
@@ -569,7 +571,7 @@ msgstr ""
 "    print(\"this workflow needs input structures\")\n"
 
 #: ../../source/workflows/run-workflow-from-cli.md:195
-#: 4ca5c06b86524f6bae6a00e6b4cd71eb
+#: d64a9c7243714c7fa9f455c32c1caba1
 msgid ""
 "`preview()` 只解析 JSON，不执行任何卡片。生成型流程（例如原型构建卡）的 `requires_input()` 是 "
 "`False`，`run()` 时可以不传结构。"
@@ -579,17 +581,17 @@ msgstr ""
 " `False`, and `run()` needs no structures."
 
 #: ../../source/workflows/run-workflow-from-cli.md:198
-#: 7ef327e50de34e4e90c07580811d0011
+#: e3b12e197e9d4942879b6b9c9bd03ff1
 msgid "按卡片取结果"
 msgstr "Take results per card"
 
 #: ../../source/workflows/run-workflow-from-cli.md:200
-#: 1613e044b9674b94841e1293219f972c
+#: 36da118f1ec34196b7a7357081627d83
 msgid "`WorkflowResult` 保留每一级的输出，不是只有最后一级："
 msgstr "`WorkflowResult` keeps every stage's output, not just the final one:"
 
 #: ../../source/workflows/run-workflow-from-cli.md:202
-#: 9328907842af4090948f0cdcb71a9ac7
+#: 231effd9857e43758ff68c707729a8fd
 msgid ""
 "未显式合并的永久分叉必须是流程的最后一个节点，其 `result.final()` 为空，因为它没有共同输出。各分支结果仍可按执行序号通过 "
 "`result.outputs(index=...)` 读取；需要连接共享下游时，先在分叉中启用 "
@@ -603,7 +605,7 @@ msgstr ""
 "within each branch pass their results to the next card in order."
 
 #: ../../source/workflows/run-workflow-from-cli.md:204
-#: bdedc31f0a904b03bc6483f527d4a4d4
+#: 0616630c319749a89b2e05360a00421c
 msgid ""
 "result = run.run(read(\"input.xyz\", index=\":\"))\n"
 "\n"
@@ -633,24 +635,24 @@ msgstr ""
 "len(output))\n"
 
 #: ../../source/workflows/run-workflow-from-cli.md:218
-#: 6e79acda9c3b4f5f868fa67d251c794d
+#: ef603210f5ce49b1976f416dc42456d4
 msgid "指定了不存在的卡片或序号时抛 `WorkflowError`，错误信息里会列出所有可用的级别。"
 msgstr ""
 "An unknown card or index raises `WorkflowError`, and the message lists "
 "every available stage."
 
 #: ../../source/workflows/run-workflow-from-cli.md:220
-#: ffc3dd6c479b49da9efeb545be809765
+#: 3126ecf1710842348885b6c40bea89d4
 msgid "只导出某张卡"
 msgstr "Export a single card"
 
 #: ../../source/workflows/run-workflow-from-cli.md:222
-#: 908848c2f5d84a68ab371ce50f87b4b8
+#: 93008b0681e54b40961ad5f20f7cf3d4
 msgid "想复现 `--card` 的效果，取那一级的结果自己写："
 msgstr "To reproduce `--card`, take that stage's result and write it yourself:"
 
 #: ../../source/workflows/run-workflow-from-cli.md:224
-#: e328d1646c9a4f95ab5fc3e1764c4931
+#: 46a2b6eea8bd4580a3ca56adba92bed7
 msgid ""
 "from ase.io import write\n"
 "\n"
@@ -669,17 +671,17 @@ msgstr ""
 "format=\"extxyz\")\n"
 
 #: ../../source/workflows/run-workflow-from-cli.md:233
-#: ee4f8ee27ded4a88b9c00eb69e9b5063
+#: ac5a0b4b7fa0418bbbea28e4243c2bb6
 msgid "批量重跑"
 msgstr "Batch reruns"
 
 #: ../../source/workflows/run-workflow-from-cli.md:235
-#: 1d87c3be1d4944da927f92bc2dfa63bb
+#: dae91a5ce3c84835a845409275213677
 msgid "复用同一个 `run` 对象，避免每次都重新解析 JSON："
 msgstr "Reuse one `run` object to avoid reparsing the JSON every time:"
 
 #: ../../source/workflows/run-workflow-from-cli.md:237
-#: bb9748fed3f444e69d5da68ad593c52f
+#: 2e15ae320c1a4663a815b3189e301ad0
 #, fuzzy
 msgid ""
 "run = load_workflow(\"flow.json\")\n"
@@ -694,19 +696,19 @@ msgstr ""
 "    print(path, len(run.run(structures).final()))\n"
 
 #: ../../source/workflows/run-workflow-from-cli.md:245
-#: 551e28eef80c4eb4b9d14b2ecc924403
+#: 380e0d8c179c4442b605abdd95479ea3
 msgid "`run.run()` 每次调用都是独立的，不会累积上一次的结果。"
 msgstr ""
 "Each `run.run()` call is independent and never accumulates the previous "
 "result."
 
 #: ../../source/workflows/run-workflow-from-cli.md:247
-#: c46f76dd92b644448523c2575a0e5827
+#: 269762cccb6940cf96d66729e464191b
 msgid "在自己的脚本里处理错误"
 msgstr "Handle failures in your own script"
 
 #: ../../source/workflows/run-workflow-from-cli.md:249
-#: 465825a30de8451a85d75bb0ce078776
+#: 8dc44f3d779d4f65b0a1eade0cbfcc7e
 msgid ""
 "`WorkflowError` 覆盖 JSON 格式、未知卡片、取不到结果这几类问题；某张卡执行失败时抛的是 "
 "`CardOperationError` 子类（例如模型文件不存在是 `FileNotFoundError`）。要一次抓住所有情况："
@@ -717,7 +719,7 @@ msgstr ""
 " once:"
 
 #: ../../source/workflows/run-workflow-from-cli.md:252
-#: ddbc05c368e84060b7568078783c3a98
+#: 19dc3db1438d4e02af632148dbac1bd7
 msgid ""
 "from NepTrainKit.core.workflow import WorkflowError, load_workflow\n"
 "from NepTrainKit.core.cards.errors import CardOperationError\n"
@@ -738,38 +740,38 @@ msgstr ""
 "    print(\"workflow failed:\", exc)\n"
 
 #: ../../source/workflows/run-workflow-from-cli.md:262
-#: ccf8b824f0e74145845b55d56ea7099a
+#: 1c59f19ef3434893900035957b7c2145
 msgid "与界面执行的差别"
 msgstr "Differences From the Interface"
 
 #: ../../source/workflows/run-workflow-from-cli.md:264
-#: 34c12e5459ad4dd5b14e2b05c0d4cbb4
+#: f2af8d6fb9cd49e19c9023c778ff6995
 msgid "命令行复现的是同一套卡片逻辑，但以下几点不同："
 msgstr "The command line reproduces the same card logic, with these differences:"
 
 #: ../../source/workflows/run-workflow-from-cli.md:266
-#: 017a7359bf994a80a02c9a776619de29
+#: 060648c124da41d58b50641b34863941
 msgid "**不读取软件设置**。界面里的「排序原子」等全局开关不会影响命令行结果。"
 msgstr ""
 "**Application settings are not read.** Global switches such as \"Sort "
 "atoms\" in the interface do not affect command line results."
 
 #: ../../source/workflows/run-workflow-from-cli.md:267
-#: 72e431583f204b359427d0be3de6abd3
+#: df3dc7b10d4d4dc88dd50c42b9f53e05
 msgid "**不写运行状态**。工作流库只保存配置，命令行同样不产生 `run_outcome` 之类的运行记录。"
 msgstr ""
 "**No run state is written.** The workflow library stores configuration "
 "only, and the command line likewise records nothing like `run_outcome`."
 
 #: ../../source/workflows/run-workflow-from-cli.md:268
-#: 4f1b1194d5744aaeb97dd8b9b3016966
+#: 83629af1f4ba4b28ade258d662c57a75
 msgid "**失败即中止**，与界面一致；不会跳过错过的卡片继续执行。"
 msgstr ""
 "**A failure stops the run**, as in the interface; a failed card is never "
 "skipped."
 
 #: ../../source/workflows/run-workflow-from-cli.md:270
-#: 3501ce1e13da40c8b5e3fa60336ee3e8
+#: f157c95b5ede4e1bac9e51abcccce2c0
 msgid "如果命令行结果和界面不一致，先确认两边用的是同一个导出的 JSON，并检查是否依赖了界面里的 全局设置。"
 msgstr ""
 "If command line results differ from the interface, first confirm both use"
@@ -777,30 +779,30 @@ msgstr ""
 "settings."
 
 #: ../../source/workflows/run-workflow-from-cli.md:273
-#: 53668eb60863412c99431ead27e75905
+#: 23829e616c3f49c58d73666015b60838
 msgid "换机器运行时的模型路径"
 msgstr "Model Paths When Running on Another Machine"
 
 #: ../../source/workflows/run-workflow-from-cli.md:275
-#: fa1f912bffed4b6fa8358f6357487e4e
+#: c71c6e3e4e394677924d4c7006b26b8e
 msgid "模型路径分两种情况，行为不同。"
 msgstr "Model paths behave differently in two cases."
 
 #: ../../source/workflows/run-workflow-from-cli.md:277
-#: ca03f5e48f314b6ab7cc6e95b6a85a91
+#: 4a3f3c5a841b4f31a51374bcd2b09373
 msgid "**软件自带的模型（`nep89`）是可移植的。** 导出时不会写死某台机器上的绝对路径，而是写成标记 `bundled:nep89`："
 msgstr ""
 "**The bundled model (`nep89`) is portable.** The export does not hardcode"
 " one machine's absolute path but writes the token `bundled:nep89`:"
 
 #: ../../source/workflows/run-workflow-from-cli.md:280
-#: 41c444d907c84a9b8e011b189592a9b6
+#: 49f5f1be7c2147efa9e4500e80ccff3a
 #, python-brace-format
 msgid "\"params\": { \"nep_path\": \"bundled:nep89\", ... }\n"
 msgstr "\"params\": { \"nep_path\": \"bundled:nep89\", ... }\n"
 
 #: ../../source/workflows/run-workflow-from-cli.md:284
-#: e5d7a7d9264844eaa4819f6e4d45ea2b
+#: fa04a8cee7bc47a9b973c622e6e9d0b7
 msgid ""
 "运行时会解析成当前机器上真实的模型文件，所以在别的机器、别的安装位置或换了 Python 环境都能 "
 "直接跑。界面上显示的仍然是完整路径，标记只存在于数据里。"
@@ -811,7 +813,7 @@ msgstr ""
 "the token exists only in the data."
 
 #: ../../source/workflows/run-workflow-from-cli.md:287
-#: d22a8d8d2692494aa37c0e432d6dc185
+#: fcd939bbd981463691acb63c69209c21
 msgid "**你自己选的模型文件保留绝对路径。** 这类文件只存在于你指定的位置，软件无法替你在别的机器上 找到它，所以原样记录："
 msgstr ""
 "**A model file you chose keeps its absolute path.** Such a file exists "
@@ -819,13 +821,13 @@ msgstr ""
 "machine, so it is recorded as-is:"
 
 #: ../../source/workflows/run-workflow-from-cli.md:290
-#: 6e4fa67372c4404b971c7ba3ecd7c3bc
+#: b2b36a442b9941fabcba8bc001013dd8
 #, python-brace-format
 msgid "\"params\": { \"nep_path\": \"/opt/models/my_custom.nep\", ... }\n"
 msgstr "\"params\": { \"nep_path\": \"/opt/models/my_custom.nep\", ... }\n"
 
 #: ../../source/workflows/run-workflow-from-cli.md:294
-#: 53e98c824089428ab7985146c8dc6f0f
+#: 07bb028751404683bc4fec8482af5cd5
 msgid "换机器运行这类工作流时，需要把 `nep_path` 改成目标机器上的真实路径。路径不存在时命令行会明确 报出找不到的文件："
 msgstr ""
 "To run such a workflow elsewhere, change `nep_path` to a real path on the"
@@ -833,12 +835,12 @@ msgstr ""
 "missing file:"
 
 #: ../../source/workflows/run-workflow-from-cli.md:297
-#: f9e26b5d478f4460a6cd384a07261c6a
+#: 091307f0d6a341d8bf39618fa7ed01ba
 msgid "error: NEP file does not exist: /opt/models/my_custom.nep\n"
 msgstr "error: NEP file does not exist: /opt/models/my_custom.nep\n"
 
 #: ../../source/workflows/run-workflow-from-cli.md:301
-#: fb8dd44cf15245d68df60ea368ec222f
+#: e1bac698c157494584da631b98526fb4
 msgid ""
 "旧版本导出的 JSON 里 `nep_path` 是绝对路径，这类文件仍然可以正常加载；如果你希望它在其他机器 上也能用，把它改成 "
 "`bundled:nep89` 即可。"
@@ -848,12 +850,12 @@ msgstr ""
 "`bundled:nep89`."
 
 #: ../../source/workflows/run-workflow-from-cli.md:304
-#: 1bde16f412dc48cf8629ac4a588c771e
+#: f0c69ef2e9554351a89679b73b8002a9
 msgid "需要知道当前机器上自带模型的真实路径时："
 msgstr "To find the bundled model's real path on the current machine:"
 
 #: ../../source/workflows/run-workflow-from-cli.md:306
-#: c492e8132cdc45f2bfa4aefeab8208d0
+#: 1f64719c905e49a7a89c31d1d7c4faa5
 msgid ""
 "python -c \"from NepTrainKit.paths import get_bundled_nep89_path; "
 "print(get_bundled_nep89_path())\"\n"
@@ -862,12 +864,12 @@ msgstr ""
 "print(get_bundled_nep89_path())\"\n"
 
 #: ../../source/workflows/run-workflow-from-cli.md:310
-#: dadf1c474b834221bcb97455e81925d9
+#: ff0953079dab45318ec9626b20b055c5
 msgid "命令行训练集评估（`nepkit audit`）"
 msgstr "Headless training-set audit (`nepkit audit`)"
 
 #: ../../source/workflows/run-workflow-from-cli.md:312
-#: a2de3a05726248d2a7792052aa0da7ad
+#: 2b8336adb2314a2fabd2b2b3f2990b54
 msgid "不用打开桌面界面，就可以直接对一份 EXTXYZ/XYZ 训练集跑健康体检、组分、结构相、化学短程序 和磁序检查："
 msgstr ""
 "Run data-quality checks plus composition, structural-phase, chemical SRO,"
@@ -875,14 +877,14 @@ msgstr ""
 "shell:"
 
 #: ../../source/workflows/run-workflow-from-cli.md:315
-#: 16b4e8e59e5545d5bfa70412998ea9a5
+#: ec153502f35649b9a96aa6d5cd52b33a
 msgid ""
 "nepkit audit train.xyz\n"
 "nepkit audit train.xyz --model nep.txt --json -o audit_summary.json\n"
 msgstr ""
 
 #: ../../source/workflows/run-workflow-from-cli.md:320
-#: 319563be9c1c41a5ad45b342d40ce660
+#: 176992272b3d4f07a77d23cce4d07748
 msgid ""
 "默认输出会自动去掉本机文件路径，方便直接发给合作者或放进工单；如果需要保留原始路径，加上 `--include-"
 "paths`。只关心基础体检、不想跑相或磁分类时，可加 `--no-phase` 或 `--no-magnetism`。"
@@ -893,12 +895,12 @@ msgstr ""
 "basic checks."
 
 #: ../../source/workflows/run-workflow-from-cli.md:324
-#: 58fbf1443f094a80b09db2fc3469059e
+#: 51c1a802f8194d8bb2a15f59f2a37ec8
 msgid "命令行模型验证（`nepkit validate`）"
 msgstr "Headless model validation (`nepkit validate`)"
 
 #: ../../source/workflows/run-workflow-from-cli.md:326
-#: fb5131f011b14935a26ba9f8300a7697
+#: 8a619fb5072546dc93477c16b6ed5961
 msgid ""
 "在集群训练完一版新势函数后，可以直接在作业脚本末尾跑一遍套件验证（`nepkit validate` 和 `nepkit-validate` "
 "完全等价）："
@@ -908,7 +910,7 @@ msgstr ""
 "validate` and `nepkit-validate` are identical):"
 
 #: ../../source/workflows/run-workflow-from-cli.md:329
-#: a058628cec034994811d57a8d93562db
+#: 7ae4aa1f223c48cbacf18384a459e89a
 msgid ""
 "nepkit validate capture train_dir/nep.txt --name v14 --star\n"
 "nepkit validate import eos_bcc.xyz --name \"Fe bcc EOS\" --source DFT "
@@ -921,7 +923,7 @@ msgid ""
 msgstr ""
 
 #: ../../source/workflows/run-workflow-from-cli.md:338
-#: d262024afc654917967a3c59840357ef
+#: 601ecd6837e342e6aa9a1da738272fd8
 msgid ""
 "可通过 `--library` 或环境变量 `NEPTRAINKIT_LIBRARY` 指定共享的库目录，也可通过 `--backend "
 "auto|cpu|cuda` 指定计算后端。`run` 在文本和 `--json` 模式下的退出码含义固定："
@@ -931,46 +933,45 @@ msgstr ""
 "`run` uses the same exit codes in both text and `--json` modes:"
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: 2f14af7e4fa94fd081c63dd6c74bf805
+#: 0d72547ca6ad468186977a256647665f
 msgid "全部验证项运行完成，且已配置的基准比较没有退化"
 msgstr ""
 "All items finished and no configured rankable baseline comparison "
 "regressed"
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: f9befb027e0942b9808b25812d5240f1
-#, fuzzy
+#: 1f647bb836524ab98c09401bc39341bc
 msgid "`1`"
-msgstr "`2`"
+msgstr "`1`"
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: 8c990a669dc0441686dd8d84e8ef38b4
+#: 71ae4f7160ea431a81c574aafd707e81
 msgid "相比基准出现指标退化，或无参考诊断报告检查失败"
 msgstr ""
 "A model metric regressed against the baseline, or a reference-free "
 "diagnostic failed"
 
 #: ../../source/workflows/run-workflow-from-cli.md
-#: a45c0f9cb09c4352808019af129d0b4f
+#: 3b62b4a0e78447efb419333bf0759a76
 msgid "套件为空、任务运行失败／不支持，或基准比较缺少所需指标（优先于 `1`）"
 msgstr ""
 "Empty suite, execution error/unsupported task, or missing required "
 "baseline metric (takes precedence over `1`)"
 
 #: ../../source/workflows/run-workflow-from-cli.md:347
-#: 01aea6307f624fcab48ad91f5f252d95
+#: 4e20b2297dd64d9f91227cd0685f3557
 msgid "查询卡片与参数目录（`nepkit cards`）"
 msgstr "Inspect the card catalog (`nepkit cards`)"
 
 #: ../../source/workflows/run-workflow-from-cli.md:349
-#: 3141b3e1637743888c3bdd6d662013e4
+#: 3e8f6b3be9624ca382e6ebe8a99ef773
 msgid "写自动化脚本或手改工作流 JSON 时，可以用 `nepkit cards` 直接查卡片类名和参数字段："
 msgstr ""
 "Look up card class names and parameter schemas directly when writing "
 "scripts or hand-editing workflow JSON:"
 
 #: ../../source/workflows/run-workflow-from-cli.md:351
-#: 1613a341de614e7a934431fdbe5a36fe
+#: 8dd6cd311aff4332836bd8fe70cd2dbe
 msgid ""
 "nepkit cards\n"
 "nepkit cards --kind generator\n"

@@ -1,8 +1,17 @@
 # NepTrainKit Agent Notes
 
-## Project Skill
+## Project Skills
 
-For turning user requirements into an importable Make Dataset workflow with existing cards, read `skills/make-dataset-workflow/SKILL.md`.
+### User & Researcher Skills
+
+Route NEP dataset, validation, and active-learning tasks to the corresponding repo-local skill:
+
+- **Make Dataset workflow authoring & execution** (`workflow_schema: 2`, `nepkit cards`, `nepkit workflow` validate/dry-run/run): read `skills/nepkit-make-dataset/SKILL.md`.
+- **Dataset audit & gap diagnosis** (`nepkit audit` integrity, crystal phases, magnetic orders, shell-resolved SRO, `Show NEP` quick-filter expressions, gap-filling recipes): read `skills/nepkit-dataset-audit/SKILL.md`.
+- **Model validation & benchmarking** (`nepkit validate` across `nep.txt` versions for E/F/V/MF accuracy, EOS/mEOS, reference responses, and four-state exchange diagnostics): read `skills/nepkit-model-validation/SKILL.md`.
+- **End-to-end active-learning loop** (dataset audit, multi-model validation, targeted Make Dataset candidate generation including warm-start FPS against existing `train.xyz`, and pre-training quality gates): read `skills/nepkit-active-learning/SKILL.md`.
+
+### Developer Card Skill
 
 This repo has a local skill at `skills/make-dataset-card-dev/SKILL.md`.
 

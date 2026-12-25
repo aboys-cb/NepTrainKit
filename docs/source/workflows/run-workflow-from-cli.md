@@ -10,7 +10,7 @@
 | `nepkit audit` | 在终端运行训练集评估，输出文本摘要或脱敏 JSON |
 | `nepkit validate`（或 `nepkit-validate`） | 登记模型、导入验证集、在验证套件上批量跑分 |
 | `nepkit cards` | 查看全部可用卡片及其参数清单 |
-| `nepkit mcp` | 启动本地只读 MCP 服务，供 AI 客户端调用（详见 [用 AI 和 MCP 协作](ai-and-mcp.md)） |
+| `nepkit mcp` | 启动本地只读 MCP 服务（6 个只读工具），供 AI 客户端调用（详见 [用 Agent Skills 和本地 MCP 协作](ai-and-mcp.md)） |
 
 ## 校验和运行工作流（`nepkit workflow`）
 

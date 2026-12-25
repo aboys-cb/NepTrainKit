@@ -21,7 +21,7 @@ NepTrainKit 是一套面向神经演化势（NEP）训练数据准备、评估�
 - **训练集评估（Training Set Audit）**：在训练前先查出重叠原子、非法数值、冲突标签等硬伤，再看精确组分、常见晶体原型、磁序类型以及化学／磁短程序（Warren-Cowley SRO）分布，支持导出可发给合作者的 HTML 报告。
 - **模型验证（Model Validation）**：把不同轮次的 `nep.txt` 放在同一批封存参考数据上并排比较 E/F/V/MF 精度、EOS 曲线与残差、参考响应、四态交换扫描等，预测结果按内容哈希缓存复用。
 - **项目记录（Projects）**：按材料体系整理多轮迭代的模型版本、数据路径和备注，选中版本即可直接带入模型验证。
-- **命令行与 AI 协作**：不用打开图形界面，就能在终端运行 `nepkit workflow`、`nepkit audit`、`nepkit validate` 和 `nepkit cards`；也支持通过界面里的 `AI 助手（L1）` 配合任意聊天模型起草并校验工作流，或启动本地只读 MCP 服务（`nepkit mcp`）供支持 MCP 的 AI 客户端直接查询数据和卡片，不绑定特定平台，也不会擅自改动你的本地文件。
+- **命令行与 AI 协作**：不用打开图形界面，就能在终端运行 `nepkit workflow`、`nepkit audit`、`nepkit validate` 和 `nepkit cards`；还可将仓库内置的 4 个 Agent Skills（`skills/nepkit-*`）接入 Codex、Claude Code、Antigravity、Cursor 等 AI 编程助手，或启动本地只读 MCP 服务（`nepkit mcp`，6 个只读工具）供支持 MCP 的客户端直接查询结构、审计摘要、卡片目录与验证成绩单，不绑定特定平台，也不会擅自改动你的本地文件。
 
 ## 安装
 

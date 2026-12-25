@@ -1057,6 +1057,10 @@ msgid ""
 msgstr ""
 
 #: 187dd0e89f6a469aace15f6a766330ee NepTrainKit.core.io.base.ResultData:1 of
+msgid "基类：:py:class:`~NepTrainKit.core.io.distribution.DistributionAnalysisMixin`"
+msgstr "Bases: :py:class:`~NepTrainKit.core.io.distribution.DistributionAnalysisMixin`"
+
+#: 187dd0e89f6a469aace15f6a766330ee NepTrainKit.core.io.base.ResultData:1 of
 msgid ""
 "基类：:py:class:`~NepTrainKit.core.io.distribution.DistributionAnalysisMixin`,"
 " :py:class:`~PySide6.QtCore.QObject`"

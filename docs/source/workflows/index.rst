@@ -58,4 +58,4 @@
    从训练误差定位下一轮数据缺口 <review-training-results>
    组织多轮数据和模型版本 <manage-iterations>
    命令行与脚本自动化 <run-workflow-from-cli>
-   用 AI 助手和本地 MCP 协作 <ai-and-mcp>
+   用 Agent Skills 和本地 MCP 协作 <ai-and-mcp>

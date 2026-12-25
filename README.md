@@ -21,7 +21,7 @@ NepTrainKit is a desktop and command-line toolkit for building, checking, and va
 - **Training Set Audit**: catch formatting or label problems before training, and inspect composition, crystal prototypes, magnetic orders, and shell-resolved chemical/magnetic short-range order (SRO), with shareable HTML reports.
 - **Model Validation**: compare multiple `nep.txt` versions on the same sealed benchmarks—including E/F/V/MF accuracy, EOS curves and residuals, reference responses, and four-state exchange scans—with hash-verified prediction caching.
 - **Projects**: keep track of models, datasets, and notes across active-learning rounds, and send any saved model straight into validation.
-- **Headless CLI & AI workflows**: run workflows, dataset audits, card catalogs, and validation suites from the shell (`nepkit workflow`, `nepkit audit`, `nepkit validate`, `nepkit cards`). You can also use the built-in `AI Assistant (L1)` with any chat model, or attach the local read-only MCP server (`nepkit mcp`) to MCP-capable clients—no vendor lock-in and no silent file edits.
+- **Headless CLI & AI workflows**: run workflows, dataset audits, card catalogs, and validation suites from the shell (`nepkit workflow`, `nepkit audit`, `nepkit validate`, `nepkit cards`). Pair them with the repository's four Agent Skills (`skills/nepkit-*`) in coding agents (Codex, Claude Code, Antigravity, Cursor, etc.), or attach the local read-only MCP server (`nepkit mcp`, 6 tools) to MCP-capable clients—no vendor lock-in and no silent file edits.
 
 ## Installation
 

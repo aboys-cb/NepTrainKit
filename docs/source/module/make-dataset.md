@@ -99,6 +99,6 @@ candidate_pool_fps.xyz
 
 这个入口不会清空当前工作区，只会把剪贴板里的卡片追加到末尾。需要完整替换工作区时，仍然使用 `Load → Import Card Config` 导入保存好的 JSON 文件。
 
-## 用 `AI 助手（L1）` 起草并校验工作流
+## 导入经命令行、Agent Skills 或 MCP 校验的工作流
 
-如果不确定该组合哪几张卡片，可以点顶部的 `AI 助手（L1）` 生成脱敏提示词发给任意聊天模型，再把返回的 JSON 粘回来做参数校验与数量预估，确认后再一次导入工作区。详细步骤和本地只读 MCP 接入方式见 [用 AI 助手和本地 MCP 协作](../workflows/ai-and-mcp.md)。
+如果不确定该组合哪几张卡片，可以先通过仓库自带的 Agent Skills（如 `skills/nepkit-make-dataset`）、`nepkit cards` / `nepkit workflow validate` 命令行，或本地只读 MCP 服务（`nepkit mcp`）起草、校验并试跑 `workflow_schema: 2` 工作流 JSON。确认参数和预估结构规模无误后，回到 `构建数据集` 页面通过 `Load → Import Card Config` 打开 JSON 文件整体载入，或复制 JSON 后直接按 `Ctrl+V`（`Load → Paste Card JSON`）粘贴到当前工作区。详细接入方式见 [用 Agent Skills 和本地 MCP 协作](../workflows/ai-and-mcp.md)。

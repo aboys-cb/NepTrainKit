@@ -122,7 +122,7 @@ class NepResultPlotWidget(QWidget):
             f"}}"
         )
         self._stage_layout = QVBoxLayout(self.stage_frame)
-        self._stage_layout.setContentsMargins(0, 0, 0, 0)
+        self._stage_layout.setContentsMargins(1, 1, 1, 1)
         self._stage_layout.setSpacing(0)
 
         self.stage_header = PlotStageHeaderBar(self.stage_frame)
@@ -461,7 +461,37 @@ class NepResultPlotWidget(QWidget):
         if not payloads:
             payloads = _build_fallback_spark_payloads(canvas)
 
-        if not payloads or len(payloads) <= 1:
+        if payloads:
+            payloads = list(payloads)
+            if len(payloads) > 1 and any(bool(item.get("active", False)) for item in payloads):
+                active_indices = {
+                    int(item.get("dataset_index", -1))
+                    for item in payloads
+                    if bool(item.get("active", False))
+                }
+                payloads = [item for item in payloads if not bool(item.get("active", False))]
+                raw_slots = getattr(canvas, "_plot_dataset_indices", None)
+                if (
+                    isinstance(raw_slots, (list, tuple))
+                    and len(raw_slots) > 1
+                    and int(raw_slots[0]) in active_indices
+                ):
+                    by_idx = {int(item.get("dataset_index", -1)): item for item in payloads}
+                    reordered = []
+                    used: set[int] = set()
+                    for slot_idx in raw_slots[1:]:
+                        s_idx = int(slot_idx)
+                        if s_idx in by_idx and s_idx not in used:
+                            reordered.append(by_idx[s_idx])
+                            used.add(s_idx)
+                    for item in payloads:
+                        s_idx = int(item.get("dataset_index", -1))
+                        if s_idx not in used:
+                            reordered.append(item)
+                            used.add(s_idx)
+                    payloads = reordered
+
+        if not payloads:
             strip.clear()
             strip.hide()
             return

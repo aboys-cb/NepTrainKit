@@ -72,8 +72,6 @@ VISPY_MAIN_LOD_GRID = 1600
 SPATIAL_BIN_GRID_SIZE = 128
 SPATIAL_BIN_MIN_POINTS = 4096
 POLYGON_GRID_CULL_MIN_CANDIDATES = 8192
-POLYGON_RDP_MIN_VERTICES = 64
-POLYGON_RDP_REL_TOL = 0.0035
 LASSO_MIN_MOVE_PX = 1.5
 DIAGONAL_DASH_COUNT = 36
 
@@ -466,52 +464,6 @@ def _build_subpixel_lod_indices(
     return np.ascontiguousarray(np.concatenate(parts), dtype=np.uint32)
 
 
-def _simplify_polygon_rdp(polygon_xy: np.ndarray, rel_tol: float = POLYGON_RDP_REL_TOL) -> np.ndarray:
-    """Iterative vectorized Ramer-Douglas-Peucker simplification for high-vertex lasso polygons."""
-    pts = np.asarray(polygon_xy, dtype=np.float64)
-    n = int(pts.shape[0])
-    if n <= POLYGON_RDP_MIN_VERTICES:
-        return pts
-
-    xmin, ymin = float(np.min(pts[:, 0])), float(np.min(pts[:, 1]))
-    xmax, ymax = float(np.max(pts[:, 0])), float(np.max(pts[:, 1]))
-    diag = float(np.hypot(xmax - xmin, ymax - ymin))
-    eps = diag * float(rel_tol)
-    if eps <= 0.0:
-        return pts
-
-    keep = np.zeros(n, dtype=bool)
-    keep[0] = True
-    keep[-1] = True
-    stack = [(0, n - 1)]
-    eps2 = eps * eps
-
-    while stack:
-        start, end = stack.pop()
-        if end - start <= 1:
-            continue
-        p0 = pts[start]
-        p1 = pts[end]
-        seg = p1 - p0
-        seg_len2 = float(seg[0] * seg[0] + seg[1] * seg[1])
-        sub = pts[start + 1 : end]
-        diff = sub - p0
-        if seg_len2 <= 1e-24:
-            dist2 = diff[:, 0] * diff[:, 0] + diff[:, 1] * diff[:, 1]
-        else:
-            cross = diff[:, 0] * seg[1] - diff[:, 1] * seg[0]
-            dist2 = (cross * cross) / seg_len2
-        rel_idx = int(np.argmax(dist2))
-        if float(dist2[rel_idx]) > eps2:
-            split = start + 1 + rel_idx
-            keep[split] = True
-            stack.append((start, split))
-            stack.append((split, end))
-
-    simplified = pts[keep]
-    return simplified if simplified.shape[0] >= 3 else pts
-
-
 def _segments_intersect_aabbs(
     rx0: np.ndarray,
     rx1: np.ndarray,
@@ -752,7 +704,14 @@ class SpatialBinIndex:
         ry0 = self.y_edges[grid_y] - self._y_tol
         ry1 = self.y_edges[grid_y + 1] + self._y_tol
 
-        boundary_mask = _segments_intersect_aabbs(rx0, rx1, ry0, ry1, polygon_xy)
+        # Bound the cell-by-edge temporaries without approximating the lasso.
+        batch_size = max(1, 262144 // len(polygon_xy))
+        boundary_mask = np.empty(cells.size, dtype=bool)
+        for start in range(0, cells.size, batch_size):
+            batch = slice(start, start + batch_size)
+            boundary_mask[batch] = _segments_intersect_aabbs(
+                rx0[batch], rx1[batch], ry0[batch], ry1[batch], polygon_xy
+            )
         boundary_cells = cells[boundary_mask]
         non_boundary_mask = ~boundary_mask
 
@@ -2783,7 +2742,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         super().clear_axes()
 
 
-    def set_nep_result_data(self,dataset):
+    def set_nep_result_data(self, dataset: NepTrainResultData):
         """Attach a NepTrain result dataset to the canvas.
         
         Parameters
@@ -2791,7 +2750,14 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         dataset : NepTrainResultData
             Dataset used for plotting and interaction.
         """
-        self.nep_result_data:NepTrainResultData=dataset
+        if dataset is not self.nep_result_data:
+            self._search_highlight_indices.clear()
+            if self._plot_dataset_indices:
+                # Retain the active property order, but release all previous plot layers.
+                slots = self._plot_dataset_indices.copy()
+                self.init_axes(len(self.axes_list))
+                self._plot_dataset_indices = slots
+        self.nep_result_data = dataset
         self._ensure_plot_dataset_indices()
 
     def _ensure_plot_dataset_indices(self):
@@ -3964,7 +3930,6 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         total_t0 = time.perf_counter()
         warmed = 0
         overlay_size = Config.getint("widget", "vispy_marker_size", 6) or 6
-        empty = np.empty((0, 2), dtype=np.float32)
         for plot in self.axes_list:
             dataset = self.get_axes_dataset(plot)
             if dataset is None:
@@ -3972,9 +3937,9 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             t0 = time.perf_counter()
             self._overlay_position_lookup(dataset)
             if self._is_plot_rendered(plot) and getattr(plot, "_scatter", None):
-                plot.set_overlay_positions("loaded", empty, color=Brushes.LoadedOverlay, size=overlay_size)
-                plot.set_overlay_positions("show", empty, color=Brushes.Show, size=overlay_size)
-                plot.set_overlay_positions("selected", empty, color=Brushes.Selected, size=overlay_size)
+                plot._ensure_overlay("loaded", color=Brushes.LoadedOverlay, size=overlay_size)
+                plot._ensure_overlay("show", color=Brushes.Show, size=overlay_size)
+                plot._ensure_overlay("selected", color=Brushes.Selected, size=overlay_size)
             warmed += 1
             _vispy_perf_log(
                 "overlay.cache_prewarm_plot",
@@ -4463,8 +4428,6 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         if polygon_xy.ndim != 2 or polygon_xy.shape[0] < 3:
             self.select_index([], reverse)
             return
-        if polygon_xy.shape[0] > POLYGON_RDP_MIN_VERTICES:
-            polygon_xy = _simplify_polygon_rdp(polygon_xy, rel_tol=POLYGON_RDP_REL_TOL)
 
         px = polygon_xy[:, 0]
         py = polygon_xy[:, 1]

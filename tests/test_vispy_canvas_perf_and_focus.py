@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import os
+import gc
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -677,7 +679,7 @@ def test_lasso_overlay_incremental_path_and_jitter_filtering():
         canvas.close()
 
 
-def test_rdp_and_grid_accelerated_polygon_selection_matches_bruteforce(restore_plot_prefs):
+def test_grid_accelerated_polygon_selection_matches_bruteforce(restore_plot_prefs):
     rng = np.random.default_rng(77)
     n_atoms = 10_000  # 30,000 force points (> 8192 grid-cull threshold)
     ref = rng.uniform(-5.0, 5.0, (n_atoms, 3)).astype(np.float32)
@@ -719,11 +721,68 @@ def test_rdp_and_grid_accelerated_polygon_selection_matches_bruteforce(restore_p
         expected_ids = np.unique(sidx[inside_ref]).astype(np.int64).tolist()
         assert got_ids == expected_ids
 
-        # High-vertex (> 64) lasso circle simplified by RDP reduces vertices drastically
-        angles = np.linspace(0.0, 2.0 * np.pi, 300, endpoint=False)
-        dense_circle = np.column_stack([2.0 * np.cos(angles), 2.0 * np.sin(angles)])
-        simplified = vispy_canvas._simplify_polygon_rdp(dense_circle)
-        assert 8 <= simplified.shape[0] < 64
+    finally:
+        canvas.close()
+
+
+@pytest.mark.parametrize("extra_points", [0, 9000])
+def test_lasso_uses_original_boundary_for_near_edge_points(extra_points):
+    angles = np.linspace(0, 2 * np.pi, 300, endpoint=False)
+    polygon = np.column_stack((np.cos(angles), np.sin(angles)))
+    points = np.vstack((polygon * 0.996, [0, 0], polygon * 1.004,
+                        np.random.default_rng(42).uniform(-1, 1, (extra_points, 2))))
+    dataset = NepPlotData(points[:, ::-1], title="energy")
+    expected = np.flatnonzero(CanvasBase.is_point_in_polygon(points, polygon)).tolist()
+    canvas = vispy_canvas.VispyCanvas()
+    try:
+        canvas.init_axes(1)
+        canvas.set_nep_result_data(_make_result_data([dataset]))
+        canvas.select_index = MagicMock()
+        canvas.select_point_from_polygon(polygon, False)
+        canvas.select_index.assert_called_once_with(expected, False)
+    finally:
+        canvas.close()
+
+
+def test_preserved_selection_stays_visible_after_replot():
+    data = np.arange(12, dtype=float).reshape(-1, 2)
+    result = _make_result_data([NepPlotData(data, title=t) for t in ("energy", "force")])
+    canvas = vispy_canvas.VispyCanvas()
+    try:
+        canvas.set_main_only_mode(True)
+        canvas.init_axes(2)
+        canvas.set_nep_result_data(result)
+        canvas.plot_nep_result()
+        result.select_index = {2, 3}
+        canvas.plot_nep_result(preserve_selection=True)
+        selected = canvas.current_axes._overlays["selected"]
+        assert selected.visible
+        np.testing.assert_array_equal(selected.positions, data[[2, 3], ::-1])
+        np.testing.assert_array_equal(canvas.get_spark_card_payloads()[0]["selected_pos"](), selected.positions)
+    finally:
+        canvas.close()
+
+
+def test_switching_results_releases_old_scatter_and_dataset_caches():
+    canvas = vispy_canvas.VispyCanvas()
+    try:
+        canvas.set_main_only_mode(True)
+        canvas.init_axes(2)
+        old_layers = []
+        for i in range(3):
+            data = np.arange(12, dtype=float).reshape(-1, 2) + i
+            result = _make_result_data([NepPlotData(data, title=t) for t in ("energy", "force")])
+            canvas.set_nep_result_data(result)
+            canvas.plot_nep_result()
+            canvas.get_spark_card_payloads()
+            assert len(canvas.current_axes._scatter_layers) == 1
+            assert len(canvas._overlay_position_cache) == len(canvas._dataset_cache._arrays) == 2
+            assert len(canvas._dataset_cache._ranges) == 2
+            old_layers.append(weakref.ref(canvas.current_axes._scatter))
+            canvas.set_nep_result_data(result)
+            assert canvas.current_axes._scatter is old_layers[-1]()
+        gc.collect()
+        assert all(ref() is None for ref in old_layers[:-1])
     finally:
         canvas.close()
 

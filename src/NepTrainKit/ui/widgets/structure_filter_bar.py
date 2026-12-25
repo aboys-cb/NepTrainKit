@@ -54,6 +54,7 @@ from NepTrainKit.core.filter_presets import (
     structure_filter_preset_exists,
 )
 from NepTrainKit.core.message import MessageManager
+from NepTrainKit.core.query_expr import parse_expression
 from NepTrainKit.core.search import StructureFilterValidationError
 from NepTrainKit.core.structure import atomic_numbers
 from NepTrainKit.core.types import (
@@ -103,7 +104,17 @@ def parse_quick_filter_input(text: str) -> StructureFilterCondition:
     """Parse smart quick-add input into an expression, element, or config-type condition."""
     cleaned = str(text or "").strip()
     lowered = cleaned.lower()
-    if _QUICK_EXPRESSION_RE.search(cleaned) or lowered.startswith(("not ", "has.", "count.", "frac.")):
+    is_expression = bool(_QUICK_EXPRESSION_RE.search(cleaned)) or lowered.startswith(
+        ("not ", "has.", "count.", "frac.")
+    )
+    if not is_expression and lowered.startswith("has_"):
+        try:
+            parse_expression(cleaned)
+        except ValueError:
+            pass  # Config tags can also begin with has_.
+        else:
+            is_expression = True
+    if is_expression:
         return StructureFilterCondition(
             condition_id=str(uuid.uuid4()),
             field=FilterField.EXPRESSION,

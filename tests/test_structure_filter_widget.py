@@ -1310,6 +1310,15 @@ def test_split_apply_primary_one_click_and_mode_menu_options(bar, monkeypatch):
     assert bar.apply_mode_button.isEnabled()
 
 
+@pytest.mark.parametrize("text", [
+    "has_energy", "has_forces", "has_virial", "has_bec", "has_energy and has_forces",
+])
+def test_quick_add_recognizes_boolean_predicates(text):
+    parse = filter_bar_module.parse_quick_filter_input
+    assert parse(text).field == FilterField.EXPRESSION
+    assert parse("has_energy_scan").field == FilterField.CONFIG_TYPE
+
+
 def test_smart_quick_add_parser_and_append_never_overwrites(bar, qapp):
     parse = filter_bar_module.parse_quick_filter_input
 

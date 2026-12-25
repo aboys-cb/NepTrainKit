@@ -94,6 +94,7 @@ class NepResultPlotWidget(QWidget):
     """
 
     structureIndexChanged = Signal(int)
+    activePlotChanged = Signal()
 
     def __init__(self, parent=None):
         """Create the widget layout and load the canvas defined in user preferences.
@@ -316,6 +317,8 @@ class NepResultPlotWidget(QWidget):
                 pass
 
     def _connect_canvas_signals(self, canvas) -> None:
+        if hasattr(canvas, "CurrentAxesChanged"):
+            canvas.CurrentAxesChanged.connect(self.activePlotChanged.emit)
         try:
             canvas.structureIndexChanged.connect(self.structureIndexChanged.emit)
         except (AttributeError, RuntimeError, TypeError):
@@ -339,6 +342,8 @@ class NepResultPlotWidget(QWidget):
                 pass
 
     def _disconnect_canvas_signals(self, canvas) -> None:
+        if hasattr(canvas, "CurrentAxesChanged"):
+            canvas.CurrentAxesChanged.disconnect(self.activePlotChanged.emit)
         try:
             canvas.structureIndexChanged.disconnect(self.structureIndexChanged.emit)
         except (AttributeError, RuntimeError, TypeError):

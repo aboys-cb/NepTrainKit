@@ -64,9 +64,8 @@ class StructureFilterController(QObject):
                 return None
         return self._static_plot_context
 
-    @staticmethod
-    def _spec_uses_plot_coords(spec: StructureFilterSpec) -> bool:
-        for condition in getattr(spec, "conditions", ()):
+    def uses_plot_coordinates(self) -> bool:
+        for condition in self.state.spec.conditions:
             if not getattr(condition, "enabled", True):
                 continue
             if getattr(condition, "field", None) != FilterField.EXPRESSION:
@@ -128,7 +127,7 @@ class StructureFilterController(QObject):
         result = self.state.result
         if result is None or self.state.stale or self._dataset is None:
             return False
-        if self._spec_uses_plot_coords(self.state.spec):
+        if self.uses_plot_coordinates():
             current_key = self._plot_context_key(self._resolve_plot_context())
             if current_key != self._result_plot_key:
                 return False

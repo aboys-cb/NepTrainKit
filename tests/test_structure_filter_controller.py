@@ -44,6 +44,67 @@ def _result(spec, version=1):
     )
 
 
+def test_switching_plot_refreshes_coordinate_filter_and_discards_pending_apply(monkeypatch):
+    import numpy as np
+    from NepTrainKit.core.io.base import NepPlotData
+    from NepTrainKit.core.query_expr import evaluate_dataset_expression
+    from NepTrainKit.ui.canvas.vispy.canvas import VispyCanvas
+    from NepTrainKit.ui.views import nep
+
+    pending = []
+
+    def enqueue(parent, func, *, on_finished, on_error):
+        pending.append(lambda: on_finished(func()))
+
+    monkeypatch.setattr(controller_module, "run_in_thread", enqueue)
+    monkeypatch.setattr(nep, "create_result_canvas", lambda *_: (VispyCanvas(), False))
+    page = ShowNepWidget()
+    try:
+        data = _dataset()
+        data.structure.all_data = [None, None]
+        data.structure.now_indices = np.arange(2)
+        data.select_index = set()
+        data.datasets = [
+            NepPlotData(np.array([[0., 0.], [1., 1.]]), title="energy"),
+            NepPlotData(np.array([[7., 7.], [8., 8.]]), title="force"),
+        ]
+        data.search_config = lambda expr, _: evaluate_dataset_expression(data, expr)
+        page.graph_widget.set_dataset(data)
+        controller = page.structure_filter_controller
+        controller.set_dataset(data)
+        bar = page.structure_filter_bar
+        bar.set_spec(StructureFilterSpec(conditions=(
+            StructureFilterCondition("plot", FilterField.EXPRESSION, text_values=("x > 5",)),
+        )))
+        bar.preview_button.click()
+        pending.pop(0)()
+        assert not bar.apply_button.isEnabled()
+        canvas = page.graph_widget.canvas
+        canvas.activate_dataset_by_index(1)
+        pending.pop(0)()
+        assert bar.apply_button.isEnabled()
+        assert canvas._search_highlight_indices == {0, 1}
+        assert controller.result_is_current()
+
+        canvas.activate_dataset_by_index(0)
+        assert not canvas._search_highlight_indices
+        page._pending_structure_filter_apply = "replace"
+        canvas.activate_dataset_by_index(1)
+        assert page._pending_structure_filter_apply is None
+        pending.pop(0)()
+        assert not canvas._search_highlight_indices
+        pending.pop(0)()
+        assert canvas._search_highlight_indices == {0, 1}
+        bar.set_spec(_spec("surface"))
+        canvas.activate_dataset_by_index(0)
+        assert not pending
+    finally:
+        page.close()
+        QApplication.processEvents()
+        page.graph_widget.canvas.close()
+        page.deleteLater()
+
+
 def test_superseded_background_result_is_ignored(monkeypatch):
     pending = []
 

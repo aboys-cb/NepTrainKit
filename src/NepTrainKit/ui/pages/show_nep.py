@@ -514,6 +514,7 @@ class ShowNepWidget(QWidget):
         self.structure_filter_controller.set_plot_context_provider(
             self._active_plot_query_context
         )
+        self.graph_widget.activePlotChanged.connect(self._on_filter_plot_changed)
         frame_layout.addWidget(self.structure_filter_bar, 1)
         # Scoped to this page so the dataset page can keep its own Ctrl+F.
         self.structure_filter_shortcut = QShortcut(
@@ -1307,6 +1308,12 @@ class ShowNepWidget(QWidget):
 
     def _preview_structure_filter(self) -> None:
         _actions.preview_structure_filter(self)
+
+    def _on_filter_plot_changed(self) -> None:
+        if self.structure_filter_controller.uses_plot_coordinates():
+            self._invalidate_background_jobs()
+            self.graph_widget.canvas.clear_search_highlight()
+            self._preview_structure_filter()
 
     def _on_structure_filter_state_changed(self, state) -> None:
         _actions.on_structure_filter_state_changed(self, state)

@@ -11,12 +11,12 @@ dataset synchronisation.
 """
 import ast
 import json
+import sys
 import threading
 import traceback
 from pathlib import Path
 from dataclasses import dataclass
 import numpy as np
-from PySide6.QtCore import QObject, QThread, Signal, Slot
 from loguru import logger
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 import numpy.typing as npt
@@ -221,7 +221,42 @@ def collect_stress_sync(result_data: "ResultData", dataset: NepPlotData, structu
     return indices, stress_values.astype(storage_dtype, copy=False)
 
 
-class ResultData(DistributionAnalysisMixin, QObject):
+class SignalHook:
+    """Lightweight, thread-safe pure-Python callback hook mimicking Qt signals."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._slots: list[Callable[..., Any]] = []
+
+    def connect(self, slot: Callable[..., Any]) -> None:
+        """Register ``slot`` if not already connected."""
+        if not callable(slot):
+            raise TypeError(f"SignalHook slot must be callable, got {type(slot).__name__}")
+        with self._lock:
+            if slot not in self._slots:
+                self._slots.append(slot)
+
+    def disconnect(self, slot: Callable[..., Any] | None = None) -> None:
+        """Disconnect ``slot``, or clear all slots when ``slot`` is ``None``."""
+        with self._lock:
+            if slot is None:
+                self._slots.clear()
+            else:
+                self._slots = [existing for existing in self._slots if existing != slot]
+
+    def emit(self, *args: Any, **kwargs: Any) -> None:
+        """Invoke all connected slots with ``*args`` and ``**kwargs``."""
+        with self._lock:
+            slots = tuple(self._slots)
+        for slot in slots:
+            slot(*args, **kwargs)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._slots)
+
+
+class ResultData(DistributionAnalysisMixin):
     """Manage structures, descriptors, and plots for NEP result files.
     Subclasses implement :meth:`_load_dataset` and expose their plot datasets
     through :py:attr:`datasets`. The class also centralises selection and
@@ -229,9 +264,6 @@ class ResultData(DistributionAnalysisMixin, QObject):
     """
     STRUCTURE_SYNC_RULES: dict[str, StructureSyncRule] = {}
     FORCE_CPU_BACKEND = False
-    updateInfoSignal = Signal( )
-    loadFinishedSignal = Signal()
-    predictionStatusSignal = Signal(str)
     atoms_num_list: npt.NDArray
     _atoms_dataset: StructureData
     _abcs: npt.NDArray[np.float32]
@@ -259,6 +291,9 @@ class ResultData(DistributionAnalysisMixin, QObject):
             Extra keyword arguments forwarded to :func:`import_structures`.
         """
         super().__init__()
+        self.updateInfoSignal = SignalHook()
+        self.loadFinishedSignal = SignalHook()
+        self.predictionStatusSignal = SignalHook()
         self.load_flag=False
         # cooperative cancel for long-running loads
         self.cancel_event = threading.Event()
@@ -286,7 +321,8 @@ class ResultData(DistributionAnalysisMixin, QObject):
         self._distribution_analysis: dict[str, Any] = {}
         self._distribution_bin_lookup: dict[tuple[int, str, str, int], list[int]] = {}
         self._distribution_analysis_id: int = 0
-        self._load_origin_thread: QThread | None = None
+        self._thread_affinity: Any = threading.current_thread()
+        self._load_origin_thread: Any = None
         self._content_revision = 0
         self._modified_reference_fields: set[str] = set()
         self._dirty_revision = 0
@@ -312,24 +348,42 @@ class ResultData(DistributionAnalysisMixin, QObject):
         self._clean_revision = int(self._dirty_revision)
         self._is_unsaved_in_memory = False
 
-    def move_to_load_thread(self, thread: QThread) -> None:
-        """Move this long-lived result object to a loader and remember its owner."""
-        origin = self.thread()
-        if origin is not QThread.currentThread():
-            raise RuntimeError("ResultData must be moved from its current owner thread")
-        self._load_origin_thread = origin
-        self.moveToThread(thread)
+    @classmethod
+    def tr(cls, text: str, disambiguation: str | None = None, n: int = -1) -> str:
+        """Return ``text`` translated when Qt's translator is already loaded.
 
-    @Slot()
+        Stays 100% pure Python in headless environments: never imports ``PySide6``.
+        """
+        source = str(text)
+        qtcore = sys.modules.get("PySide6.QtCore")
+        if qtcore is not None:
+            app_cls = getattr(qtcore, "QCoreApplication", None)
+            if app_cls is not None:
+                for klass in cls.__mro__:
+                    if klass is object:
+                        break
+                    translated = app_cls.translate(klass.__name__, source, disambiguation, n)
+                    if translated != source:
+                        return translated
+        return source
+
+    def thread(self) -> Any:
+        """Return the logical thread token recorded for compatibility with loader tests."""
+        return self._thread_affinity
+
+    def move_to_load_thread(self, thread: Any = None) -> None:
+        """Pure-Python compatibility stub recording a loader thread token."""
+        if thread is None:
+            return
+        self._load_origin_thread = self._thread_affinity
+        self._thread_affinity = thread
+
     def _restore_load_thread_affinity(self) -> None:
-        """Return to the original thread before publishing loaded UI state."""
+        """Restore the recorded logical thread token after background loading."""
         origin = self._load_origin_thread
         self._load_origin_thread = None
-        if origin is None or self.thread() is origin:
-            return
-        if self.thread() is not QThread.currentThread():
-            raise RuntimeError("ResultData affinity can only be restored by its load thread")
-        self.moveToThread(origin)
+        if origin is not None:
+            self._thread_affinity = origin
 
     def request_cancel(self):
         """Request cooperative cancel during load. Also forward to calculator."""

@@ -10,7 +10,7 @@ import traceback
 from typing import Any
 
 from loguru import logger
-from PySide6.QtCore import QCoreApplication, QObject, QThread, QUrl, Slot
+from PySide6.QtCore import QCoreApplication, QObject, QThread, Qt, QUrl, Signal, Slot
 from PySide6.QtWidgets import QInputDialog
 from qfluentwidgets import MessageBox, StateToolTip
 
@@ -97,8 +97,53 @@ def _set_loading_tip_content(tip, message: str) -> None:
         tip.move(max(0, old_right - target_width), tip.y())
 
 
+class _ResultLoadWorker(QObject):
+    """Execute pure-Python ``ResultData.load()`` on the dedicated loader QThread."""
+
+    def __init__(self, result_data: Any) -> None:
+        super().__init__()
+        self._result_data = result_data
+
+    @Slot()
+    def run(self) -> None:
+        data = self._result_data
+        self._result_data = None
+        if data is None:
+            return
+        try:
+            data.load()
+        finally:
+            current = QThread.currentThread()
+            if current is not None:
+                current.quit()
+
+
+class _UpdateInfoRelay(QObject):
+    """Marshal pure-Python ``ResultData.updateInfoSignal`` onto the GUI thread."""
+
+    updateRequested = Signal()
+
+    def __init__(self, callback, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._callback = callback
+        self.updateRequested.connect(self._dispatch, Qt.ConnectionType.AutoConnection)
+
+    def notify(self) -> None:
+        try:
+            self.updateRequested.emit()
+        except RuntimeError:
+            pass
+
+    @Slot()
+    def _dispatch(self) -> None:
+        self._callback()
+
+
 class _LoadCompletionRelay(QObject):
-    """Run result-load completion callbacks safely on the GUI thread."""
+    """Run result-load status updates and completion callbacks safely on the GUI thread."""
+
+    statusRequested = Signal(str)
+    loadFinishedRequested = Signal()
 
     def __init__(self, tip, result_data, callbacks, parent=None, *, is_current=None, on_finished=None):
         super().__init__(parent)
@@ -107,10 +152,48 @@ class _LoadCompletionRelay(QObject):
         self._callbacks = tuple(callbacks)
         self._is_current = is_current or (lambda: True)
         self._on_finished = on_finished
+        self._detach_hooks: list[Any] = []
+        self._load_worker: QObject | None = None
+        self.statusRequested.connect(self.update_content, Qt.ConnectionType.QueuedConnection)
+
+    def attach_result_signals(self, result_data, thread: QThread) -> None:
+        """Bridge pure-Python ``ResultData`` hooks through queued Qt signals."""
+        self.loadFinishedRequested.connect(thread.quit, Qt.ConnectionType.QueuedConnection)
+
+        def _forward_status(message: str) -> None:
+            try:
+                self.statusRequested.emit(str(message))
+            except RuntimeError:
+                pass
+
+        def _forward_finished() -> None:
+            try:
+                self.loadFinishedRequested.emit()
+            except RuntimeError:
+                pass
+
+        result_data.predictionStatusSignal.connect(_forward_status)
+        result_data.loadFinishedSignal.connect(_forward_finished)
+        self._detach_hooks.extend(
+            (
+                lambda: result_data.predictionStatusSignal.disconnect(_forward_status),
+                lambda: result_data.loadFinishedSignal.disconnect(_forward_finished),
+                lambda: self.loadFinishedRequested.disconnect(thread.quit),
+            )
+        )
+
+    def _detach_result_signals(self) -> None:
+        hooks, self._detach_hooks = self._detach_hooks, []
+        for detach in hooks:
+            try:
+                detach()
+            except Exception:
+                pass
 
     @Slot()
     def handle_finished(self) -> None:
         try:
+            self._detach_result_signals()
             current = self._is_current()
             if current and bool(self._result_data.load_flag):
                 self._tip.setState(True)
@@ -127,6 +210,8 @@ class _LoadCompletionRelay(QObject):
                 if self._on_finished is not None:
                     self._on_finished()
             finally:
+                self._detach_result_signals()
+                self._load_worker = None
                 self._on_finished = None
                 self._is_current = lambda: False
                 self._callbacks = ()
@@ -439,7 +524,13 @@ def set_dataset(viewer: Any, *args, frame_index: int = 0) -> None:
     viewer.graph_widget.canvas.clear_search_highlight()
     # Avoid duplicate signal connections for cached datasets
     if not getattr(viewer.nep_result_data, "_info_connected", False):
-        viewer.nep_result_data.updateInfoSignal.connect(viewer.update_dataset_info)
+        if QCoreApplication.instance() is not None:
+            relay_parent = viewer if isinstance(viewer, QObject) else None
+            info_relay = _UpdateInfoRelay(viewer.update_dataset_info, relay_parent)
+            viewer.nep_result_data._info_relay = info_relay
+            viewer.nep_result_data.updateInfoSignal.connect(info_relay.notify)
+        else:
+            viewer.nep_result_data.updateInfoSignal.connect(viewer.update_dataset_info)
         viewer.nep_result_data._info_connected = True
     viewer.nep_result_data.updateInfoSignal.emit()
     # Keep the identity of the weights actually opened by the calculator.
@@ -802,11 +893,17 @@ def start_result_load(viewer: Any, result_data, tip, callbacks) -> None:
             viewer.stop_loading()
 
     tip.closedSignal.connect(cancel_current)
-    result_data.move_to_load_thread(thread)
+    worker = _ResultLoadWorker(result_data)
+    worker.moveToThread(thread)
+    relay._load_worker = worker
+    thread.finished.connect(worker.deleteLater)
     thread.finished.connect(relay.handle_finished)
-    result_data.loadFinishedSignal.connect(thread.quit)
-    result_data.predictionStatusSignal.connect(relay.update_content)
-    thread.started.connect(result_data.load)
+    if hasattr(relay, "attach_result_signals"):
+        relay.attach_result_signals(result_data, thread)
+    else:
+        result_data.loadFinishedSignal.connect(thread.quit)
+        result_data.predictionStatusSignal.connect(relay.update_content)
+    thread.started.connect(worker.run)
     thread.start()
     viewer._refresh_export_actions()
 

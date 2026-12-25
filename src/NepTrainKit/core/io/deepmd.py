@@ -1,6 +1,8 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """Utilities for interacting with DeepMD-generated datasets."""
+from collections import deque
+import os
 import traceback
 from pathlib import Path
 from typing import Any
@@ -25,12 +27,54 @@ from NepTrainKit.core.types import ForcesMode, parse_forces_mode
 from NepTrainKit.config import Config
 from .. import   MessageManager
 from ... import module_path
-def is_deepmd_path(folder: PathLike) -> bool:
-    """Return ``True`` when ``folder`` looks like a DeepMD dataset directory."""
+_DEEPMD_PROBE_MAX_DEPTH = 4
+_DEEPMD_PROBE_SKIP_DIRS = frozenset({"__pycache__", "node_modules"})
+
+
+def is_deepmd_path(folder: PathLike, *, max_depth: int = _DEEPMD_PROBE_MAX_DEPTH) -> bool:
+    """Return ``True`` when ``folder`` looks like a DeepMD dataset directory.
+
+    Performs a bounded breadth-first search up to ``max_depth`` levels below
+    ``folder``, skipping hidden directories (e.g. ``.git``), ``__pycache__``,
+    ``node_modules``, and directory symlinks to prevent unbounded tree walks.
+    """
     candidate = as_path(folder)
-    if (candidate / "type.raw").exists():
+    if not candidate.is_dir():
+        return False
+    if (candidate / "type.raw").is_file():
         return True
-    return any(candidate.rglob("type.raw"))
+    if max_depth <= 0:
+        return False
+
+    queue: deque[tuple[Path, int]] = deque([(candidate, 0)])
+    while queue:
+        current, depth = queue.popleft()
+        try:
+            with os.scandir(current) as entries:
+                subdirs: list[Path] = []
+                for entry in entries:
+                    name = entry.name
+                    if name == "type.raw":
+                        try:
+                            if entry.is_file():
+                                return True
+                        except OSError:
+                            continue
+                    if depth >= max_depth:
+                        continue
+                    if name.startswith(".") or name in _DEEPMD_PROBE_SKIP_DIRS:
+                        continue
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            subdirs.append(Path(entry.path))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+        next_depth = depth + 1
+        for subdir in subdirs:
+            queue.append((subdir, next_depth))
+    return False
 class DeepmdResultData(ResultData):
     """Result loader that adapts DeepMD outputs to the ResultData interface.
 

@@ -1481,25 +1481,15 @@ class ValidationWorkspace(QWidget):
             empty.resize(size)
             empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
             return empty.grab(), "", ""
-        if hasattr(chart, "x_label"):
-            x_label, y_label = chart.x_label.text(), chart.y_label.text()
-            chart.x_label.hide()
-            chart.y_label.hide()
-        else:
-            axes = [chart.getAxis(side) for side in ("bottom", "left")]
-            x_label, y_label = [" ".join(filter(None, (axis.labelText, axis.labelUnits))) for axis in axes]
-            for axis in axes:
-                axis.showLabel(False)
-            chart.getPlotItem().layout.setContentsMargins(2, 7, 4, 2)
+        x_label, y_label = chart.x_label.text(), chart.y_label.text()
+        chart.x_label.hide()
+        chart.y_label.hide()
         chart.setFixedSize(size)
         if getattr(chart, "category_labels", None):
             # Thumbnails use state indices; full labels remain on the interactive curve.
             chart.set_category_ticks([(x, str(x)) for x in chart.category_labels])
             x_label = renderer.tr("Combination index")
-        if hasattr(chart, "fit"):
-            chart.fit()
-        else:
-            chart.getPlotItem().autoRange()
+        chart.fit()
         return chart.grab(), x_label, y_label
 
     def _navigate_item(self, row, column, *_):

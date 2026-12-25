@@ -66,10 +66,13 @@ def _static_imports(file_path: Path) -> list[str]:
 @pytest.mark.parametrize(
     "rel_path",
     [
+        "base.py",
         "selection.py",
         "exporter.py",
         "descriptor_cache.py",
         "nep.py",
+        "deepmd.py",
+        "registry.py",
     ],
 )
 def test_split_modules_and_nep_have_zero_pyside6_or_ui_static_imports(rel_path: str):
@@ -97,10 +100,146 @@ def test_core_io_base_line_count_converged_and_reexports_preserved():
     assert io_base.ResultData._DESCRIPTOR_PCA_CACHE_VERSION == descriptor_cache.DESCRIPTOR_PCA_CACHE_VERSION
 
 
-def test_core_boundaries_allowlist_ratcheted_to_base_only():
+def test_core_boundaries_allowlist_ratcheted_to_zero():
     import test_core_boundaries
 
-    assert test_core_boundaries.ALLOWED_CORE_QTCORE_FILES == frozenset({"core/io/base.py"})
+    assert test_core_boundaries.ALLOWED_CORE_QTCORE_FILES == frozenset()
+
+
+def test_signal_hook_connect_disconnect_and_thread_safety():
+    import threading
+
+    hook = io_base.SignalHook()
+    seen: list[object] = []
+
+    def slot(value: object) -> None:
+        seen.append(value)
+
+    hook.connect(slot)
+    hook.connect(slot)  # deduplicated
+    assert len(hook) == 1
+    hook.emit("a")
+    assert seen == ["a"]
+
+    hook.disconnect(slot)
+    hook.disconnect(slot)  # safe no-op
+    assert len(hook) == 0
+    hook.emit("b")
+    assert seen == ["a"]
+
+    # Disconnect all
+    hook.connect(slot)
+    hook.connect(lambda v: seen.append(("extra", v)))
+    hook.disconnect()
+    assert len(hook) == 0
+
+    with pytest.raises(TypeError):
+        hook.connect("not_callable")  # type: ignore[arg-type]
+
+    # Concurrent emit + connect/disconnect must not raise
+    counts: list[int] = []
+    lock = threading.Lock()
+
+    def counter(val: int) -> None:
+        with lock:
+            counts.append(val)
+
+    hook.connect(counter)
+    errors: list[Exception] = []
+
+    def worker(offset: int) -> None:
+        try:
+            for i in range(50):
+                cb = lambda _v: None
+                hook.connect(cb)
+                hook.emit(offset + i)
+                hook.disconnect(cb)
+        except Exception as exc:  # pragma: no cover - failure reporting
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(k * 100,)) for k in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+    assert not errors
+    assert len(counts) == 200
+
+
+def test_result_data_and_io_stack_run_with_pyside6_blocked(tmp_path: Path):
+    """Verify full core.io stack (ResultData, nep, deepmd, registry) runs with PySide6 blocked."""
+    script = r"""
+import importlib
+import json
+import sys
+from pathlib import Path
+
+class _BlockQt:
+    def find_spec(self, fullname, path, target=None):
+        for prefix in ("PySide6", "qfluentwidgets", "NepTrainKit.ui"):
+            if fullname == prefix or fullname.startswith(prefix + "."):
+                raise ImportError(f"Blocked in zero-Qt test: {fullname}")
+        return None
+
+sys.meta_path.insert(0, _BlockQt())
+
+io_base = importlib.import_module("NepTrainKit.core.io.base")
+io_nep = importlib.import_module("NepTrainKit.core.io.nep")
+io_deepmd = importlib.import_module("NepTrainKit.core.io.deepmd")
+io_reg = importlib.import_module("NepTrainKit.core.io.registry")
+struct_mod = importlib.import_module("NepTrainKit.core.structure")
+np = importlib.import_module("numpy")
+
+workdir = Path(sys.argv[1])
+s0 = struct_mod.Structure(
+    np.diag([3.0, 3.0, 3.0]).astype(np.float32),
+    {"species": np.asarray(["Fe", "O"], dtype=object), "pos": np.array([[0, 0, 0], [1, 0, 0]], dtype=np.float32)},
+    [{"name": "species", "type": "S", "count": 1}, {"name": "pos", "type": "R", "count": 3}],
+    {"Config_type": "oxide", "energy": -2.0},
+)
+res = io_base.ResultData(workdir / "nep.txt", workdir / "train.xyz", workdir / "descriptor.out")
+res.set_structures([s0])
+res.load_structures()
+events = []
+res.updateInfoSignal.connect(lambda: events.append("info"))
+res.select([0])
+assert events == ["info"]
+assert io_base.ResultData.tr("Hello") == "Hello"
+assert io_nep.NepTrainResultData._format_output_order_mismatch_warning("reason").startswith("Existing NEP outputs")
+assert io_deepmd.is_deepmd_path(workdir) is False
+assert io_reg.matches_result_loader(workdir / "train.xyz") is True
+assert io_reg.matches_result_loader(workdir / "unknown.bin") is False
+
+payload = {
+    "pyside6": [m for m in sys.modules if m == "PySide6" or m.startswith("PySide6.")],
+    "ui": [m for m in sys.modules if m == "NepTrainKit.ui" or m.startswith("NepTrainKit.ui.")],
+    "src_rc": "NepTrainKit.src_rc" in sys.modules,
+}
+print(json.dumps(payload))
+"""
+    env = os.environ.copy()
+    env.update(
+        {
+            "PYTHONPATH": str(SRC_ROOT),
+            "HOME": str(tmp_path / "home"),
+            "XDG_CONFIG_HOME": str(tmp_path / "config"),
+            "LOCALAPPDATA": str(tmp_path / "localappdata"),
+        }
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}"
+    payload = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert payload["pyside6"] == []
+    assert payload["ui"] == []
+    assert payload["src_rc"] is False
 
 
 def test_split_modules_import_and_run_in_isolated_zero_qt_subprocess(tmp_path: Path):

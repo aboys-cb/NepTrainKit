@@ -4083,6 +4083,26 @@ Fixed periodic reference structures; keep input magnetic order and moment magnit
         <source>Exporting data</source>
         <translation>正在导出数据</translation>
     </message>
+    <message>
+        <location filename="../ui/views/_card/card_group.py" line="678" />
+        <source>Remove Branch Merge?</source>
+        <translation>移除分支合并？</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/_card/card_group.py" line="679" />
+        <source>This Branch Merge contains {count} nested card(s). Removing it will also delete all child cards inside it.</source>
+        <translation>此分支合并包含 {count} 张嵌套卡片。移除后将同时删除其中的所有子卡片。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/_card/card_group.py" line="685" />
+        <source>Remove</source>
+        <translation>移除</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/_card/card_group.py" line="686" />
+        <source>Cancel</source>
+        <translation>取消</translation>
+    </message>
 </context>
 <context>
     <name>CardLibraryDialog</name>
@@ -8596,6 +8616,32 @@ Fixed periodic reference structures; keep input magnetic order and moment magnit
         <source>View output</source>
         <translation type="vanished">查看输出</translation>
     </message>
+    <message>
+        <location filename="../ui/views/cards.py" line="147" />
+        <source>Run selected cards (Shift+Click to force rerun all)</source>
+        <translation>运行所选卡片（Shift+单击可强制全部重跑）</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/cards.py" line="157" />
+        <source>Run (reuse cached prefix)</source>
+        <translation>运行（复用已缓存前缀）</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/cards.py" line="163" />
+        <source>Force rerun all</source>
+        <translation>强制全部重跑</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/cards.py" line="169" />
+        <source>Run from selected card</source>
+        <translation>从所选卡片运行</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/cards.py" line="188" />
+        <location filename="../ui/views/cards.py" line="189" />
+        <source>More run options</source>
+        <translation>更多运行选项</translation>
+    </message>
 </context>
 <context>
     <name>CorrelatedRandomSpinCard</name>
@@ -9272,6 +9318,16 @@ Fixed periodic reference structures; keep input magnetic order and moment magnit
         <source>No validation suite</source>
         <translation>暂无验证套件</translation>
     </message>
+    <message>
+        <location filename="../ui/pages/data_manager.py" line="596" />
+        <source>No readable local model file or library snapshot is available for this version.</source>
+        <translation>该版本没有可读的本地模型文件或模型库快照。</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/data_manager.py" line="634" />
+        <source>Selected potential {name} in Dataset Display. Open a dataset to evaluate with it.</source>
+        <translation>已在数据集展示中选中势函数 {name}。请打开数据集以使用该势函数评估。</translation>
+    </message>
 </context>
 <context>
     <name>DatasetSummaryMessageBox</name>
@@ -9359,6 +9415,16 @@ Fixed periodic reference structures; keep input magnetic order and moment magnit
         <location filename="../core/io/deepmd.py" line="578" />
         <source>NEP calculator is unavailable for recalculating predictions.</source>
         <translation>NEP 计算器不可用，无法重新计算预测。</translation>
+    </message>
+    <message>
+        <location filename="../core/io/deepmd.py" line="418" />
+        <source>the DFT x columns in {file} do not match the parsed per-atom structure energies</source>
+        <translation>{file} 中的 DFT x 列与读取结构的每原子能量不一致</translation>
+    </message>
+    <message>
+        <location filename="../core/io/deepmd.py" line="681" />
+        <source>Skipped empty DeepMD export group. Existing files were kept: {path}</source>
+        <translation>已跳过空的 DeepMD 导出分组，原有文件已保留：{path}</translation>
     </message>
 </context>
 <context>
@@ -15908,6 +15974,11 @@ Baseline model: {baseline}</source>
         <source>Drag to reorder card</source>
         <translation>拖拽以调整卡片顺序</translation>
     </message>
+    <message>
+        <location filename="../ui/widgets/card_widget.py" line="683" />
+        <source>Run from this card</source>
+        <translation>从此处运行</translation>
+    </message>
 </context>
 <context>
     <name>MakeDataWidget</name>
@@ -16210,6 +16281,91 @@ Baseline model: {baseline}</source>
         <source>Showing terminal outputs from {count} branches with branch tags. Use a branch header button to view one branch alone.</source>
         <translation>已显示 {count} 条分支的终端输出（带分支标签）。如需单独查看某条分支，请使用分支标题栏按钮。</translation>
     </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="468" />
+        <source>Export DFT POSCAR batch folder...</source>
+        <translation>批量导出 DFT POSCAR 文件夹...</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="475" />
+        <source>Export VASP (.vasp) batch folder...</source>
+        <translation>批量导出 VASP (.vasp) 文件夹...</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="480" />
+        <source>Export CIF batch folder...</source>
+        <translation>批量导出 CIF 文件夹...</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="1303" />
+        <source>Est. output: ~{count} ({risk})</source>
+        <translation>预计输出：约 {count}（{risk}）</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="1312" />
+        <source>Est. output: {count}</source>
+        <translation>预计输出：{count}</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="1350" />
+        <source>Estimated output scale is {risk}: peak {peak} structures (final {final}).</source>
+        <translation>预计输出规模为 {risk}：峰值 {peak} 个结构（最终 {final} 个）。</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="1360" />
+        <source>Dominant multiplicative card: {card} (~{mult:g}x, {inp:,} -&gt; {out:,}).</source>
+        <translation>主要倍增卡片：{card}（约 {mult:g} 倍，{inp:,} -&gt; {out:,}）。</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="1372" />
+        <source>Large Workflow Output Warning</source>
+        <translation>工作流输出规模过大警告</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="1376" />
+        <source>Run anyway</source>
+        <translation>仍要运行</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="1377" />
+        <source>Cancel</source>
+        <translation>取消</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="1623" />
+        <source>Choose a folder for DFT POSCAR batch export</source>
+        <translation>选择用于批量导出 DFT POSCAR 的文件夹</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="1624" />
+        <source>Exporting DFT POSCAR batch</source>
+        <translation>正在批量导出 DFT POSCAR</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="1631" />
+        <source>Choose a folder for VASP batch export</source>
+        <translation>选择用于批量导出 VASP 的文件夹</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="1632" />
+        <source>Exporting VASP batch</source>
+        <translation>正在批量导出 VASP</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="1639" />
+        <source>Choose a folder for CIF batch export</source>
+        <translation>选择用于批量导出 CIF 的文件夹</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="1640" />
+        <source>Exporting CIF batch</source>
+        <translation>正在批量导出 CIF</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="1791" />
+        <source>The selected card and all downstream cards are disabled.</source>
+        <translation>所选卡片及其所有下游卡片均已停用。</translation>
+    </message>
 </context>
 <context>
     <name>MakeDataWorkspace</name>
@@ -16231,6 +16387,11 @@ Baseline model: {baseline}</source>
         <location filename="../ui/pages/makedata_workspace.py" line="76" />
         <source>Stop the running workflow before closing this draft.</source>
         <translation>请先停止运行中的工作流，再关闭此草稿。</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/makedata_workspace.py" line="87" />
+        <source>Seed workflow ({count})</source>
+        <translation>种子工作流（{count}）</translation>
     </message>
 </context>
 <context>
@@ -16339,7 +16500,12 @@ Baseline model: {baseline}</source>
         <source>Warning</source>
         <translation>警告</translation>
     </message>
-    </context>
+    <message>
+        <location filename="../ui/messages.py" line="394" />
+        <source>Operation failed</source>
+        <translation>操作失败</translation>
+    </message>
+</context>
 <context>
     <name>MillerIndexTableInput</name>
     <message>
@@ -16852,6 +17018,31 @@ All child items will also be deleted.</source>
     <message>
         <source>1 version</source>
         <translation>1 个版本</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/dataset_widget.py" line="543" />
+        <source>No readable local model file or library snapshot is available for this version.</source>
+        <translation>该版本没有可读的本地模型文件或模型库快照。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/dataset_widget.py" line="561" />
+        <source>Open validation as current model</source>
+        <translation>作为当前势打开验证</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/dataset_widget.py" line="565" />
+        <source>Add to validation comparison</source>
+        <translation>添加到验证对比</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/dataset_widget.py" line="569" />
+        <source>Open in Dataset Display</source>
+        <translation>在数据集展示中打开</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/dataset_widget.py" line="841" />
+        <source>Model content changed; created a new version while preserving the previous version, baseline, and historical results.</source>
+        <translation>模型内容已变化；已创建新版本，同时保留原版本、基准势与历史结果。</translation>
     </message>
 </context>
 <context>
@@ -17447,6 +17638,21 @@ Done {done}    Pending {pending}    Failed {failed}    Unsupported {unsupported}
         <source>{summary} · Succeeded does not mean diagnostic passed</source>
         <translation>{summary} · 计算成功不代表诊断通过</translation>
     </message>
+    <message>
+        <location filename="../ui/views/validation_controller.py" line="1173" />
+        <source>No frames are available to inspect for this validation item.</source>
+        <translation>此验证项没有可查看的结构帧。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_controller.py" line="1194" />
+        <source>No frames are available to send to Make Dataset.</source>
+        <translation>没有可发送到构建数据集的结构帧。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_controller.py" line="1198" />
+        <source>Validation seeds · {name}</source>
+        <translation>验证种子 · {name}</translation>
+    </message>
 </context>
 <context>
     <name>NepDipoleResultData</name>
@@ -17563,6 +17769,11 @@ Done {done}    Pending {pending}    Failed {failed}    Unsupported {unsupported}
     <message>
         <source>Select by Ward residual</source>
         <translation>按 Ward 残差选中</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/toolbar.py" line="207" />
+        <source>Send selected structures to Make Dataset</source>
+        <translation>将所选结构发送到构建数据集</translation>
     </message>
 </context>
 <context>
@@ -17750,6 +17961,62 @@ Done {done}    Pending {pending}    Failed {failed}    Unsupported {unsupported}
         <source>Failed to initialize result canvas; the current canvas was kept.</source>
         <translation>初始化结果画布失败，已保留当前画布。</translation>
     </message>
+    <message>
+        <location filename="../ui/views/nep.py" line="267" />
+        <source>VisPy 2D scatter canvas failed to initialize; switched to read-only placeholder. Try enabling Software OpenGL rendering in Settings.</source>
+        <translation>VisPy 2D 散点画布初始化失败，已切换为只读占位视图。请尝试在“设置”中启用“软件 OpenGL 渲染”。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/nep.py" line="522" />
+        <source>Farthest point sampling was canceled.</source>
+        <translation>已取消最远点采样。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/nep.py" line="596" />
+        <source>Computing training overlay PCA...</source>
+        <translation>正在计算训练集叠加图 PCA...</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/nep.py" line="604" />
+        <source>Training overlay</source>
+        <translation>训练集叠加图</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/nep.py" line="638" />
+        <source>Training overlay calculation was canceled.</source>
+        <translation>已取消训练集叠加图计算。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/nep.py" line="643" />
+        <source>Failed to compute training overlay PCA: {message}</source>
+        <translation>计算训练集叠加图 PCA 失败：{message}</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/nep.py" line="651" />
+        <source>No descriptor data available for training overlay.</source>
+        <translation>没有可用于训练集叠加图的描述符数据。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/nep.py" line="955" />
+        <source>DFT-D3 calculation failed: {message}</source>
+        <translation>DFT-D3 计算失败：{message}</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/nep.py" line="980" />
+        <location filename="../ui/views/nep.py" line="1007" />
+        <source>A DFT-D3 calculation is already running.</source>
+        <translation>已有正在运行的 DFT-D3 计算任务。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/nep.py" line="985" />
+        <source>Dataset is currently loading.</source>
+        <translation>数据集正在加载中。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/nep.py" line="988" />
+        <source>No active structures to calculate.</source>
+        <translation>没有可供计算的当前保留结构。</translation>
+    </message>
 </context>
 <context>
     <name>NepTrainKitMainWindow</name>
@@ -17889,6 +18156,96 @@ Done {done}    Pending {pending}    Failed {failed}    Unsupported {unsupported}
     <message>
         <source>Model validation</source>
         <translation>模型验证</translation>
+    </message>
+    <message>
+        <location filename="../main.py" line="447" />
+        <source>Dataset Display contains an unsaved in-memory dataset.</source>
+        <translation>数据集展示包含未保存的内存数据集。</translation>
+    </message>
+    <message>
+        <location filename="../main.py" line="451" />
+        <source>Dataset Display has unexported dataset edits.</source>
+        <translation>数据集展示有未导出的数据集编辑。</translation>
+    </message>
+    <message>
+        <location filename="../main.py" line="455" />
+        <source>Make Dataset has unsaved workflow changes.</source>
+        <translation>构建数据集有未保存的工作流更改。</translation>
+    </message>
+    <message>
+        <location filename="../main.py" line="463" />
+        <location filename="../main.py" line="475" />
+        <source>Unsaved changes</source>
+        <translation>有未保存的改动</translation>
+    </message>
+    <message>
+        <location filename="../main.py" line="464" />
+        <source>There are unsaved changes that will be lost if you close:
+{details}
+
+Do you want to close anyway?</source>
+        <translation>存在未保存的更改，关闭后将会丢失：
+{details}
+
+仍要关闭吗？</translation>
+    </message>
+    <message>
+        <location filename="../main.py" line="476" />
+        <source>Dataset Display currently has unexported changes. Opening Make Dataset output will replace it.
+Do you want to continue?</source>
+        <translation>数据集展示中当前有未导出的更改。打开构建数据集输出将替换当前数据。
+是否继续？</translation>
+    </message>
+    <message>
+        <location filename="../main.py" line="629" />
+        <source>No structures available to display.</source>
+        <translation>没有可展示的结构。</translation>
+    </message>
+    <message>
+        <location filename="../main.py" line="657" />
+        <source>Imported structures</source>
+        <translation>已导入结构</translation>
+    </message>
+    <message>
+        <location filename="../main.py" line="715" />
+        <source>No structures available to send to Make Dataset.</source>
+        <translation>没有可发送到构建数据集的结构。</translation>
+    </message>
+    <message>
+        <location filename="../main.py" line="733" />
+        <location filename="../main.py" line="803" />
+        <source>Make Dataset page is not available.</source>
+        <translation>构建数据集页面不可用。</translation>
+    </message>
+    <message>
+        <location filename="../main.py" line="750" />
+        <source>Loaded {count} seed structures ({title}).</source>
+        <translation>已加载 {count} 个种子结构（{title}）。</translation>
+    </message>
+    <message>
+        <location filename="../main.py" line="757" />
+        <source>Success load {count} structures.</source>
+        <translation>已成功加载 {count} 个结构。</translation>
+    </message>
+    <message>
+        <location filename="../main.py" line="779" />
+        <source>Sent {count} structure(s) to Make Dataset.</source>
+        <translation>已将 {count} 个结构发送到构建数据集。</translation>
+    </message>
+    <message>
+        <location filename="../main.py" line="819" />
+        <source>No NEP model path was provided.</source>
+        <translation>未提供 NEP 模型路径。</translation>
+    </message>
+    <message>
+        <location filename="../main.py" line="824" />
+        <source>NEP file does not exist: {model_path}</source>
+        <translation>NEP 文件不存在：{model_path}</translation>
+    </message>
+    <message>
+        <location filename="../main.py" line="884" />
+        <source>Selected potential {name} in Dataset Display. Open a dataset to evaluate with it.</source>
+        <translation>已在数据集展示中选中势函数 {name}。请打开数据集以使用该势函数评估。</translation>
     </message>
 </context>
 <context>
@@ -19237,6 +19594,22 @@ All child items will also be deleted.</source>
         <location filename="../ui/views/project_view.py" line="231" />
         <source>Project deleted successfully</source>
         <translation>项目删除成功</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/project_view.py" line="131" />
+        <source>All projects</source>
+        <translation>全部项目</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/project_view.py" line="132" />
+        <source>Show models from all projects</source>
+        <translation>显示全部项目中的模型</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/project_view.py" line="139" />
+        <location filename="../ui/views/project_view.py" line="140" />
+        <source>Hide projects sidebar</source>
+        <translation>隐藏项目侧边栏</translation>
     </message>
 </context>
 <context>
@@ -21198,6 +21571,48 @@ Dataset SHA-256: {data}</source>
     <message>
         <source>Consistency check failures</source>
         <translation>一致性检查异常</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_detail_panel.py" line="500" />
+        <source>Hide metrics &amp; verdict</source>
+        <translation>隐藏指标与结论</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_detail_panel.py" line="535" />
+        <location filename="../ui/widgets/accuracy_comparison_plot.py" line="141" />
+        <source>Inspect in Dataset Display</source>
+        <translation>在数据集展示中查看</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_detail_panel.py" line="538" />
+        <source>Open failing or benchmark frames in 3D Dataset Display</source>
+        <translation>在 3D 数据集展示中打开异常帧或基准帧</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_detail_panel.py" line="809" />
+        <location filename="../ui/widgets/accuracy_comparison_plot.py" line="148" />
+        <source>Send to Make Dataset</source>
+        <translation>发送到构建数据集</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_detail_panel.py" line="811" />
+        <source>Send failing or benchmark frames to Make Dataset as active-learning seeds</source>
+        <translation>将异常帧或基准帧作为主动学习种子发送到构建数据集</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/accuracy_comparison_plot.py" line="124" />
+        <source>Select rows to target specific frames, or click directly to use the top worst frames.</source>
+        <translation>选中行可指定特定结构帧，或直接点击以使用误差最大的前若干帧。</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/accuracy_comparison_plot.py" line="235" />
+        <source>Inspect worst frames in Dataset Display</source>
+        <translation>在数据集展示中查看误差最大帧</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/accuracy_comparison_plot.py" line="240" />
+        <source>Send worst frames to Make Dataset</source>
+        <translation>将误差最大帧发送到构建数据集</translation>
     </message>
 </context>
 <context>
@@ -23749,6 +24164,11 @@ Dataset SHA-256: {data}</source>
         <source>Fe,Co,Ni</source>
         <translation>Fe,Co,Ni</translation>
     </message>
+    <message>
+        <location filename="../ui/views/_card/set_magnetic_moments_card.py" line="78" />
+        <source>Enter a Cartesian direction; it is normalized before use.</source>
+        <translation>输入笛卡尔坐标方向；使用前会自动归一化。</translation>
+    </message>
 </context>
 <context>
     <name>SettingsWidget</name>
@@ -24319,6 +24739,66 @@ Dataset SHA-256: {data}</source>
         <location filename="../ui/pages/settings.py" line="137" />
         <source>Use software OpenGL fallback for remote desktop or unsupported GPUs (restart required)</source>
         <translation>为远程桌面或不受支持的 GPU 启用软件 OpenGL 回退（需重启生效）</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/settings.py" line="809" />
+        <source>software fallback</source>
+        <translation>软件回退</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/settings.py" line="811" />
+        <source>hardware</source>
+        <translation>硬件</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/settings.py" line="814" />
+        <source>Detected OpenGL: {renderer} ({version}, {mode})</source>
+        <translation>检测到 OpenGL：{renderer}（{version}，{mode}）</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/settings.py" line="820" />
+        <source>Detected OpenGL: {renderer} ({mode})</source>
+        <translation>检测到 OpenGL：{renderer}（{mode}）</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/settings.py" line="825" />
+        <source>Detected OpenGL: {version} ({mode})</source>
+        <translation>检测到 OpenGL：{version}（{mode}）</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/settings.py" line="829" />
+        <source>Detected OpenGL: {mode}</source>
+        <translation>检测到 OpenGL：{mode}</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/settings.py" line="837" />
+        <source>OpenGL unavailable: {detail} — {reason}</source>
+        <translation>OpenGL 不可用：{detail} — {reason}</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/settings.py" line="842" />
+        <source>OpenGL unavailable: {reason}</source>
+        <translation>OpenGL 不可用：{reason}</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/settings.py" line="844" />
+        <source>OpenGL unavailable: {detail}</source>
+        <translation>OpenGL 不可用：{detail}</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/settings.py" line="845" />
+        <source>OpenGL unavailable</source>
+        <translation>OpenGL 不可用</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/settings.py" line="878" />
+        <source>Software</source>
+        <translation>软件</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/settings.py" line="878" />
+        <source>Hardware</source>
+        <translation>硬件</translation>
     </message>
 </context>
 <context>
@@ -25323,6 +25803,27 @@ Do you want to continue?</source>
         <location filename="../ui/pages/show_nep.py" line="950" />
         <source>Updating NEP descriptors</source>
         <translation>正在更新 NEP 描述符</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/show_nep/actions.py" line="300" />
+        <source>The selected folder already contains existing export files ({files}).
+Do you want to overwrite them?</source>
+        <translation>所选文件夹中已存在导出文件（{files}）。
+是否覆盖它们？</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/show_nep/loader.py" line="445" />
+        <source>The current dataset is an unsaved in-memory dataset. Loading a new dataset will discard it.
+Do you want to load the new working path?</source>
+        <translation>当前数据集是未保存的内存数据集，加载新数据集将会丢弃它。
+仍要加载新的工作路径吗？</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/show_nep/loader.py" line="451" />
+        <source>The current dataset has unexported changes. Loading a new dataset will discard them.
+Do you want to load the new working path?</source>
+        <translation>当前数据集有未导出的更改，加载新数据集将会丢弃这些更改。
+仍要加载新的工作路径吗？</translation>
     </message>
 </context>
 <context>
@@ -27680,6 +28181,21 @@ Elapsed: {elapsed:.1f} ms</source>
         <location filename="../ui/widgets/structure_filter_bar.py" line="1739" />
         <source>Add a filter condition or select structures to apply a result</source>
         <translation>添加筛选条件或选中结构后，才能应用结果</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/structure_filter_bar.py" line="1423" />
+        <source>Ctrl+F: e.g. force &gt; 5 or natoms &gt; 100 (Enter to select)</source>
+        <translation>Ctrl+F：例如 force &gt; 5 or natoms &gt; 100（按 Enter 选中）</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/structure_filter_bar.py" line="1426" />
+        <source>Quick filter expression (press Enter to evaluate and select matches; supports index, x, y, natoms, force, energy, etc.)</source>
+        <translation>快速筛选表达式（按 Enter 计算并选中匹配项；支持 index、x、y、natoms、force、energy 等）</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/structure_filter_bar.py" line="1431" />
+        <source>Quick filter expression</source>
+        <translation>快速筛选表达式</translation>
     </message>
 </context>
 <context>
@@ -33188,6 +33704,26 @@ Baseline model: {baseline}</source>
         <source>Exporting branch outputs</source>
         <translation>正在导出分支输出</translation>
     </message>
+    <message>
+        <location filename="../ui/views/_card/workflow_fork.py" line="1455" />
+        <source>Remove Branch Fork?</source>
+        <translation>移除永久分叉？</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/_card/workflow_fork.py" line="1456" />
+        <source>This Branch Fork contains {count} nested card(s) across its branches. Removing it will also delete all branch cards inside it.</source>
+        <translation>此永久分叉的各分支共包含 {count} 张嵌套卡片。移除后将同时删除其中的所有分支卡片。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/_card/workflow_fork.py" line="1462" />
+        <source>Remove</source>
+        <translation>移除</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/_card/workflow_fork.py" line="1463" />
+        <source>Cancel</source>
+        <translation>取消</translation>
+    </message>
 </context>
 <context>
     <name>WorkflowGuidancePanel</name>
@@ -33225,8 +33761,9 @@ Baseline model: {baseline}</source>
         <translation type="vanished">输入</translation>
     </message>
     <message>
+        <location filename="../ui/widgets/docker.py" line="657" />
         <source>Output</source>
-        <translation type="vanished">输出</translation>
+        <translation>输出</translation>
     </message>
     <message>
         <source>Current settings</source>
@@ -33383,6 +33920,96 @@ Baseline model: {baseline}</source>
         <location filename="../ui/widgets/docker.py" line="314" />
         <source>Write each completed branch output as a separate EXTXYZ file in a folder</source>
         <translation>将每条已完成分支的输出分别保存为文件夹中的独立 EXTXYZ 文件</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="210" />
+        <location filename="../ui/widgets/docker.py" line="211" />
+        <source>Run from this card</source>
+        <translation>从此处运行</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="415" />
+        <location filename="../ui/widgets/docker.py" line="601" />
+        <source>▸ 3D Structure Preview</source>
+        <translation>▸ 3D 结构预览</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="425" />
+        <source>0 frames</source>
+        <translation>0 帧</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="443" />
+        <location filename="../ui/widgets/docker.py" line="657" />
+        <source>Seed</source>
+        <translation>种子结构</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="450" />
+        <source>Card Output</source>
+        <translation>卡片输出</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="472" />
+        <location filename="../ui/widgets/docker.py" line="473" />
+        <source>Previous frame</source>
+        <translation>上一帧</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="488" />
+        <location filename="../ui/widgets/docker.py" line="489" />
+        <source>Next frame</source>
+        <translation>下一帧</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="520" />
+        <source>Load a seed structure or run a card to preview.</source>
+        <translation>载入种子结构或运行卡片以预览。</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="550" />
+        <source>Headless Qt platform does not provide OpenGL.</source>
+        <translation>无头 Qt 平台不提供 OpenGL。</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="599" />
+        <source>▾ 3D Structure Preview</source>
+        <translation>▾ 3D 结构预览</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="660" />
+        <source>{source} · {count}</source>
+        <translation>{source} · {count}</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="670" />
+        <source>Run the selected card to preview its output.</source>
+        <translation>运行所选卡片以预览其输出。</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="672" />
+        <source>Load a seed structure to preview.</source>
+        <translation>载入种子结构以预览。</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="694" />
+        <source>{formula} · {natoms} atoms</source>
+        <translation>{formula} · {natoms} 个原子</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="701" />
+        <source>{natoms} atoms</source>
+        <translation>{natoms} 个原子</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="711" />
+        <source>Unable to render selected structure.</source>
+        <translation>无法渲染所选结构。</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="725" />
+        <source>3D preview unavailable for this structure.</source>
+        <translation>无法为此结构提供 3D 预览。</translation>
     </message>
 </context>
 <context>
@@ -34932,6 +35559,71 @@ Type: {kind} · Elements: {elements}</source>
         <source>{name} (Baseline)</source>
         <translation>{name} (基准)</translation>
     </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="478" />
+        <location filename="../ui/views/validation_workspace.py" line="479" />
+        <location filename="../ui/views/validation_workspace.py" line="649" />
+        <location filename="../ui/views/validation_workspace.py" line="655" />
+        <source>Add benchmark / diagnostic</source>
+        <translation>添加基准 / 诊断</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="593" />
+        <location filename="../ui/views/validation_workspace.py" line="598" />
+        <location filename="../ui/views/validation_workspace.py" line="1416" />
+        <source>Metrics &amp; verdict</source>
+        <translation>指标与结论</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="596" />
+        <source>Show or hide the quantitative metrics &amp; verdict inspector</source>
+        <translation>显示或隐藏定量指标与结论面板</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="653" />
+        <source>Add a reference benchmark, error comparison, diagnostic, or sharing package</source>
+        <translation>添加参考基准集、误差对比、无参考诊断或分享包</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="667" />
+        <source>No validation items in this suite yet</source>
+        <translation>此验证套件尚无验证项</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="672" />
+        <source>Import a reference dataset, compare labelled E/F/V/MF errors, create a reference-free diagnostic, or import a sharing package to get started.</source>
+        <translation>导入参考基准集、比较 E/F/V/MF 标签误差、新建无参考诊断或导入分享包即可开始。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="689" />
+        <source>Import Reference Dataset</source>
+        <translation>导入参考基准集</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="693" />
+        <source>Compare E/F/V/MF Errors</source>
+        <translation>比较 E/F/V/MF 误差</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="697" />
+        <source>New Reference-Free Diagnostic</source>
+        <translation>新建无参考诊断</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="701" />
+        <source>Import Sharing Package</source>
+        <translation>导入分享包</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="1121" />
+        <source>Set baseline model</source>
+        <translation>设为基准势版本</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="1782" />
+        <source>Click a cell to see its details</source>
+        <translation>单击单元格查看详情</translation>
+    </message>
 </context>
 <context>
     <name>ModelColorButton</name>
@@ -35610,6 +36302,48 @@ Validation records to delete: {runs}</source>
         <location filename="../ui/widgets/ai_assistant_dialog.py" line="546" />
         <source>Validated workflow JSON copied to clipboard.</source>
         <translation>已校验的工作流 JSON 已复制到剪贴板。</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/ai_assistant_dialog.py" line="192" />
+        <source>Attach current Training Set Audit summary</source>
+        <translation>附加当前训练集评估摘要</translation>
+    </message>
+</context>
+<context>
+    <name>CanvasFactory</name>
+    <message>
+        <location filename="../ui/canvas/canvas_factory.py" line="266" />
+        <source>OpenGL &gt;= 2.1 with framebuffer support is unavailable.</source>
+        <translation>不支持带帧缓冲的 OpenGL &gt;= 2.1。</translation>
+    </message>
+</context>
+<context>
+    <name>ResultCanvasPlaceholder</name>
+    <message>
+        <location filename="../ui/canvas/canvas_factory.py" line="38" />
+        <source>2D scatter canvas is unavailable because OpenGL could not be initialized. Enable 'Software OpenGL rendering' in Settings and restart.</source>
+        <translation>由于无法初始化 OpenGL，2D 散点画布不可用。请在“设置”中启用“软件 OpenGL 渲染”后重启。</translation>
+    </message>
+</context>
+<context>
+    <name>StructurePlotPlaceholder</name>
+    <message>
+        <location filename="../ui/canvas/canvas_factory.py" line="142" />
+        <source>3D structure view is unavailable because OpenGL could not be initialized.</source>
+        <translation>由于无法初始化 OpenGL，3D 结构视图不可用。</translation>
+    </message>
+</context>
+<context>
+    <name>ValidationPage</name>
+    <message>
+        <location filename="../ui/pages/data_manager.py" line="209" />
+        <source>Validation frames</source>
+        <translation>验证帧</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/data_manager.py" line="229" />
+        <source>Validation seeds</source>
+        <translation>验证种子</translation>
     </message>
 </context>
 </TS>

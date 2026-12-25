@@ -268,7 +268,7 @@ class TestCanvasFactory(unittest.TestCase):
 
         canvas.set_view_layout()
 
-        canvas.grid.add_widget.assert_called_once_with(plot, row=0, col=0, row_span=6, col_span=1)
+        canvas.grid.add_widget.assert_called_once_with(plot, row=0, col=0, row_span=7, col_span=1)
 
     def test_vispy_axis_labels_can_be_cleared_after_being_shown(self):
         canvas = canvas_factory._create_vispy_result_canvas(None)
@@ -291,7 +291,10 @@ class TestCanvasFactory(unittest.TestCase):
         self.assertIsNotNone(canvas.axes_list[0].xaxis)
         self.assertIsNotNone(canvas.axes_list[1].xaxis)
         self.assertIsNotNone(canvas.axes_list[2].xaxis)
-        self.assertTrue(canvas.axes_list[1].xaxis.visible)
+        self.assertTrue(canvas.axes_list[0].xaxis.visible)
+        self.assertTrue(canvas.axes_list[0].yaxis.visible)
+        self.assertFalse(canvas.axes_list[1].xaxis.visible)
+        self.assertFalse(canvas.axes_list[1].yaxis.visible)
         self.assertFalse(canvas.axes_list[1].text.visible)
         self.assertEqual(
             type(canvas.axes_list[1].xaxis.axis.ticker).__name__,
@@ -307,7 +310,10 @@ class TestCanvasFactory(unittest.TestCase):
 
         self.assertIsNotNone(canvas.axes_list[2].xaxis)
         self.assertTrue(canvas.axes_list[0].xaxis.visible)
+        self.assertTrue(canvas.axes_list[0].yaxis.visible)
         self.assertTrue(canvas.axes_list[0].text.visible)
+        self.assertFalse(canvas.axes_list[2].xaxis.visible)
+        self.assertFalse(canvas.axes_list[2].yaxis.visible)
         self.assertFalse(canvas.axes_list[2].text.visible)
 
     def test_vispy_layout_switch_keeps_numeric_grid_stretch(self):
@@ -342,9 +348,12 @@ class TestCanvasFactory(unittest.TestCase):
 
         self.assertIsNotNone(main_plot.xaxis)
         self.assertIsNotNone(thumbnail.xaxis)
-        self.assertTrue(thumbnail.xaxis.visible)
+        self.assertTrue(main_plot.xaxis.visible)
+        self.assertFalse(thumbnail.xaxis.visible)
+        self.assertFalse(thumbnail.yaxis.visible)
         self.assertFalse(thumbnail.text.visible)
         self.assertIsNotNone(thumbnail._diagonal)
+        self.assertTrue(thumbnail._diagonal.visible)
 
         canvas.set_current_axes(thumbnail)
         canvas.set_view_layout()

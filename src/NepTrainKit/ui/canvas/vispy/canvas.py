@@ -11,7 +11,7 @@ import numpy as np
 import time
 
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QBrush, QColor, QPainter, QPen
+from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 from loguru import logger
 from scipy.ndimage import maximum_filter
@@ -19,15 +19,23 @@ from vispy import scene
 
 from vispy.visuals.filters import MarkerPickingFilter
 from vispy.visuals.axis import Ticker
+try:
+    from vispy.visuals.axis import _get_ticks_talbot
+except Exception:  # pragma: no cover
+    _get_ticks_talbot = None
 from vispy.visuals.transforms import STTransform
 from NepTrainKit.utils import timeit
 from NepTrainKit.config import Config
 from NepTrainKit import palette
-from NepTrainKit.ui.canvas.base.canvas import VispyCanvasLayoutBase, dataset_axis_labels
+from NepTrainKit.ui.canvas.base.canvas import (
+    CanvasBase,
+    VispyCanvasLayoutBase,
+    dataset_axis_labels,
+)
 from NepTrainKit.ui.canvas.vispy.fast_scatter import FastScatter
 from NepTrainKit.core.io import NepTrainResultData
 from NepTrainKit.core.io.base import plot_x_coordinates
-from NepTrainKit.ui.plot_style import Brushes, Pens
+from NepTrainKit.ui.plot_style import Brushes, Pens, resolve_default_scatter_style
 
 
 VISPY_PREVIEW_WIDTH = 640
@@ -42,6 +50,701 @@ else:
     _CJK_FONT_FACE = "Noto Sans CJK SC"
 VISPY_PREVIEW_RASTER_OVERLAY_MIN_RATIO = 0.9
 
+# Smart quantile auto-focus parameters.
+VISPY_SMART_QUANTILE_SAMPLE_LIMIT = 131072
+VISPY_SMART_MIN_POINTS = 24
+VISPY_SMART_SPAN_RATIO = 1.75
+VISPY_SMART_MARGIN_FRAC = 0.055
+VISPY_FULL_MARGIN_FRAC = 0.03
+
+# Large-dataset interaction & rendering thresholds.
+VISPY_MAIN_LOD_THRESHOLD = 2_000_000
+VISPY_MAIN_LOD_GRID = 1600
+SPATIAL_BIN_GRID_SIZE = 128
+SPATIAL_BIN_MIN_POINTS = 4096
+POLYGON_GRID_CULL_MIN_CANDIDATES = 8192
+POLYGON_RDP_MIN_VERTICES = 64
+POLYGON_RDP_REL_TOL = 0.0035
+LASSO_MIN_MOVE_PX = 1.5
+DIAGONAL_DASH_COUNT = 36
+
+_DISPLAY_TITLE_MAP = {
+    "energy": "Energy",
+    "force": "Force",
+    "virial": "Virial",
+    "stress": "Stress",
+    "mforce": "MForce",
+    "spin": "Spin",
+    "bec": "BEC",
+    "dipole": "Dipole",
+    "descriptor": "Descriptor",
+    "polar diag": "Polar Diag",
+    "polar nodiag": "Polar NoDiag",
+    "polarizability": "Polarizability",
+}
+
+
+def _normalize_range_mode(mode) -> str:
+    value = str(mode or "smart").strip().lower()
+    return "full" if value == "full" else "smart"
+
+
+def _normalize_thumbnail_dock(dock) -> str:
+    value = str(dock or "bottom").strip().lower()
+    return "side" if value == "side" else "bottom"
+
+
+def _humanize_dataset_title(title, display_title=None) -> str:
+    raw_title = str(title or "").strip()
+    explicit = str(display_title or "").strip()
+    if explicit and explicit != raw_title:
+        return explicit
+    key = raw_title.lower()
+    if key in _DISPLAY_TITLE_MAP:
+        return _DISPLAY_TITLE_MAP[key]
+    if raw_title and raw_title == raw_title.lower():
+        return raw_title.title()
+    return raw_title or explicit
+
+
+def _dataset_metric_unit_and_scale(title: str) -> tuple[str, float]:
+    raw = str(title or "").strip()
+    key = raw.lower()
+    if key == "energy":
+        return "meV/atom", 1000.0
+    if key == "force":
+        return "meV/Å", 1000.0
+    if key == "virial":
+        return "meV/atom", 1000.0
+    if key == "stress":
+        return "MPa", 1000.0
+    if "polar" in key:
+        return "(m.a.u./atom)", 1000.0
+    if key == "dipole":
+        return "(m.a.u./atom)", 1000.0
+    if key in ("spin", "mforce"):
+        return "meV/μB", 1000.0
+    if key == "bec":
+        return "e", 1.0
+    return "", 1.0
+
+
+def _pad_range_bounds(lo: float, hi: float, frac: float) -> list[float]:
+    span = float(hi) - float(lo)
+    if not np.isfinite(span) or span <= 0.0:
+        pad = max(abs(float(lo)) * float(frac), 0.5)
+    else:
+        pad = span * float(frac)
+    return [float(lo - pad), float(hi + pad)]
+
+
+def _axis_smart_core(values: np.ndarray, full_lo: float, full_hi: float) -> tuple[bool, float, float]:
+    """Compute guarded (0.25%, 99.75%) core bounds in O(1) memory on <= 131072 strided samples."""
+    n = int(values.size)
+    if n < VISPY_SMART_MIN_POINTS:
+        return False, float(full_lo), float(full_hi)
+
+    step = max(1, n // VISPY_SMART_QUANTILE_SAMPLE_LIMIT)
+    sample = values[::step] if step > 1 else values
+    sn = int(sample.size)
+    q25, q75 = np.quantile(sample, (0.25, 0.75))
+    iqr = float(q75 - q25)
+    k = max(1, int(np.ceil(0.0025 * sn)))
+    if sn > 2 * k + 2:
+        part = np.partition(sample, (k, sn - 1 - k))
+        q_lo = float(part[k])
+        q_hi = float(part[sn - 1 - k])
+    else:
+        q_lo = float(np.min(sample))
+        q_hi = float(np.max(sample))
+
+    raw_core_span = max(0.0, q_hi - q_lo)
+    guard = max(0.25 * iqr, 0.05 * raw_core_span)
+    tail_threshold = 0.35 * max(raw_core_span, iqr)
+    # Only clip a tail that actually stretches far beyond the core cloud; keep clean tails intact.
+    if (q_lo - float(full_lo)) > tail_threshold:
+        core_lo = max(float(full_lo), q_lo - guard)
+    else:
+        core_lo = float(full_lo)
+    if (float(full_hi) - q_hi) > tail_threshold:
+        core_hi = min(float(full_hi), q_hi + guard)
+    else:
+        core_hi = float(full_hi)
+    core_span = core_hi - core_lo
+    full_span = float(full_hi) - float(full_lo)
+    is_smart = bool(core_span > 1e-12 and full_span > VISPY_SMART_SPAN_RATIO * core_span)
+    return is_smart, float(core_lo), float(core_hi)
+
+
+def _dominant_outlier_direction(
+    ox: np.ndarray,
+    oy: np.ndarray,
+    x_bounds: list[float],
+    y_bounds: list[float],
+) -> str:
+    total = int(ox.size)
+    if total == 0:
+        return ""
+    x0, x1 = float(x_bounds[0]), float(x_bounds[1])
+    y0, y1 = float(y_bounds[0]), float(y_bounds[1])
+    hx = np.where(ox < x0, -1, np.where(ox > x1, 1, 0))
+    hy = np.where(oy < y0, -1, np.where(oy > y1, 1, 0))
+    # Map (hx, hy) in {-1, 0, 1}^2 -> 0..8
+    codes = (hx + 1) * 3 + (hy + 1)
+    counts = np.bincount(codes, minlength=9)
+    # Ignore code 4 == (0, 0) (inside box)
+    counts[4] = 0
+    best_code = int(np.argmax(counts))
+    best_count = int(counts[best_code])
+    if best_count <= 0:
+        return ""
+    if best_count / float(total) < 0.6:
+        return "mixed"
+    direction_names = {
+        0: "bottom-left",
+        1: "left",
+        2: "top-left",
+        3: "bottom",
+        4: "",
+        5: "top",
+        6: "bottom-right",
+        7: "right",
+        8: "top-right",
+    }
+    return direction_names.get(best_code, "mixed")
+
+
+def compute_smart_data_range(
+    x,
+    y,
+    parity_mode: bool,
+    range_mode: str = "smart",
+    *,
+    structure_index=None,
+    row_scale: int = 1,
+    include_summary: bool = False,
+):
+    """Compute view bounds for ``smart`` or ``full`` range mode and optional outlier summary."""
+    normalized_mode = _normalize_range_mode(range_mode)
+    x_arr = np.asarray(x).reshape(-1)
+    y_arr = np.asarray(y).reshape(-1)
+    n_raw = min(int(x_arr.size), int(y_arr.size))
+    if n_raw == 0:
+        empty_summary = {
+            "mode": normalized_mode,
+            "smart_active": False,
+            "outside_points": 0,
+            "smart_outside_points": 0,
+            "outside_structures": 0,
+            "direction": "",
+        }
+        return ([0.0, 1.0], [0.0, 1.0], empty_summary) if include_summary else ([0.0, 1.0], [0.0, 1.0])
+
+    x_arr = x_arr[:n_raw]
+    y_arr = y_arr[:n_raw]
+    valid_mask = (x_arr > -10000) & np.isfinite(x_arr) & np.isfinite(y_arr)
+    all_valid = bool(np.all(valid_mask))
+    if all_valid:
+        vx = x_arr
+        vy = y_arr
+    else:
+        if not np.any(valid_mask):
+            empty_summary = {
+                "mode": normalized_mode,
+                "smart_active": False,
+                "outside_points": 0,
+                "smart_outside_points": 0,
+                "outside_structures": 0,
+                "direction": "",
+            }
+            return ([0.0, 1.0], [0.0, 1.0], empty_summary) if include_summary else ([0.0, 1.0], [0.0, 1.0])
+        vx = x_arr[valid_mask]
+        vy = y_arr[valid_mask]
+
+    full_xmin, full_xmax = float(np.min(vx)), float(np.max(vx))
+    full_ymin, full_ymax = float(np.min(vy)), float(np.max(vy))
+    if parity_mode:
+        f_lo = min(full_xmin, full_ymin)
+        f_hi = max(full_xmax, full_ymax)
+        full_x_range = _pad_range_bounds(f_lo, f_hi, VISPY_FULL_MARGIN_FRAC)
+        full_y_range = list(full_x_range)
+    else:
+        full_x_range = _pad_range_bounds(full_xmin, full_xmax, VISPY_FULL_MARGIN_FRAC)
+        full_y_range = _pad_range_bounds(full_ymin, full_ymax, VISPY_FULL_MARGIN_FRAC)
+
+    need_smart = (normalized_mode == "smart") or include_summary
+    smart_active = False
+    smart_x_range = full_x_range
+    smart_y_range = full_y_range
+    smart_outside_points = 0
+    outside_structures = 0
+    direction = ""
+
+    if need_smart and vx.size >= VISPY_SMART_MIN_POINTS:
+        x_smart, x_clo, x_chi = _axis_smart_core(vx, full_xmin, full_xmax)
+        y_smart, y_clo, y_chi = _axis_smart_core(vy, full_ymin, full_ymax)
+        if parity_mode:
+            c_lo = min(x_clo, y_clo)
+            c_hi = max(x_chi, y_chi)
+            core_span = c_hi - c_lo
+            full_span = max(full_xmax, full_ymax) - min(full_xmin, full_ymin)
+            if core_span > 1e-12 and full_span > VISPY_SMART_SPAN_RATIO * core_span:
+                smart_active = True
+                smart_x_range = _pad_range_bounds(c_lo, c_hi, VISPY_SMART_MARGIN_FRAC)
+                smart_y_range = list(smart_x_range)
+        else:
+            if x_smart or y_smart:
+                smart_active = True
+                smart_x_range = (
+                    _pad_range_bounds(x_clo, x_chi, VISPY_SMART_MARGIN_FRAC)
+                    if x_smart
+                    else full_x_range
+                )
+                smart_y_range = (
+                    _pad_range_bounds(y_clo, y_chi, VISPY_SMART_MARGIN_FRAC)
+                    if y_smart
+                    else full_y_range
+                )
+
+        if smart_active:
+            out_mask = (
+                (vx < smart_x_range[0])
+                | (vx > smart_x_range[1])
+                | (vy < smart_y_range[0])
+                | (vy > smart_y_range[1])
+            )
+            smart_outside_points = int(np.count_nonzero(out_mask))
+            if smart_outside_points == 0:
+                smart_active = False
+                smart_x_range = full_x_range
+                smart_y_range = full_y_range
+            elif include_summary:
+                direction = _dominant_outlier_direction(
+                    vx[out_mask], vy[out_mask], smart_x_range, smart_y_range
+                )
+                if structure_index is not None:
+                    sidx_arr = np.asarray(structure_index, dtype=np.int64).reshape(-1)
+                    if all_valid:
+                        out_point_idx = np.flatnonzero(out_mask)
+                    else:
+                        out_point_idx = np.flatnonzero(valid_mask)[out_mask]
+                    scale = max(1, int(row_scale or 1))
+                    row_ids = out_point_idx // scale if scale > 1 else out_point_idx
+                    row_ids = row_ids[row_ids < sidx_arr.size]
+                    outside_structures = int(np.unique(sidx_arr[row_ids]).size) if row_ids.size else 0
+                else:
+                    outside_structures = smart_outside_points
+
+    chosen_x = smart_x_range if (normalized_mode == "smart" and smart_active) else full_x_range
+    chosen_y = smart_y_range if (normalized_mode == "smart" and smart_active) else full_y_range
+
+    if not include_summary:
+        return chosen_x, chosen_y
+
+    summary = {
+        "mode": normalized_mode,
+        "smart_active": bool(smart_active),
+        "outside_points": int(smart_outside_points),
+        "smart_outside_points": int(smart_outside_points),
+        "outside_structures": int(outside_structures),
+        "direction": str(direction),
+    }
+    return chosen_x, chosen_y, summary
+
+
+def _build_subpixel_lod_indices(
+    x: np.ndarray,
+    y: np.ndarray,
+    x_range,
+    y_range,
+    *,
+    active_indices=None,
+    grid_size: int = VISPY_MAIN_LOD_GRID,
+) -> np.ndarray:
+    """Build a uint32 sub-pixel deduplicated display IndexBuffer preserving sparse/outlier points."""
+    x_arr = np.asarray(x).reshape(-1)
+    y_arr = np.asarray(y).reshape(-1)
+    if active_indices is None:
+        n_active = min(int(x_arr.size), int(y_arr.size))
+        ax = x_arr[:n_active]
+        ay = y_arr[:n_active]
+        global_ids = None
+    else:
+        act = np.asarray(active_indices, dtype=np.uint32).reshape(-1)
+        ax = x_arr[act]
+        ay = y_arr[act]
+        global_ids = act
+        n_active = int(act.size)
+
+    if n_active == 0:
+        return np.empty(0, dtype=np.uint32)
+
+    valid = (ax > -10000) & np.isfinite(ax) & np.isfinite(ay)
+    x0, x1 = float(x_range[0]), float(x_range[1])
+    y0, y1 = float(y_range[0]), float(y_range[1])
+    in_view = valid & (ax >= x0) & (ax <= x1) & (ay >= y0) & (ay <= y1)
+    out_view = valid & ~in_view
+
+    grid = max(16, int(grid_size))
+    slot_dtype = np.int32 if int(x_arr.size) < 2**31 - 1 else np.int64
+    parts = []
+
+    in_local = np.flatnonzero(in_view)
+    if in_local.size:
+        ix = ax[in_local]
+        iy = ay[in_local]
+        inv_dx = (grid - 1) / (x1 - x0) if x1 > x0 else 0.0
+        inv_dy = (grid - 1) / (y1 - y0) if y1 > y0 else 0.0
+        qx = np.clip(((ix - x0) * inv_dx).astype(np.int32), 0, grid - 1)
+        qy = np.clip(((iy - y0) * inv_dy).astype(np.int32), 0, grid - 1)
+        keys = qy.astype(np.int64) * grid + qx.astype(np.int64)
+        slots = np.full(grid * grid, -1, dtype=slot_dtype)
+        in_global = in_local.astype(slot_dtype, copy=False) if global_ids is None else global_ids[in_local].astype(slot_dtype, copy=False)
+        slots[keys] = in_global
+        parts.append(slots[slots >= 0].astype(np.uint32, copy=False))
+
+    out_local = np.flatnonzero(out_view)
+    if out_local.size:
+        out_global = out_local.astype(np.uint32, copy=False) if global_ids is None else global_ids[out_local]
+        if out_local.size <= 100_000:
+            parts.append(out_global)
+        else:
+            ox = ax[out_local]
+            oy = ay[out_local]
+            ox0, ox1 = float(np.min(ox)), float(np.max(ox))
+            oy0, oy1 = float(np.min(oy)), float(np.max(oy))
+            oinv_dx = (grid - 1) / (ox1 - ox0) if ox1 > ox0 else 0.0
+            oinv_dy = (grid - 1) / (oy1 - oy0) if oy1 > oy0 else 0.0
+            oqx = np.clip(((ox - ox0) * oinv_dx).astype(np.int32), 0, grid - 1)
+            oqy = np.clip(((oy - oy0) * oinv_dy).astype(np.int32), 0, grid - 1)
+            okeys = oqy.astype(np.int64) * grid + oqx.astype(np.int64)
+            oslots = np.full(grid * grid, -1, dtype=slot_dtype)
+            oslots[okeys] = out_global.astype(slot_dtype, copy=False)
+            parts.append(oslots[oslots >= 0].astype(np.uint32, copy=False))
+
+    if not parts:
+        return np.empty(0, dtype=np.uint32)
+    if len(parts) == 1:
+        return np.ascontiguousarray(parts[0], dtype=np.uint32)
+    return np.ascontiguousarray(np.concatenate(parts), dtype=np.uint32)
+
+
+def _simplify_polygon_rdp(polygon_xy: np.ndarray, rel_tol: float = POLYGON_RDP_REL_TOL) -> np.ndarray:
+    """Iterative vectorized Ramer-Douglas-Peucker simplification for high-vertex lasso polygons."""
+    pts = np.asarray(polygon_xy, dtype=np.float64)
+    n = int(pts.shape[0])
+    if n <= POLYGON_RDP_MIN_VERTICES:
+        return pts
+
+    xmin, ymin = float(np.min(pts[:, 0])), float(np.min(pts[:, 1]))
+    xmax, ymax = float(np.max(pts[:, 0])), float(np.max(pts[:, 1]))
+    diag = float(np.hypot(xmax - xmin, ymax - ymin))
+    eps = diag * float(rel_tol)
+    if eps <= 0.0:
+        return pts
+
+    keep = np.zeros(n, dtype=bool)
+    keep[0] = True
+    keep[-1] = True
+    stack = [(0, n - 1)]
+    eps2 = eps * eps
+
+    while stack:
+        start, end = stack.pop()
+        if end - start <= 1:
+            continue
+        p0 = pts[start]
+        p1 = pts[end]
+        seg = p1 - p0
+        seg_len2 = float(seg[0] * seg[0] + seg[1] * seg[1])
+        sub = pts[start + 1 : end]
+        diff = sub - p0
+        if seg_len2 <= 1e-24:
+            dist2 = diff[:, 0] * diff[:, 0] + diff[:, 1] * diff[:, 1]
+        else:
+            cross = diff[:, 0] * seg[1] - diff[:, 1] * seg[0]
+            dist2 = (cross * cross) / seg_len2
+        rel_idx = int(np.argmax(dist2))
+        if float(dist2[rel_idx]) > eps2:
+            split = start + 1 + rel_idx
+            keep[split] = True
+            stack.append((start, split))
+            stack.append((split, end))
+
+    simplified = pts[keep]
+    return simplified if simplified.shape[0] >= 3 else pts
+
+
+def _segments_intersect_aabbs(
+    rx0: np.ndarray,
+    rx1: np.ndarray,
+    ry0: np.ndarray,
+    ry1: np.ndarray,
+    polygon_xy: np.ndarray,
+) -> np.ndarray:
+    """Vectorized Liang-Barsky test: which of M cells intersect any edge of ``polygon_xy``."""
+    m = int(rx0.size)
+    n_edges = int(polygon_xy.shape[0])
+    if m == 0 or n_edges == 0:
+        return np.zeros(m, dtype=bool)
+
+    p1 = np.asarray(polygon_xy, dtype=np.float64)
+    p2 = np.roll(p1, -1, axis=0)
+    dx = (p2[:, 0] - p1[:, 0])[None, :]  # (1, E)
+    dy = (p2[:, 1] - p1[:, 1])[None, :]
+    x1 = p1[:, 0][None, :]
+    y1 = p1[:, 1][None, :]
+
+    # Quick edge-vs-cell bbox reject before parametric clipping.
+    ex0 = np.minimum(p1[:, 0], p2[:, 0])[None, :]
+    ex1 = np.maximum(p1[:, 0], p2[:, 0])[None, :]
+    ey0 = np.minimum(p1[:, 1], p2[:, 1])[None, :]
+    ey1 = np.maximum(p1[:, 1], p2[:, 1])[None, :]
+    alive = (
+        (rx1[:, None] >= ex0)
+        & (rx0[:, None] <= ex1)
+        & (ry1[:, None] >= ey0)
+        & (ry0[:, None] <= ey1)
+    )
+    if not np.any(alive):
+        return np.zeros(m, dtype=bool)
+
+    t0 = np.zeros((m, n_edges), dtype=np.float64)
+    t1 = np.ones((m, n_edges), dtype=np.float64)
+
+    for p, q in (
+        (-dx, x1 - rx0[:, None]),
+        (dx, rx1[:, None] - x1),
+        (-dy, y1 - ry0[:, None]),
+        (dy, ry1[:, None] - y1),
+    ):
+        zero_p = p == 0.0
+        alive &= (~zero_p) | (q >= 0.0)
+        safe_p = np.where(zero_p, 1.0, p)
+        r = q / safe_p
+        neg_p = p < 0.0
+        pos_p = p > 0.0
+        t0 = np.where(neg_p & (r > t0), r, t0)
+        t1 = np.where(pos_p & (r < t1), r, t1)
+
+    hits = alive & (t0 <= t1)
+    return np.any(hits, axis=1)
+
+
+class SpatialBinIndex:
+    """Outlier-resilient 128x128 2D CSR spatial index for O(1) picking and polygon culling."""
+
+    def __init__(
+        self,
+        grid_size: int,
+        x_edges: np.ndarray,
+        y_edges: np.ndarray,
+        offsets: np.ndarray,
+        point_ids: np.ndarray,
+    ):
+        self.grid_size = int(grid_size)
+        self.x_edges = x_edges
+        self.y_edges = y_edges
+        self.offsets = offsets
+        self.point_ids = point_ids
+        self._x_tol = 1e-7 * max(1.0, float(x_edges[-1] - x_edges[0])) if x_edges.size >= 2 else 1e-7
+        self._y_tol = 1e-7 * max(1.0, float(y_edges[-1] - y_edges[0])) if y_edges.size >= 2 else 1e-7
+
+    @staticmethod
+    def _build_axis_bins(values: np.ndarray, grid_size: int) -> tuple[np.ndarray, np.ndarray]:
+        vmin = float(np.min(values))
+        vmax = float(np.max(values))
+        span = vmax - vmin
+        if not np.isfinite(span) or span <= 0.0:
+            edges = np.full(grid_size + 1, vmin, dtype=np.float64)
+            return np.zeros(values.size, dtype=np.int32), edges
+
+        use_core = False
+        core_lo, core_hi = vmin, vmax
+        if values.size >= VISPY_SMART_MIN_POINTS and grid_size >= 4:
+            is_smart, clo, chi = _axis_smart_core(values, vmin, vmax)
+            if is_smart and (chi - clo) > 1e-12:
+                use_core = True
+                core_lo, core_hi = clo, chi
+
+        if use_core:
+            n_inner = grid_size - 2
+            edges = np.empty(grid_size + 1, dtype=np.float64)
+            edges[0] = vmin
+            edges[1:-1] = np.linspace(core_lo, core_hi, n_inner + 1, dtype=np.float64)
+            edges[-1] = vmax
+            inv_step = n_inner / (core_hi - core_lo)
+            bins = np.floor((values.astype(np.float64, copy=False) - core_lo) * inv_step).astype(np.int32) + 1
+            bins = np.where(values < core_lo, 0, np.where(values >= core_hi, grid_size - 1, bins))
+            bins = np.clip(bins, 0, grid_size - 1)
+        else:
+            edges = np.linspace(vmin, vmax, grid_size + 1, dtype=np.float64)
+            inv_step = grid_size / span
+            bins = np.floor((values.astype(np.float64, copy=False) - vmin) * inv_step).astype(np.int32)
+            bins = np.clip(bins, 0, grid_size - 1)
+        return bins, edges
+
+    @classmethod
+    def build(cls, x: np.ndarray, y: np.ndarray, grid_size: int = SPATIAL_BIN_GRID_SIZE) -> "SpatialBinIndex":
+        t0 = time.perf_counter()
+        x_arr = np.asarray(x).reshape(-1)
+        y_arr = np.asarray(y).reshape(-1)
+        n = min(int(x_arr.size), int(y_arr.size))
+        grid = max(4, min(255, int(grid_size)))
+        if n == 0:
+            return cls(
+                grid,
+                np.zeros(grid + 1, dtype=np.float64),
+                np.zeros(grid + 1, dtype=np.float64),
+                np.zeros(grid * grid + 1, dtype=np.int64),
+                np.empty(0, dtype=np.int32),
+            )
+
+        x_arr = x_arr[:n]
+        y_arr = y_arr[:n]
+        valid = (x_arr > -10000) & np.isfinite(x_arr) & np.isfinite(y_arr)
+        all_valid = bool(np.all(valid))
+        if all_valid:
+            vx, vy = x_arr, y_arr
+            valid_idx = None
+        else:
+            valid_idx = np.flatnonzero(valid)
+            if valid_idx.size == 0:
+                return cls(
+                    grid,
+                    np.zeros(grid + 1, dtype=np.float64),
+                    np.zeros(grid + 1, dtype=np.float64),
+                    np.zeros(grid * grid + 1, dtype=np.int64),
+                    np.empty(0, dtype=np.int32),
+                )
+            vx = x_arr[valid_idx]
+            vy = y_arr[valid_idx]
+
+        bx, x_edges = cls._build_axis_bins(vx, grid)
+        by, y_edges = cls._build_axis_bins(vy, grid)
+        cell_ids = (by * grid + bx).astype(np.uint16, copy=False)
+        order = np.argsort(cell_ids, kind="stable")
+        counts = np.bincount(cell_ids, minlength=grid * grid)
+        offsets = np.empty(grid * grid + 1, dtype=np.int64)
+        offsets[0] = 0
+        np.cumsum(counts, out=offsets[1:])
+        id_dtype = np.int32 if n < 2**31 - 1 else np.int64
+        if valid_idx is None:
+            point_ids = order.astype(id_dtype, copy=False)
+        else:
+            point_ids = valid_idx[order].astype(id_dtype, copy=False)
+
+        _vispy_perf_log(
+            "spatial.build",
+            points=int(point_ids.size),
+            grid=grid,
+            ms=f"{_elapsed_ms(t0):.3f}",
+        )
+        return cls(grid, x_edges, y_edges, offsets, point_ids)
+
+    def _gather_cells(self, cell_indices: np.ndarray) -> np.ndarray:
+        if cell_indices.size == 0:
+            return np.empty(0, dtype=self.point_ids.dtype)
+        starts = self.offsets[cell_indices]
+        ends = self.offsets[cell_indices + 1]
+        lengths = ends - starts
+        nonempty = lengths > 0
+        if not np.any(nonempty):
+            return np.empty(0, dtype=self.point_ids.dtype)
+        starts = starts[nonempty]
+        lengths = lengths[nonempty]
+        if starts.size == 1:
+            return self.point_ids[int(starts[0]) : int(starts[0] + lengths[0])]
+        total = int(np.sum(lengths))
+        offsets = np.arange(total, dtype=np.int64) - np.repeat(np.cumsum(lengths) - lengths, lengths)
+        gather_idx = np.repeat(starts, lengths) + offsets
+        return self.point_ids[gather_idx]
+
+    def query_rect(self, x0: float, x1: float, y0: float, y1: float) -> np.ndarray:
+        if self.point_ids.size == 0:
+            return np.empty(0, dtype=self.point_ids.dtype)
+        qx0 = float(min(x0, x1)) - self._x_tol
+        qx1 = float(max(x0, x1)) + self._x_tol
+        qy0 = float(min(y0, y1)) - self._y_tol
+        qy1 = float(max(y0, y1)) + self._y_tol
+        xb = np.flatnonzero((self.x_edges[1:] >= qx0) & (self.x_edges[:-1] <= qx1))
+        if xb.size == 0:
+            return np.empty(0, dtype=self.point_ids.dtype)
+        yb = np.flatnonzero((self.y_edges[1:] >= qy0) & (self.y_edges[:-1] <= qy1))
+        if yb.size == 0:
+            return np.empty(0, dtype=self.point_ids.dtype)
+        cells = (yb[:, None] * self.grid_size + xb[None, :]).ravel()
+        return self._gather_cells(cells)
+
+    def query_polygon_cells(
+        self,
+        polygon_xy: np.ndarray,
+        pip_func,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Classify overlapping non-empty cells into bulk-accepted interior and boundary candidates."""
+        empty = np.empty(0, dtype=self.point_ids.dtype)
+        if self.point_ids.size == 0:
+            return empty, empty
+
+        px = polygon_xy[:, 0]
+        py = polygon_xy[:, 1]
+        xmin, xmax = float(np.min(px)), float(np.max(px))
+        ymin, ymax = float(np.min(py)), float(np.max(py))
+        xb = np.flatnonzero((self.x_edges[1:] >= xmin - self._x_tol) & (self.x_edges[:-1] <= xmax + self._x_tol))
+        if xb.size == 0:
+            return empty, empty
+        yb = np.flatnonzero((self.y_edges[1:] >= ymin - self._y_tol) & (self.y_edges[:-1] <= ymax + self._y_tol))
+        if yb.size == 0:
+            return empty, empty
+
+        grid_x = np.broadcast_to(xb[None, :], (yb.size, xb.size)).ravel()
+        grid_y = np.broadcast_to(yb[:, None], (yb.size, xb.size)).ravel()
+        cells = grid_y * self.grid_size + grid_x
+        counts = self.offsets[cells + 1] - self.offsets[cells]
+        nonempty = counts > 0
+        if not np.any(nonempty):
+            return empty, empty
+
+        cells = cells[nonempty]
+        grid_x = grid_x[nonempty]
+        grid_y = grid_y[nonempty]
+
+        # Inflate cell rects slightly so points on exact float-rounded bin borders are never miscategorized.
+        rx0 = self.x_edges[grid_x] - self._x_tol
+        rx1 = self.x_edges[grid_x + 1] + self._x_tol
+        ry0 = self.y_edges[grid_y] - self._y_tol
+        ry1 = self.y_edges[grid_y + 1] + self._y_tol
+
+        boundary_mask = _segments_intersect_aabbs(rx0, rx1, ry0, ry1, polygon_xy)
+        boundary_cells = cells[boundary_mask]
+        non_boundary_mask = ~boundary_mask
+
+        accepted = empty
+        if np.any(non_boundary_mask):
+            nb_cells = cells[non_boundary_mask]
+            centers = np.column_stack(
+                [
+                    0.5 * (self.x_edges[grid_x[non_boundary_mask]] + self.x_edges[grid_x[non_boundary_mask] + 1]),
+                    0.5 * (self.y_edges[grid_y[non_boundary_mask]] + self.y_edges[grid_y[non_boundary_mask] + 1]),
+                ]
+            )
+            inside_cells = nb_cells[np.asarray(pip_func(centers, polygon_xy), dtype=bool)]
+            if inside_cells.size:
+                accepted = self._gather_cells(inside_cells)
+
+        boundary_pts = self._gather_cells(boundary_cells) if boundary_cells.size else empty
+        return accepted, boundary_pts
+
+
+def _midpoint_minor_ticks(major_fracs: np.ndarray) -> np.ndarray:
+    """Compute at most one clean midpoint minor tick between consecutive kept major ticks."""
+    arr = np.asarray(major_fracs, dtype=float).reshape(-1)
+    if arr.size < 2:
+        return np.empty(0, dtype=float)
+    ordered = np.sort(arr)
+    mids = 0.5 * (ordered[:-1] + ordered[1:])
+    return mids[(mids >= 0.0) & (mids <= 1.0)]
+
 
 class _CompactAxisTicker(Ticker):
     """Limit labelled ticks to the pixels available in a preview axis."""
@@ -50,9 +753,10 @@ class _CompactAxisTicker(Ticker):
     _MAX_LABELS = 4
 
     def _get_tick_frac_labels(self):
-        major, minor, labels = super()._get_tick_frac_labels()
+        major, _minor, labels = super()._get_tick_frac_labels()
+        empty_minor = np.empty(0, dtype=float)
         if len(labels) <= 2:
-            return major, minor, labels
+            return major, empty_minor, labels
 
         axis_length = float(np.linalg.norm(self.axis.pos[1] - self.axis.pos[0]))
         max_labels = max(
@@ -63,39 +767,41 @@ class _CompactAxisTicker(Ticker):
             ),
         )
         if len(labels) <= max_labels:
-            return major, minor, labels
+            return major, empty_minor, labels
 
         if len(labels) >= max_labels + 2:
             # Avoid clipping long numeric labels at the thumbnail boundaries.
             keep = np.linspace(1, len(labels) - 2, max_labels, dtype=np.int64)
         else:
             keep = np.linspace(0, len(labels) - 1, max_labels, dtype=np.int64)
-        return major[keep], minor, [labels[int(index)] for index in keep]
+        return major[keep], empty_minor, [labels[int(index)] for index in keep]
 
 
 class _ReadableAxisTicker(Ticker):
     """Keep full-size axis labels from running into each other.
 
     Drops labels with a regular stride so the remaining ones stay evenly
-    spaced; vertical axes need less room than horizontal ones.
+    spaced; vertical axes need less room than horizontal ones. Emits at most
+    one midpoint minor tick between consecutive kept major ticks.
     """
 
     _MIN_HORIZONTAL_SPACING = 64.0
     _MIN_VERTICAL_SPACING = 28.0
 
     def _get_tick_frac_labels(self):
-        major, minor, labels = super()._get_tick_frac_labels()
+        major, _minor, labels = super()._get_tick_frac_labels()
         if len(labels) <= 2:
-            return major, minor, labels
+            return major, _midpoint_minor_ticks(major), labels
         vertical = getattr(self.axis, "orientation", "bottom") in ("left", "right")
         spacing = self._MIN_VERTICAL_SPACING if vertical else self._MIN_HORIZONTAL_SPACING
         axis_length = float(np.linalg.norm(self.axis.pos[1] - self.axis.pos[0]))
         max_labels = max(2, int(axis_length // spacing) + 1)
         if len(labels) <= max_labels:
-            return major, minor, labels
+            return major, _midpoint_minor_ticks(major), labels
         stride = int(np.ceil(len(labels) / max_labels))
         keep = np.arange(0, len(labels), stride, dtype=np.int64)
-        return major[keep], minor, [labels[int(index)] for index in keep]
+        kept_major = major[keep]
+        return kept_major, _midpoint_minor_ticks(kept_major), [labels[int(index)] for index in keep]
 
 
 def _set_compact_axis_ticks(axis_widget, compact: bool) -> None:
@@ -131,7 +837,9 @@ class _LassoOverlay(QWidget):
     def __init__(self, parent):
         super().__init__(parent)
         self._points = []
-        self._pen = QPen(QColor(255, 0, 0), 1.5)
+        self._path = QPainterPath()
+        self._pen = QPen(QColor(palette.PLOT_SELECTED), 1.6)
+        self._fill_brush = QBrush(QColor(247, 103, 7, 22))
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WA_NoSystemBackground, True)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
@@ -139,14 +847,26 @@ class _LassoOverlay(QWidget):
 
     def clear_points(self):
         self._points = []
+        self._path = QPainterPath()
         self.update()
 
     def append_point(self, point):
-        self._points.append(QPointF(float(point[0]), float(point[1])))
+        pt = QPointF(float(point[0]), float(point[1]))
+        if not self._points:
+            self._path = QPainterPath()
+            self._path.moveTo(pt)
+        else:
+            self._path.lineTo(pt)
+        self._points.append(pt)
         self.update()
 
     def set_points(self, points):
         self._points = [QPointF(float(x), float(y)) for x, y in points]
+        self._path = QPainterPath()
+        if self._points:
+            self._path.moveTo(self._points[0])
+            for pt in self._points[1:]:
+                self._path.lineTo(pt)
         self.update()
 
     def paintEvent(self, _event):
@@ -155,30 +875,47 @@ class _LassoOverlay(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
         painter.setPen(self._pen)
-        for i in range(1, len(self._points)):
-            painter.drawLine(self._points[i - 1], self._points[i])
+        if len(self._points) >= 3:
+            painter.setBrush(self._fill_brush)
+        else:
+            painter.setBrush(Qt.NoBrush)
+        painter.drawPath(self._path)
 
 
 class DatasetGpuCache:
-    """Cache full plot arrays and full-data preview rasters per dataset."""
+    """Cache full plot arrays, smart ranges, metrics, LOD indices, and preview rasters."""
 
     def __init__(self):
         self._arrays = {}
         self._previews = {}
+        self._ranges = {}
+        self._metrics = {}
+        self._lod_indices = {}
 
     def clear(self):
         self._arrays.clear()
         self._previews.clear()
+        self._ranges.clear()
+        self._metrics.clear()
+        self._lod_indices.clear()
 
     def position_signature(self, dataset):
         data = getattr(dataset, "data", None)
         group_array = getattr(dataset, "group_array", None)
+        raw_x = getattr(dataset, "__dict__", {}).get("x")
+        raw_y = getattr(dataset, "__dict__", {}).get("y")
+        all_data = getattr(data, "all_data", None)
+        if all_data is None:
+            all_data = getattr(dataset, "__dict__", {}).get("all_data")
+        source_x = all_data if all_data is not None else raw_x
+        source_y = all_data if all_data is not None else raw_y
         return (
             id(dataset),
             int(getattr(dataset, "_plot_coord_version", getattr(dataset, "_content_version", 0)) or 0),
-            id(getattr(data, "all_data", None)),
+            id(source_x),
+            id(source_y),
             id(getattr(group_array, "all_data", None)),
-            np.shape(getattr(data, "all_data", ())),
+            np.shape(source_x if source_x is not None else ()),
             np.shape(getattr(group_array, "all_data", ())),
         )
 
@@ -200,16 +937,34 @@ class DatasetGpuCache:
         if cached is not None:
             return cached
 
-        data = np.asarray(dataset.all_data)
-        if data.ndim < 2 or data.shape[1] < 2:
-            x = data.reshape(-1)
-            y = x
-            structure_index = np.asarray(dataset.group_array.all_data, dtype=np.int32).reshape(-1)
+        if hasattr(dataset, "all_data"):
+            data = np.asarray(dataset.all_data)
+            if data.ndim < 2 or data.shape[1] < 2:
+                x = data.reshape(-1)
+                y = x
+                group_array = getattr(dataset, "group_array", None)
+                if group_array is not None and hasattr(group_array, "all_data"):
+                    structure_index = np.asarray(group_array.all_data, dtype=np.int32).reshape(-1)
+                else:
+                    structure_index = np.arange(x.size, dtype=np.int32)
+            else:
+                cols = data.shape[1] // 2
+                x = plot_x_coordinates(dataset, data)
+                y = data[:, dataset.y_cols].ravel()
+                group_array = getattr(dataset, "group_array", None)
+                if group_array is not None and hasattr(group_array, "all_data"):
+                    structure_index = np.asarray(group_array.all_data, dtype=np.int32).repeat(cols)
+                elif hasattr(dataset, "structure_index"):
+                    structure_index = np.asarray(dataset.structure_index, dtype=np.int32).reshape(-1)
+                else:
+                    structure_index = np.arange(data.shape[0], dtype=np.int32).repeat(cols)
         else:
-            cols = data.shape[1] // 2
-            x = plot_x_coordinates(dataset, data)
-            y = data[:, dataset.y_cols].ravel()
-            structure_index = np.asarray(dataset.group_array.all_data, dtype=np.int32).repeat(cols)
+            x = np.asarray(getattr(dataset, "x", np.empty(0, dtype=np.float32))).reshape(-1)
+            y = np.asarray(getattr(dataset, "y", np.empty(0, dtype=np.float32))).reshape(-1)
+            if hasattr(dataset, "structure_index"):
+                structure_index = np.asarray(dataset.structure_index, dtype=np.int32).reshape(-1)
+            else:
+                structure_index = np.arange(min(x.size, y.size), dtype=np.int32)
 
         cached = (x, y, structure_index)
         dataset_id = id(dataset)
@@ -235,23 +990,218 @@ class DatasetGpuCache:
         offsets = np.arange(cols, dtype=np.uint32)
         return (rows[:, None] * np.uint32(cols) + offsets[None, :]).ravel()
 
-    def data_range(self, x, y, parity_mode):
-        mask = (x > -10000) & np.isfinite(x) & np.isfinite(y)
-        if not np.any(mask):
-            return [0, 1], [0, 1]
-        x_range = [float(np.min(x[mask])), float(np.max(x[mask]))]
-        y_range = [float(np.min(y[mask])), float(np.max(y[mask]))]
-        if parity_mode:
-            x_range = y_range = [min(x_range[0], y_range[0]), max(x_range[1], y_range[1])]
+    def data_range(self, x, y, parity_mode, range_mode="full"):
+        return compute_smart_data_range(
+            x,
+            y,
+            bool(parity_mode),
+            range_mode=range_mode,
+            include_summary=False,
+        )
 
-        def padded(bounds):
-            lower, upper = bounds
-            padding = (upper - lower) * 0.015 or 0.5
-            return [lower - padding, upper + padding]
+    def _range_bundle(self, dataset, parity_mode: bool):
+        key = (
+            self.position_signature(dataset),
+            self.dataset_version(dataset),
+            bool(parity_mode),
+        )
+        cached = self._ranges.get(key)
+        if cached is not None:
+            return cached
 
-        return padded(x_range), padded(y_range)
+        x, y, structure_index = self.arrays(dataset)
+        active = self.active_indices(dataset)
+        if active is not None:
+            ax = x[active]
+            ay = y[active]
+            asidx = structure_index[active] if structure_index.size >= x.size else None
+        else:
+            ax = x
+            ay = y
+            asidx = structure_index if structure_index.size >= x.size else None
 
-    def preview(self, dataset, color, parity_mode, active_indices=None):
+        smart_xr, smart_yr, smart_summary = compute_smart_data_range(
+            ax,
+            ay,
+            bool(parity_mode),
+            range_mode="smart",
+            structure_index=asidx,
+            include_summary=True,
+        )
+        full_xr, full_yr = compute_smart_data_range(
+            ax,
+            ay,
+            bool(parity_mode),
+            range_mode="full",
+            include_summary=False,
+        )
+        bundle = {
+            "smart": (smart_xr, smart_yr),
+            "full": (full_xr, full_yr),
+            "summary": smart_summary,
+        }
+        dataset_id = id(dataset)
+        for existing in list(self._ranges):
+            if existing[0][0] == dataset_id and existing != key:
+                self._ranges.pop(existing, None)
+        self._ranges[key] = bundle
+        return bundle
+
+    def dataset_range_and_summary(self, dataset, parity_mode: bool, range_mode: str = "smart"):
+        normalized = _normalize_range_mode(range_mode)
+        bundle = self._range_bundle(dataset, bool(parity_mode))
+        x_range, y_range = bundle[normalized]
+        summary = dict(bundle["summary"])
+        summary["mode"] = normalized
+        return list(x_range), list(y_range), summary
+
+    def dataset_range(self, dataset, parity_mode: bool, range_mode: str = "smart"):
+        normalized = _normalize_range_mode(range_mode)
+        bundle = self._range_bundle(dataset, bool(parity_mode))
+        x_range, y_range = bundle[normalized]
+        return list(x_range), list(y_range)
+
+    def main_display_indices(self, dataset, parity_mode: bool, range_mode: str = "smart", active_indices=None):
+        x, y, _ = self.arrays(dataset)
+        active = self.active_indices(dataset) if active_indices is None else active_indices
+        active_count = int(x.size) if active is None else int(np.asarray(active).size)
+        if active_count <= VISPY_MAIN_LOD_THRESHOLD:
+            return active
+
+        normalized = _normalize_range_mode(range_mode)
+        lod_key = (
+            self.position_signature(dataset),
+            self.dataset_version(dataset),
+            bool(parity_mode),
+            normalized,
+        )
+        cached = self._lod_indices.get(lod_key)
+        if cached is not None:
+            return cached
+
+        t0 = time.perf_counter()
+        x_range, y_range = self.dataset_range(dataset, parity_mode, normalized)
+        lod = _build_subpixel_lod_indices(
+            x,
+            y,
+            x_range,
+            y_range,
+            active_indices=active,
+            grid_size=VISPY_MAIN_LOD_GRID,
+        )
+        dataset_id = id(dataset)
+        for existing in list(self._lod_indices):
+            if existing[0][0] == dataset_id and existing != lod_key:
+                self._lod_indices.pop(existing, None)
+        self._lod_indices[lod_key] = lod
+        _vispy_perf_log(
+            "lod.build",
+            title=getattr(dataset, "title", ""),
+            active=active_count,
+            kept=int(lod.size),
+            mode=normalized,
+            ms=f"{_elapsed_ms(t0):.3f}",
+        )
+        return lod
+
+    def metrics(self, dataset, *, allow_dataset_formatter: bool = False) -> dict:
+        key = (
+            self.position_signature(dataset),
+            self.dataset_version(dataset),
+            bool(allow_dataset_formatter),
+        )
+        cached = self._metrics.get(key)
+        if cached is not None:
+            return dict(cached)
+
+        raw_title = str(getattr(dataset, "title", "") or "")
+        display_title = _humanize_dataset_title(raw_title, getattr(dataset, "display_title", None))
+        parity = bool(getattr(dataset, "parity_mode", raw_title.strip().lower() != "descriptor"))
+        prediction_only = bool(getattr(dataset, "prediction_only", False))
+        unit, scale = _dataset_metric_unit_and_scale(raw_title)
+
+        result = {
+            "title": raw_title,
+            "display_title": display_title,
+            "unit": unit,
+            "parity": parity,
+            "has_metrics": False,
+            "rmse": None,
+            "rmse_text": "",
+            "mae": None,
+            "mae_text": "",
+            "r2": None,
+            "r2_text": "",
+        }
+
+        if parity and not prediction_only:
+            x, y, _ = self.arrays(dataset)
+            active = self.active_indices(dataset)
+            ax = x if active is None else x[active]
+            ay = y if active is None else y[active]
+            n_total = min(int(ax.size), int(ay.size))
+            if n_total > 0:
+                # Single-pass chunked accumulation keeps peak memory < 4 MB even for 15M force points.
+                chunk_size = 262144
+                count = 0
+                sum_sq_err = 0.0
+                sum_abs_err = 0.0
+                sum_x = 0.0
+                sum_x2 = 0.0
+                for start in range(0, n_total, chunk_size):
+                    stop = min(n_total, start + chunk_size)
+                    cx = ax[start:stop]
+                    cy = ay[start:stop]
+                    mask = (cx > -10000) & np.isfinite(cx) & np.isfinite(cy)
+                    if not np.any(mask):
+                        continue
+                    vx = np.asarray(cx[mask], dtype=np.float64)
+                    vy = np.asarray(cy[mask], dtype=np.float64)
+                    diff = vy - vx
+                    count += int(vx.size)
+                    sum_sq_err += float(np.dot(diff, diff))
+                    sum_abs_err += float(np.sum(np.abs(diff)))
+                    sum_x += float(np.sum(vx))
+                    sum_x2 += float(np.dot(vx, vx))
+
+                if count > 0:
+                    rmse = float(np.sqrt(sum_sq_err / count))
+                    mae = float(sum_abs_err / count)
+                    mean_x = sum_x / count
+                    ss_tot = max(0.0, sum_x2 - count * mean_x * mean_x)
+                    if ss_tot > 1e-30:
+                        r2 = float(1.0 - sum_sq_err / ss_tot)
+                    else:
+                        r2 = None
+
+                    if allow_dataset_formatter and callable(getattr(dataset, "get_formart_rmse", None)):
+                        rmse_text = str(dataset.get_formart_rmse() or "").strip()
+                    else:
+                        rmse_text = f"{rmse * scale:.2f} {unit}".strip() if np.isfinite(rmse) else "—"
+                    mae_text = f"{mae * scale:.2f} {unit}".strip() if np.isfinite(mae) else "—"
+                    r2_text = f"{r2:.4f}" if (r2 is not None and np.isfinite(r2)) else "—"
+
+                    result.update(
+                        {
+                            "has_metrics": True,
+                            "rmse": rmse,
+                            "rmse_text": rmse_text,
+                            "mae": mae,
+                            "mae_text": mae_text,
+                            "r2": r2,
+                            "r2_text": r2_text,
+                        }
+                    )
+
+        dataset_id = id(dataset)
+        for existing in list(self._metrics):
+            if existing[0][0] == dataset_id and existing != key:
+                self._metrics.pop(existing, None)
+        self._metrics[key] = result
+        return dict(result)
+
+    def preview(self, dataset, color, parity_mode, active_indices=None, range_mode="full"):
+        normalized_mode = _normalize_range_mode(range_mode)
         color_arr = np.asarray(color, dtype=np.float32).reshape(-1)
         color_key = tuple(float(v) for v in color_arr[:4])
         preview_signature = (
@@ -259,6 +1209,7 @@ class DatasetGpuCache:
             self.dataset_version(dataset),
             color_key,
             bool(parity_mode),
+            normalized_mode,
             VISPY_PREVIEW_WIDTH,
             VISPY_PREVIEW_HEIGHT,
         )
@@ -273,7 +1224,7 @@ class DatasetGpuCache:
             x = x[active_indices]
             y = y[active_indices]
 
-        x_range, y_range = self.data_range(x, y, parity_mode)
+        x_range, y_range = self.data_range(x, y, parity_mode, range_mode=normalized_mode)
         pixels = self.preview_pixels(x, y, x_range, y_range)
         counts = np.bincount(pixels, minlength=VISPY_PREVIEW_WIDTH * VISPY_PREVIEW_HEIGHT)
         counts = counts.reshape(VISPY_PREVIEW_HEIGHT, VISPY_PREVIEW_WIDTH).astype(np.int32)
@@ -291,6 +1242,7 @@ class DatasetGpuCache:
             "preview.raster",
             title=getattr(dataset, "title", ""),
             points=int(np.asarray(x).size),
+            mode=normalized_mode,
             width=VISPY_PREVIEW_WIDTH,
             height=VISPY_PREVIEW_HEIGHT,
             ms=f"{_elapsed_ms(t0):.3f}",
@@ -320,33 +1272,44 @@ class DatasetGpuCache:
 class MainPlotView:
     """Render the active plot as a real interactive scatter visual."""
 
-    def __init__(self, cache: DatasetGpuCache):
+    def __init__(self, cache: DatasetGpuCache, range_mode: str = "smart"):
         self.cache = cache
+        self.range_mode = _normalize_range_mode(range_mode)
 
     def render(self, plot, dataset, brush, pen, marker_size, layer_key, cache_signature, index_signature):
         x, y, structure_index = self.cache.arrays(dataset)
-        indices = self.cache.active_indices(dataset)
+        active_indices = self.cache.active_indices(dataset)
+        display_indices = self.cache.main_display_indices(
+            dataset,
+            plot.parity_mode,
+            self.range_mode,
+            active_indices=active_indices,
+        )
+        view_range = self.cache.dataset_range(dataset, plot.parity_mode, self.range_mode)
+        resolved_brush, resolved_pen = resolve_default_scatter_style(brush, pen)
         plot.set_preview_visible(False)
         return plot.scatter(
             x,
             y,
             data=structure_index,
-            brush=brush,
-            pen=pen,
+            brush=resolved_brush,
+            pen=resolved_pen,
             symbol='o',
             size=marker_size,
             layer_key=layer_key,
             cache_signature=cache_signature,
-            indices=indices,
+            indices=display_indices,
             index_signature=index_signature,
+            view_range=view_range,
         )
 
 
 class PreviewPlotView:
     """Render inactive plots as cached full-data preview images plus overlays."""
 
-    def __init__(self, cache: DatasetGpuCache):
+    def __init__(self, cache: DatasetGpuCache, range_mode: str = "smart"):
         self.cache = cache
+        self.range_mode = _normalize_range_mode(range_mode)
 
     def render(self, plot, dataset, brush, pen, marker_size):
         face_color = np.asarray(plot.convert_color(brush), dtype=np.float32).reshape(-1)
@@ -356,7 +1319,11 @@ class PreviewPlotView:
             color = face_color
         active_indices = self.cache.active_indices(dataset)
         image, x_range, y_range, counts = self.cache.preview(
-            dataset, color, plot.parity_mode, active_indices=active_indices
+            dataset,
+            color,
+            plot.parity_mode,
+            active_indices=active_indices,
+            range_mode=self.range_mode,
         )
         plot.set_preview_image(image, x_range, y_range, counts)
         return plot._preview_image
@@ -384,13 +1351,19 @@ class ViewBoxWidget(scene.Widget):
         self.grid = self.add_grid(margin=0)
 
         self.grid.spacing = 0
+        self._raw_title = str(title or "")
         self.title_label = scene.Label(title, color=palette.PLOT_TITLE, font_size=10, bold=True)
         self.title_label.height_max = 30
         self.grid.add_widget(self.title_label, row=0, col=0, col_span=3)
 
-        right_padding = self.grid.add_widget(row=1, col=2, row_span=1)
-        right_padding.width_max = 5
-        self._view = self.grid.add_view(row=1, col=1,  )
+        self.right_padding = self.grid.add_widget(row=1, col=2, row_span=1)
+        self.right_padding.width_max = 5
+        self._view = self.grid.add_view(
+            row=1,
+            col=1,
+            bgcolor=palette.PLOT_BACKGROUND,
+            border_color=palette.PLOT_BORDER,
+        )
 
         self._view.camera = scene.cameras.PanZoomCamera()
         self._view.camera.interactive = False
@@ -402,9 +1375,10 @@ class ViewBoxWidget(scene.Widget):
         self._y_label = ""
         self._rmse_text = ""
         self._full_detail = False
+        self._external_chrome = False
+        self._updating_view_decorations = False
 
-
-        self.data=np.array([])
+        self.data = np.array([])
 
         # Configurable marker antialias and size
         try:
@@ -418,7 +1392,7 @@ class ViewBoxWidget(scene.Widget):
 
         self.picking_filter = MarkerPickingFilter()
 
-        self._scatter=None
+        self._scatter = None
         self._scatter_layers = {}
         self._scatter_signatures = {}
         self._scatter_index_signatures = {}
@@ -435,16 +1409,120 @@ class ViewBoxWidget(scene.Widget):
         self._overlay_images = {}
         self.parity_mode = True
 
-        self._diagonal=None
-        self.current_point=None
+        self._grid_lines = scene.Line(
+            pos=np.empty((0, 2), dtype=np.float32),
+            connect="segments",
+            color=palette.PLOT_GRID,
+            width=1.0,
+            parent=self._view.scene,
+        )
+        self._grid_lines.order = 0
+        self._grid_lines.update_gl_state(
+            depth_test=False,
+            blend=True,
+            blend_func=("src_alpha", "one_minus_src_alpha"),
+        )
+        self._grid_lines.visible = False
+
+        self._diagonal = None
+        self.current_point = None
+        self._current_point_halo = None
         self._layout_attached = False
         self._layout_position = None
         self._plot_full_detail = None
+
+        try:
+            self._view.camera.transform.changed.connect(self._on_view_transform_changed)
+        except Exception:
+            pass
+
         self.set_full_detail(full_detail)
         self.freeze()
 
+    def _on_view_transform_changed(self, _event=None):
+        if self._updating_view_decorations:
+            return
+        self._updating_view_decorations = True
+        try:
+            self.update_diagonal()
+            self.update_grid_lines()
+        finally:
+            self._updating_view_decorations = False
+
+    def _is_parity_diagonal_enabled(self) -> bool:
+        raw = str(getattr(self, "_raw_title", "") or "").strip().lower()
+        return bool(self.parity_mode and raw not in ("", "descriptor"))
+
+    def _diagonal_color(self):
+        try:
+            if Pens.Line.color().name().upper() == palette.PLOT_LINE.upper():
+                return palette.PLOT_DIAGONAL
+        except Exception:
+            pass
+        return self.convert_color(Pens.Line)
+
+    def _current_view_bounds(self):
+        try:
+            rect = self._view.camera.rect
+            left = float(rect.left)
+            right = float(rect.right)
+            bottom = float(rect.bottom)
+            top = float(rect.top)
+            if (
+                np.isfinite(left)
+                and np.isfinite(right)
+                and np.isfinite(bottom)
+                and np.isfinite(top)
+                and right > left
+                and top > bottom
+            ):
+                return (left, right), (bottom, top)
+        except Exception:
+            pass
+        if self.xaxis is not None and self.yaxis is not None:
+            try:
+                xd = self.xaxis.axis.domain
+                yd = self.yaxis.axis.domain
+                if len(xd) == 2 and len(yd) == 2:
+                    return (float(xd[0]), float(xd[1])), (float(yd[0]), float(yd[1]))
+            except Exception:
+                pass
+        return None
+
+    def _apply_header_chrome_state(self):
+        if self._full_detail:
+            if self._external_chrome:
+                self.title_label.visible = False
+                self.title_label.height_min = 0
+                self.title_label.height_max = 0
+                if self.text is not None:
+                    self.text.visible = False
+            else:
+                self.title_label.visible = True
+                self.title_label.height_min = 0
+                self.title_label.height_max = 30
+                self.title_label._text_visual.font_size = 10
+                if self.text is not None:
+                    self.text.visible = True
+        else:
+            self.title_label.visible = True
+            self.title_label.height_min = 0
+            self.title_label.height_max = 22
+            self.title_label._text_visual.font_size = 9
+            if self.text is not None:
+                self.text.visible = False
+
+    def set_external_chrome(self, enabled: bool):
+        """Hide main-plot internal OpenGL title and floating RMSE when Qt header HUD renders them."""
+        self._external_chrome = bool(enabled)
+        self._apply_header_chrome_state()
+
+    def set_header_text(self, text: str):
+        """Update the displayed title label without altering the logical dataset title."""
+        self.title_label._text_visual.text = str(text or "")
+
     def set_full_detail(self, enabled: bool):
-        """Toggle full plot controls for the active main plot."""
+        """Toggle full plot controls for the active main plot vs zero-gutter spark-card thumbnails."""
         if self.xaxis is None:
             self.xaxis = scene.AxisWidget(
                 orientation='bottom',
@@ -476,16 +1554,19 @@ class ViewBoxWidget(scene.Widget):
 
         self._full_detail = bool(enabled)
         if self.xaxis is not None:
-            self.xaxis.visible = True
             _set_compact_axis_ticks(self.xaxis, not enabled)
+            self.xaxis.visible = bool(enabled)
         if self.yaxis is not None:
-            self.yaxis.visible = True
             _set_compact_axis_ticks(self.yaxis, not enabled)
+            self.yaxis.visible = bool(enabled)
+        self.right_padding.width_min = 0
+        self.right_padding.width_max = 5 if enabled else 0
         self._apply_axis_labels()
-        if self.text is not None:
-            self.text.visible = bool(enabled)
-        if enabled and self.parity_mode and self.title not in ("", "descriptor") and self._diagonal is None:
-            self.add_diagonal(color=self.convert_color(Pens.Line), width=1.5, antialias=True, method='gl')
+        self._apply_header_chrome_state()
+        if self._is_parity_diagonal_enabled() and self._diagonal is None:
+            self.add_diagonal()
+        self.update_diagonal()
+        self.update_grid_lines()
 
     def set_preview_visible(self, visible: bool):
         if self._preview_image is not None:
@@ -505,11 +1586,20 @@ class ViewBoxWidget(scene.Widget):
                 layer.visible = False
             self._scatter = None
             self._active_scatter_layer = None
+            self._apply_data_range(x_range, y_range, padded=True)
+            if self._is_parity_diagonal_enabled() and self._diagonal is None:
+                self.add_diagonal()
+            self.update_diagonal()
             return
 
         if self._preview_image is None:
             self._preview_image = scene.visuals.Image(image, interpolation="nearest", parent=self._view.scene)
             self._preview_image.order = 1
+            self._preview_image.update_gl_state(
+                depth_test=False,
+                blend=True,
+                blend_func=("src_alpha", "one_minus_src_alpha"),
+            )
         else:
             self._preview_image.set_data(image)
         self._preview_image_source = image
@@ -528,9 +1618,9 @@ class ViewBoxWidget(scene.Widget):
             layer.visible = False
         self._scatter = None
         self._active_scatter_layer = None
-        self._apply_data_range(x_range, y_range)
-        if self.parity_mode and self.title not in ("", "descriptor") and self._diagonal is None:
-            self.add_diagonal(color=self.convert_color(Pens.Line), width=1.5, antialias=True, method='gl')
+        self._apply_data_range(x_range, y_range, padded=True)
+        if self._is_parity_diagonal_enabled() and self._diagonal is None:
+            self.add_diagonal()
         self.update_diagonal()
 
     def set_axis_labels(self, x_label=None, y_label=None):
@@ -540,7 +1630,7 @@ class ViewBoxWidget(scene.Widget):
         self._apply_axis_labels()
 
     def _apply_axis_labels(self):
-        """Show axis titles on the large plot only and reserve room for them."""
+        """Show axis titles on the large plot only and collapse thumbnail axes to zero gutter."""
         if self.xaxis is None or self.yaxis is None:
             return
         full = self._full_detail
@@ -554,16 +1644,16 @@ class ViewBoxWidget(scene.Widget):
         # Below/left of the tick labels instead of on top of them.
         self.xaxis.axis.axis_label_margin = 30
         self.yaxis.axis.axis_label_margin = 52
-        x_height = (46 if x_label else 30) if full else 22
-        y_width = (68 if y_label else 50) if full else 38
+        x_height = (46 if x_label else 30) if full else 0
+        y_width = (68 if y_label else 50) if full else 0
         # VisPy asserts min <= max on every assignment: drop the minimum
         # first so switching from a labelled to an unlabelled plot works.
         self.xaxis.height_min = 0
         self.yaxis.width_min = 0
         self.xaxis.height_max = x_height
-        self.xaxis.height_min = x_height if x_label else 0
+        self.xaxis.height_min = x_height if (full and x_label) else 0
         self.yaxis.width_max = y_width
-        self.yaxis.width_min = y_width if y_label else 0
+        self.yaxis.width_min = y_width if (full and y_label) else 0
         self.xaxis.axis._need_update = True
         self.yaxis.axis._need_update = True
         self.xaxis.axis.update()
@@ -574,8 +1664,6 @@ class ViewBoxWidget(scene.Widget):
         self._rmse_text = str(text or "")
         if self.text is not None:
             self.text.text = self._rmse_text
-
-
 
     def convert_color(self, obj):
         """Convert Qt colour objects to RGBA floats understood by VisPy.
@@ -591,113 +1679,145 @@ class ViewBoxWidget(scene.Widget):
             Normalised RGBA components.
         """
         if isinstance(obj, (QPen, QBrush)):
-
             color = obj.color()
             edge_color = list(color.getRgbF())
         elif isinstance(obj, QColor):
             color = obj
             edge_color = list(color.getRgbF())
-
         else:
             edge_color = obj
-
         return edge_color
 
-    def _range_from_arrays(self, x, y):
-        mask = (x > -10000) & np.isfinite(x) & np.isfinite(y)
-        if not np.any(mask):
-            return [0, 1], [0, 1]
-        return [float(np.min(x[mask])), float(np.max(x[mask]))], [float(np.min(y[mask])), float(np.max(y[mask]))]
+    def _range_from_arrays(self, x, y, range_mode: str = "full"):
+        return compute_smart_data_range(
+            x,
+            y,
+            self.parity_mode,
+            range_mode=range_mode,
+            include_summary=False,
+        )
 
-    def _apply_data_range(self, x_range, y_range):
+    def _apply_data_range(self, x_range, y_range, *, padded: bool = False):
+        margin = 0.0 if padded else 0.03
         if self.parity_mode:
-            real_range=(min(x_range[0],y_range[0]),max(x_range[1],y_range[1]))
+            real_range = (min(float(x_range[0]), float(y_range[0])), max(float(x_range[1]), float(y_range[1])))
             # Provide z-range to avoid VisPy querying scene bounds for z (empty visuals would error)
-            self._view.camera.set_range(x=real_range, y=real_range, z=(0, 0))
+            self._view.camera.set_range(x=real_range, y=real_range, z=(0, 0), margin=margin)
         else:
-            self._view.camera.set_range(x=x_range, y=y_range, z=(0, 0))
+            self._view.camera.set_range(
+                x=(float(x_range[0]), float(x_range[1])),
+                y=(float(y_range[0]), float(y_range[1])),
+                z=(0, 0),
+                margin=margin,
+            )
 
     def _apply_scatter_range(self, layer_key):
         cached_range = self._scatter_ranges.get(layer_key)
         if cached_range is None:
             return False
-        self._apply_data_range(*cached_range)
+        self._apply_data_range(*cached_range, padded=True)
         return True
 
-    def auto_range(self):
-        """Auto-scale the pan/zoom camera to fit the scatter data.
-        """
+    def auto_range(self, range_mode: str = "full"):
+        """Auto-scale the pan/zoom camera to fit the scatter data."""
         if self._scatter is None:
+            if self._preview_image_range is not None:
+                self._apply_data_range(*self._preview_image_range, padded=True)
+                self.update_diagonal()
+                self.update_grid_lines()
             return
 
         if hasattr(self._scatter, "positions"):
             pos = self._scatter.positions
         else:
             pos = self._scatter._data["a_position"]
-        if pos.size==0:
+        if pos.size == 0:
             return
         active_indices = self._scatter_active_indices.get(self._active_scatter_layer)
         if active_indices is not None:
             pos = pos[np.asarray(active_indices, dtype=np.int64)]
-        x_range, y_range = self._range_from_arrays(pos[:, 0], pos[:, 1])
+        x_range, y_range = self._range_from_arrays(pos[:, 0], pos[:, 1], range_mode=range_mode)
         if self._active_scatter_layer is not None:
             self._scatter_ranges[self._active_scatter_layer] = (x_range, y_range)
-        self._apply_data_range(x_range, y_range)
+        self._apply_data_range(x_range, y_range, padded=True)
+        self.update_diagonal()
+        self.update_grid_lines()
 
-    def set_current_point(self, x,y):
-
-        """Display a highlighted marker for the active structure.
-        
-        Parameters
-        ----------
-        x : ndarray
-            X coordinates of the marker points.
-        y : ndarray
-            Y coordinates of the marker points.
-        """
-        if np.array(x).size == 0:
+    def set_current_point(self, x, y):
+        """Display a highlighted marker (with white contrast under-halo) for the active structure."""
+        x_arr = np.asarray(x).reshape(-1)
+        y_arr = np.asarray(y).reshape(-1)
+        if x_arr.size == 0 or y_arr.size == 0:
             if self.current_point is not None:
-                self.current_point.parent=None
-                self.current_point=None
-
+                self.current_point.parent = None
+                self.current_point = None
+            if self._current_point_halo is not None:
+                self._current_point_halo.parent = None
+                self._current_point_halo = None
             return
+
         if self.current_point is None:
             # Create a top-most marker layer for current structure
             self.current_point = scene.visuals.Markers(antialias=1)
-            # Ensure it renders above all other markers/overlays
             self.current_point.order = 100
-            # Disable depth testing so nothing can occlude it
             self.current_point.update_gl_state(depth_test=False)
             self._view.add(self.current_point)
 
-        z=np.full(x.shape,2)
+        z = np.full(x_arr.shape, 2.0)
+        pos = np.vstack([x_arr, y_arr, z]).T
         current_color = self.convert_color(Pens.Current)
-        if np.array(x).size > 1:
+        if x_arr.size > 1:
+            if self._current_point_halo is not None:
+                self._current_point_halo.visible = False
             # Per-atom plots (force) mark every atom of the structure: solid
             # dots at data-point size stay readable where rings would pile up
             # into a dark band.
             marker_size = Config.getint("widget", "vispy_marker_size", 6) or 6
             self.current_point.set_data(
-                np.vstack([x, y, z]).T,
+                pos,
                 face_color=current_color,
                 edge_width=0,
                 symbol='disc',
                 size=marker_size + 1,
             )
             return
+
         current_size = Config.getint("plot", "current_marker_size", 20) or 20
-        edge_width = 2.5
-        if not self._full_detail:
-            current_size = max(6, int(current_size * 0.45))
+        if self._full_detail:
+            ring_size = current_size
+            edge_width = 2.2
+            halo_size = current_size + 3
+            halo_edge_width = 3.5
+        else:
+            ring_size = max(6, int(current_size * 0.45))
             edge_width = 1.5
+            halo_size = ring_size + 2
+            halo_edge_width = 2.4
+
+        if self._current_point_halo is None:
+            self._current_point_halo = scene.visuals.Markers(antialias=1)
+            self._current_point_halo.order = 99
+            self._current_point_halo.update_gl_state(depth_test=False)
+            self._view.add(self._current_point_halo)
+
+        self._current_point_halo.set_data(
+            pos,
+            face_color=(1.0, 1.0, 1.0, 0.22),
+            edge_color=(1.0, 1.0, 1.0, 0.95),
+            edge_width=halo_edge_width,
+            symbol='disc',
+            size=halo_size,
+        )
+        self._current_point_halo.visible = True
+
         self.current_point.set_data(
-            np.vstack([x, y, z]).T,
+            pos,
             # Hollow ring: keeps the point underneath visible.
             face_color=(0.0, 0.0, 0.0, 0.0),
             edge_color=current_color,
             edge_width=edge_width,
             symbol='disc',
-            size=current_size,
+            size=ring_size,
         )
 
     def _ensure_scatter(self, layer_key):
@@ -705,7 +1825,7 @@ class ViewBoxWidget(scene.Widget):
             return self._scatter_layers[layer_key]
 
         scatter = FastScatter()
-        scatter.order=1
+        scatter.order = 1
         self._view.add(scatter)
         scatter.visible = False
         self._scatter_layers[layer_key] = scatter
@@ -727,7 +1847,15 @@ class ViewBoxWidget(scene.Widget):
             self._scatter_index_signatures[layer_key] = index_signature
         return True
 
-    def activate_scatter_layer(self, layer_key, data=None, cache_signature=None, indices=None, index_signature=None):
+    def activate_scatter_layer(
+        self,
+        layer_key,
+        data=None,
+        cache_signature=None,
+        indices=None,
+        index_signature=None,
+        view_range=None,
+    ):
         scatter = self._ensure_scatter(layer_key)
         if self._preview_image is not None:
             self._preview_image.visible = False
@@ -740,10 +1868,17 @@ class ViewBoxWidget(scene.Widget):
             self.data = data
         if cache_signature is not None and self._scatter_signatures.get(layer_key) == cache_signature:
             index_changed = self._set_scatter_indices(layer_key, indices, index_signature)
+            range_changed = False
+            if view_range is not None:
+                old_range = self._scatter_ranges.get(layer_key)
+                if old_range != view_range:
+                    self._scatter_ranges[layer_key] = view_range
+                    range_changed = True
             active_signature = (cache_signature, index_signature)
-            if layer_changed or index_changed or self._scatter_active_signature != active_signature:
+            if layer_changed or index_changed or range_changed or self._scatter_active_signature != active_signature:
                 self._apply_scatter_range(layer_key)
                 self.update_diagonal()
+                self.update_grid_lines()
                 self._scatter_active_signature = active_signature
             return True
         return False
@@ -760,36 +1895,14 @@ class ViewBoxWidget(scene.Widget):
         cache_signature=None,
         indices=None,
         index_signature=None,
-        **kwargs
+        view_range=None,
+        **kwargs,
     ):
-        """Update or create the primary scatter visual.
-        
-        Parameters
-        ----------
-        x : ndarray
-            X coordinates of data points.
-        y : ndarray
-            Y coordinates of data points.
-        data : array-like
-            Metadata array stored alongside the scatter.
-        brush : Any, optional
-            Brush or colour specification applied to marker faces.
-        pen : Any, optional
-            Pen or colour specification applied to marker edges.
-        **kwargs : dict
-            Additional styling arguments forwarded to :class:`vispy.scene.visuals.Markers`.
-        
-        Returns
-        -------
-        vispy.scene.visuals.Markers
-            Scatter visual used to render the data.
-        """
+        """Update or create the primary scatter visual."""
         if brush is not None:
-
-            kwargs["face_color"]=self.convert_color(brush)
+            kwargs["face_color"] = self.convert_color(brush)
         if pen is not None:
-
-            kwargs["edge_color"]=self.convert_color(pen)
+            kwargs["edge_color"] = self.convert_color(pen)
             if isinstance(pen, QPen):
                 kwargs["edge_width"] = max(0.0, float(pen.widthF() or pen.width() or 1.0))
         kwargs.setdefault("antialias", self.marker_antialias)
@@ -816,22 +1929,24 @@ class ViewBoxWidget(scene.Widget):
             cache_signature=signature,
             indices=indices,
             index_signature=index_signature,
+            view_range=view_range,
         ):
             return self._scatter
         scatter = self._scatter
 
         if x.size != 0:
-
             pos = np.column_stack([x, y]).astype(np.float32, copy=False)
-            # Ensure a default size if caller didn't provide one
             if 'size' not in kwargs or kwargs.get('size') is None:
                 kwargs['size'] = self.marker_size_default
-            # self._scatter.update_gl_state(depth_test=False)
             scatter.set_data(pos, **kwargs)
             self._scatter_signatures[layer_key] = signature
-            full_range = self._range_from_arrays(pos[:, 0], pos[:, 1])
-            self._scatter_ranges[(layer_key, "all")] = full_range
-            self._scatter_ranges[layer_key] = full_range
+            computed_range = (
+                view_range
+                if view_range is not None
+                else self._range_from_arrays(pos[:, 0], pos[:, 1], range_mode="full")
+            )
+            self._scatter_ranges[(layer_key, "all")] = computed_range
+            self._scatter_ranges[layer_key] = computed_range
             self._set_scatter_indices(layer_key, indices, index_signature)
             self._apply_scatter_range(layer_key)
             self._scatter_active_signature = (signature, index_signature)
@@ -843,94 +1958,154 @@ class ViewBoxWidget(scene.Widget):
             self._set_scatter_indices(layer_key, None, index_signature)
             self._apply_scatter_range(layer_key)
             self._scatter_active_signature = (signature, index_signature)
-        if self.parity_mode and self.title not in ("", "descriptor") and self._diagonal is None:
-            self.add_diagonal(color=self.convert_color(Pens.Line), width=1.5, antialias=True, method='gl')
+        if self._is_parity_diagonal_enabled() and self._diagonal is None:
+            self.add_diagonal()
         self.update_diagonal()
+        self.update_grid_lines()
         return self._scatter
 
-    def line(self,x,y,**kwargs):
-        """Draw a line visual within the view.
-        
-        Parameters
-        ----------
-        x : ndarray
-            X coordinates.
-        y : ndarray
-            Y coordinates.
-        **kwargs : dict
-            Line styling arguments forwarded to :class:`vispy.scene.visuals.Line`.
-        
-        Returns
-        -------
-        vispy.scene.visuals.Line
-            Line visual added to the view.
-        """
-        xy=np.vstack([x,y]).T
-
-        line=scene.Line(xy , **kwargs)
+    def line(self, x, y, **kwargs):
+        """Draw a line visual within the view."""
+        xy = np.vstack([x, y]).T
+        line = scene.Line(xy, **kwargs)
         self.view.add(line)
         return line
 
-    def add_diagonal(self,**kwargs):
+    @staticmethod
+    def _build_dashed_diagonal_segments(bounds, n_dashes: int = DIAGONAL_DASH_COUNT) -> np.ndarray:
+        (x0, x1), (y0, y1) = bounds
+        d0 = max(x0, y0)
+        d1 = min(x1, y1)
+        if d1 <= d0:
+            d0 = min(x0, y0)
+            d1 = max(x1, y1)
+        span = d1 - d0
+        if not np.isfinite(span) or span <= 0.0:
+            return np.empty((0, 2), dtype=np.float32)
+        count = max(8, int(n_dashes))
+        idx = np.arange(count, dtype=np.float64)
+        starts = d0 + (idx / count) * span
+        ends = d0 + np.minimum(1.0, (idx + 0.58) / count) * span
+        coords = np.empty((count * 2, 2), dtype=np.float32)
+        coords[0::2, 0] = starts
+        coords[0::2, 1] = starts
+        coords[1::2, 0] = ends
+        coords[1::2, 1] = ends
+        return coords
 
+    def add_diagonal(self, **kwargs):
+        """Add a dashed parity y = x diagonal overlay using the active view domain."""
+        bounds = self._current_view_bounds()
+        if bounds is None:
+            bounds = ((0.0, 1.0), (0.0, 1.0))
+        xy = self._build_dashed_diagonal_segments(bounds)
+        color = kwargs.pop("color", self._diagonal_color())
+        width = kwargs.pop("width", 1.35 if self._full_detail else 1.15)
+        kwargs.setdefault("connect", "segments")
+        kwargs.setdefault("antialias", True)
+        kwargs.setdefault("method", "gl")
+        self._diagonal = scene.Line(xy, color=color, width=width, parent=self._view.scene, **kwargs)
+        self._diagonal.order = 3
+        self._diagonal.update_gl_state(
+            depth_test=False,
+            blend=True,
+            blend_func=("src_alpha", "one_minus_src_alpha"),
+        )
+        self._diagonal.visible = self._is_parity_diagonal_enabled()
 
-        """Add a parity diagonal overlay using the current axis domain.
-        
-        Parameters
-        ----------
-        **kwargs : dict
-            Styling arguments forwarded to :meth:`line`.
-        """
-        if self.xaxis is None:
-            return
-        x_domain = self.xaxis.axis.domain
-        line_data = np.linspace(*x_domain,num=100)
-        self._diagonal=self.line(line_data,line_data,**kwargs)
-
-        self._diagonal.order=3
     def update_diagonal(self):
-        """Update the parity diagonal to match the latest axis domain.
-        """
+        """Update the dashed parity diagonal to match the latest camera domain."""
         if self._diagonal is None:
             return None
-        self._diagonal.visible = bool(
-            self.parity_mode and self.title not in ("", "descriptor")
-        )
+        self._diagonal.visible = self._is_parity_diagonal_enabled()
         if not self._diagonal.visible:
             return None
-        if self.xaxis is None:
+        bounds = self._current_view_bounds()
+        if bounds is None:
             return None
-        x_domain = self.xaxis.axis.domain
+        xy = self._build_dashed_diagonal_segments(bounds)
+        width = 1.35 if self._full_detail else 1.15
+        self._diagonal.set_data(
+            pos=xy,
+            color=self._diagonal_color(),
+            width=width,
+            connect="segments",
+        )
 
-        line_data = np.linspace(*x_domain,num=100)
-        xy = np.vstack([line_data, line_data]).T
-        self._diagonal.set_data(xy)
+    def _major_tick_coords(self, axis_widget, d0: float, d1: float) -> np.ndarray:
+        span = d1 - d0
+        if not np.isfinite(span) or span <= 0.0:
+            return np.empty(0, dtype=np.float64)
+        coords = None
+        if axis_widget is not None:
+            try:
+                axis = axis_widget.axis
+                axis_len = float(np.linalg.norm(axis.pos[1] - axis.pos[0]))
+                if axis_len > 1.0:
+                    major_frac, _minor, _labels = axis.ticker._get_tick_frac_labels()
+                    frac = np.asarray(major_frac, dtype=np.float64).reshape(-1)
+                    if frac.size:
+                        coords = d0 + frac * span
+            except Exception:
+                coords = None
+        if coords is None:
+            if _get_ticks_talbot is not None:
+                try:
+                    coords = np.asarray(_get_ticks_talbot(d0, d1, 4.0, 2), dtype=np.float64)
+                except Exception:
+                    coords = None
+        if coords is None or coords.size == 0:
+            coords = np.linspace(d0, d1, 6, dtype=np.float64)[1:-1]
+        eps = 1e-4 * span
+        return coords[(coords > d0 + eps) & (coords < d1 - eps)]
+
+    def update_grid_lines(self):
+        """Synchronize subtle major grid segments on the active main plot."""
+        if self._grid_lines is None:
+            return
+        if not self._full_detail:
+            self._grid_lines.visible = False
+            return
+        bounds = self._current_view_bounds()
+        if bounds is None:
+            self._grid_lines.visible = False
+            return
+        (x0, x1), (y0, y1) = bounds
+        xs = self._major_tick_coords(self.xaxis, x0, x1)
+        ys = self._major_tick_coords(self.yaxis, y0, y1)
+        n_v = int(xs.size)
+        n_h = int(ys.size)
+        if n_v + n_h == 0:
+            self._grid_lines.set_data(pos=np.empty((0, 2), dtype=np.float32), connect="segments")
+            self._grid_lines.visible = False
+            return
+        segs = np.empty((2 * (n_v + n_h), 2), dtype=np.float32)
+        if n_v:
+            segs[0 : 2 * n_v : 2, 0] = xs
+            segs[0 : 2 * n_v : 2, 1] = y0
+            segs[1 : 2 * n_v : 2, 0] = xs
+            segs[1 : 2 * n_v : 2, 1] = y1
+        if n_h:
+            off = 2 * n_v
+            segs[off::2, 0] = x0
+            segs[off::2, 1] = ys
+            segs[off + 1 :: 2, 0] = x1
+            segs[off + 1 :: 2, 1] = ys
+        self._grid_lines.set_data(
+            pos=segs,
+            color=palette.PLOT_GRID,
+            width=1.0,
+            connect="segments",
+        )
+        self._grid_lines.visible = True
 
     @property
     def view(self):
-        """scene.widgets.ViewBox: Underlying view used to render data.
-        """
+        """scene.widgets.ViewBox: Underlying view used to render data."""
         return self._view
 
-    def _ensure_overlay(self, name:str, color, size:int=9, symbol:str='o'):
-        """Create or retrieve a named overlay marker layer.
-        
-        Parameters
-        ----------
-        name : str
-            Key used to cache the overlay.
-        color : Any
-            Colour specification for the overlay markers.
-        size : int, optional
-            Marker size in logical pixels.
-        symbol : str, optional
-            Marker symbol used for rendering.
-        
-        Returns
-        -------
-        vispy.scene.visuals.Markers
-            Overlay visual ready to receive data.
-        """
+    def _ensure_overlay(self, name: str, color, size: int = 9, symbol: str = 'o'):
+        """Create or retrieve a named overlay marker layer."""
         if name in self._overlays and self._overlays[name] is not None:
             return self._overlays[name]
         if symbol == 'o':
@@ -944,11 +2119,9 @@ class ViewBoxWidget(scene.Widget):
             "selected": 6,
         }
         ov.order = order_map.get(name, 4)  # above base scatter and diagonal
-        # keep same scene/camera
         self._view.add(ov)
         if hasattr(ov, "update_gl_state"):
             ov.update_gl_state(depth_test=False)
-        # initialize with empty data and hide from bounds
         marker_kwargs = {"antialias": self.marker_antialias} if symbol == 'o' else {}
         ov.set_data(
             np.empty((0, 2), dtype=np.float32),
@@ -962,27 +2135,8 @@ class ViewBoxWidget(scene.Widget):
         self._overlays[name] = ov
         return ov
 
-    def set_overlay_positions(self, name:str, pos:np.ndarray, color=None, size:int=9, symbol:str='o'):
-        """Replace the geometry of a named overlay layer.
-        
-        Parameters
-        ----------
-        name : str
-            Overlay identifier created by :meth:`_ensure_overlay`.
-        pos : ndarray
-            Position array with shape ``(N, 2)`` in view coordinates.
-        color : Any, optional
-            Colour override applied to the overlay markers.
-        size : int, optional
-            Marker size in logical pixels.
-        symbol : str, optional
-            Marker symbol used when drawing the overlay.
-        
-        Returns
-        -------
-        vispy.scene.visuals.Markers
-            Overlay visual that was updated.
-        """
+    def set_overlay_positions(self, name: str, pos: np.ndarray, color=None, size: int = 9, symbol: str = 'o'):
+        """Replace the geometry of a named overlay layer."""
         if pos is None:
             pos = np.empty((0, 2), dtype=np.float32)
         ov = self._ensure_overlay(name, color=color if color is not None else Brushes.Selected, size=size, symbol=symbol)
@@ -991,7 +2145,6 @@ class ViewBoxWidget(scene.Widget):
             kwargs['face_color'] = self.convert_color(color)
         if symbol == 'o':
             kwargs['antialias'] = self.marker_antialias
-        # Use face fill for highlight; no edge for lower cost
         pos = np.asarray(pos, dtype=np.float32)
         ov.set_data(pos=pos, edge_width=0, symbol=symbol, size=size, **kwargs)
         ov.visible = bool(pos.size)
@@ -1021,6 +2174,11 @@ class ViewBoxWidget(scene.Widget):
                 "selected": 6,
             }
             overlay.order = order_map.get(name, 4)
+            overlay.update_gl_state(
+                depth_test=False,
+                blend=True,
+                blend_func=("src_alpha", "one_minus_src_alpha"),
+            )
             self._overlay_images[name] = overlay
         else:
             overlay.set_data(image)
@@ -1037,8 +2195,7 @@ class ViewBoxWidget(scene.Widget):
         return overlay
 
     def clear_overlays(self):
-        """Hide and clear all overlay layers for this view.
-        """
+        """Hide and clear all overlay layers for this view."""
         empty = np.empty((0, 2), dtype=np.float32)
         for ov in self._overlays.values():
             kwargs = {"antialias": self.marker_antialias} if hasattr(ov, "_antialias") else {}
@@ -1049,53 +2206,33 @@ class ViewBoxWidget(scene.Widget):
 
     @property
     def title(self):
-        """Get the text displayed above the view.
-        
-        Returns
-        -------
-        str
-            Title text.
-        """
-        return self.title_label._text_visual.text
+        """Get the logical title associated with the view."""
+        return self._raw_title or self.title_label._text_visual.text
+
     @property
     def rmse_size(self):
-        """Get the font size used for the RMSE annotation.
-        
-        Returns
-        -------
-        int
-            Font size in points.
-        """
+        """Get the font size used for the RMSE annotation."""
         if self.text is None:
             return 0
         return self.text.font_size
-    @rmse_size.setter
-    def rmse_size(self,size):
 
-        """Set the font size used for the RMSE annotation.
-        
-        Parameters
-        ----------
-        size : int
-            Font size in points.
-        """
+    @rmse_size.setter
+    def rmse_size(self, size):
+        """Set the font size used for the RMSE annotation."""
         if self.text is not None:
-            self.text.font_size=size
+            self.text.font_size = size
+
     @title.setter
     def title(self, t):
-
-        """Update the title label and refresh derived overlays.
-        
-        Parameters
-        ----------
-        t : str
-            New title text.
-        """
-        if t==self.title:
+        """Update the logical title and refresh derived overlays."""
+        new_title = str(t or "")
+        if new_title == self._raw_title and self.title_label._text_visual.text == new_title:
             return
-        self.title_label._text_visual.text = t
-        if self.xaxis is not None and self.parity_mode and t != "descriptor" and self._diagonal is None:
-            self.add_diagonal(color=self.convert_color(Pens.Line), width=1.5, antialias=True, method='gl')
+        self._raw_title = new_title
+        self.title_label._text_visual.text = new_title
+        if self._is_parity_diagonal_enabled() and self._diagonal is None:
+            self.add_diagonal()
+        self.update_diagonal()
 class CombinedMeta(type(VispyCanvasLayoutBase), type(scene.SceneCanvas) ):
     """Metaclass bridging ``VispyCanvasLayoutBase`` with ``SceneCanvas`` inheritance.
     """
@@ -1119,10 +2256,15 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         """
         VispyCanvasLayoutBase.__init__(self)
 
-        scene.SceneCanvas.__init__(self, *args,    **kwargs)
+        kwargs.setdefault("bgcolor", palette.PLOT_CARD_BG)
+        scene.SceneCanvas.__init__(self, *args, **kwargs)
 
         self.unfreeze()
         self.nep_result_data = None
+
+        self._range_mode = _normalize_range_mode(Config.get("plot", "range_mode", "smart"))
+        self._thumbnail_dock = _normalize_thumbnail_dock(Config.get("plot", "thumbnail_dock", "bottom"))
+        self._external_chrome_enabled = False
 
         # Per-axes overlay state: track indices to render in overlays without touching base VBO
         self._selected_by_plot = {}
@@ -1131,14 +2273,12 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         self._reject_by_plot = {}
         self._overlay_position_cache = {}
         self._dataset_cache = DatasetGpuCache()
-        self._main_plot_view = MainPlotView(self._dataset_cache)
-        self._preview_plot_view = PreviewPlotView(self._dataset_cache)
+        self._main_plot_view = MainPlotView(self._dataset_cache, range_mode=self._range_mode)
+        self._preview_plot_view = PreviewPlotView(self._dataset_cache, range_mode=self._range_mode)
         self._plot_dataset_indices = []
 
-
-        self.grid = self.central_widget.add_grid(margin=0, spacing=0)
-        self.grid.spacing = 0
-
+        self.grid = self.central_widget.add_grid(margin=6, spacing=8)
+        self.grid.spacing = 8
 
         self.events.mouse_double_click.connect(self.switch_view_box)
         self._lasso_overlay = _LassoOverlay(self.native)
@@ -1148,7 +2288,153 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         self._lasso_screen_path = []
         self._lasso_perf = None
         self.events.resize.connect(lambda _event: self._sync_lasso_overlay_geometry())
-        # Use filters to affect the rendering of the mesh.
+
+    @property
+    def range_mode(self) -> str:
+        """Current view range mode: ``'smart'`` or ``'full'``."""
+        return self._range_mode
+
+    def set_range_mode(self, mode: str, persist: bool = True) -> None:
+        """Switch between smart quantile auto-focus and full data range across all plots."""
+        normalized = _normalize_range_mode(mode)
+        if persist:
+            Config.set("plot", "range_mode", normalized)
+        self._range_mode = normalized
+        self._main_plot_view.range_mode = normalized
+        self._preview_plot_view.range_mode = normalized
+
+        if self.nep_result_data is not None and self.axes_list:
+            self._ensure_plot_dataset_indices()
+            for plot in self.axes_list:
+                dataset = self.get_axes_dataset(plot)
+                if dataset is None:
+                    continue
+                is_main = plot is self.axes_list[0]
+                if is_main:
+                    self._plot_dataset_on_axes(plot, dataset, True)
+                    self._apply_plot_annotations(plot, dataset, True)
+                else:
+                    self._render_plot(plot, dataset, False)
+                    self._refresh_plot_overlays(plot, dataset)
+            self._refresh_current_point_marker()
+        elif self.current_axes is not None and hasattr(self.current_axes, "auto_range"):
+            self.current_axes.auto_range(range_mode=normalized)
+
+        self.update()
+        self.viewMetaChanged.emit()
+
+    @property
+    def thumbnail_dock(self) -> str:
+        """Current thumbnail strip placement: ``'bottom'`` or ``'side'``."""
+        return self._thumbnail_dock
+
+    def set_thumbnail_dock(self, dock: str, persist: bool = True) -> None:
+        """Place thumbnail spark-cards along the bottom strip or right side column."""
+        normalized = _normalize_thumbnail_dock(dock)
+        if persist:
+            Config.set("plot", "thumbnail_dock", normalized)
+        if self._thumbnail_dock != normalized:
+            self._thumbnail_dock = normalized
+            self.set_view_layout()
+            for plot in self.axes_list:
+                if hasattr(plot, "update_diagonal"):
+                    plot.update_diagonal()
+                if hasattr(plot, "update_grid_lines"):
+                    plot.update_grid_lines()
+            self.update()
+        self.viewMetaChanged.emit()
+
+    def set_external_chrome_enabled(self, enabled: bool) -> None:
+        """Toggle external Qt header HUD mode, hiding main-plot OpenGL title and floating RMSE."""
+        self._external_chrome_enabled = bool(enabled)
+        for plot_index, plot in enumerate(self.axes_list):
+            if hasattr(plot, "set_external_chrome"):
+                plot.set_external_chrome(self._external_chrome_enabled if plot_index == 0 else False)
+        if self.current_axes is not None:
+            dataset = self.get_axes_dataset(self.current_axes)
+            if dataset is not None:
+                self._apply_plot_annotations(self.current_axes, dataset, True)
+        self.update()
+        self.viewMetaChanged.emit()
+
+    def get_active_dataset_index(self) -> int | None:
+        """Return the dataset index currently displayed in the active main plot."""
+        if not self.axes_list or self.nep_result_data is None:
+            return None
+        target = self.current_axes if self.current_axes in self.axes_list else self.axes_list[0]
+        return self._dataset_index_for_plot(target)
+
+    def activate_dataset_by_index(self, dataset_index: int) -> bool:
+        """Promote the requested dataset index into the active main plot."""
+        if self.nep_result_data is None or not self.axes_list:
+            return False
+        datasets = getattr(self.nep_result_data, "datasets", None) or []
+        idx = int(dataset_index)
+        if idx < 0 or idx >= len(datasets):
+            return False
+        self._ensure_plot_dataset_indices()
+        if self.get_active_dataset_index() == idx:
+            return False
+        if idx in self._plot_dataset_indices:
+            slot = self._plot_dataset_indices.index(idx)
+            if slot == 0:
+                return False
+            return self._swap_plot_to_main(self.axes_list[slot])
+
+        # Dataset is not currently assigned to any thumbnail slot; load it directly on main plot.
+        main_plot = self.axes_list[0]
+        self._plot_dataset_indices[0] = idx
+        self.current_axes = main_plot
+        self._render_plot(main_plot, datasets[idx], True)
+        self._refresh_plot_overlays(main_plot, datasets[idx])
+        self._refresh_current_axes_annotations()
+        self._refresh_current_point_marker()
+        if self.tool_bar is not None:
+            self.tool_bar.reset()
+        self.CurrentAxesChanged.emit()
+        self.viewMetaChanged.emit()
+        return True
+
+    def get_active_outlier_summary(self) -> dict:
+        """Return smart-focus status and clipped outlier diagnostics for the active dataset."""
+        empty = {
+            "mode": self._range_mode,
+            "smart_active": False,
+            "outside_points": 0,
+            "smart_outside_points": 0,
+            "outside_structures": 0,
+            "direction": "",
+        }
+        plot = self.current_axes if self.current_axes is not None else (self.axes_list[0] if self.axes_list else None)
+        dataset = self.get_axes_dataset(plot)
+        if plot is None or dataset is None:
+            return empty
+        parity = bool(getattr(dataset, "parity_mode", getattr(dataset, "title", "") != "descriptor"))
+        _xr, _yr, summary = self._dataset_cache.dataset_range_and_summary(
+            dataset, parity, range_mode=self._range_mode
+        )
+        return summary
+
+    def get_dataset_metrics(self, dataset=None) -> dict:
+        """Return cached vectorized RMSE / MAE / R^2 metrics for ``dataset`` (defaults to active)."""
+        if dataset is None:
+            plot = self.current_axes if self.current_axes is not None else (self.axes_list[0] if self.axes_list else None)
+            dataset = self.get_axes_dataset(plot)
+        if dataset is None:
+            return {
+                "title": "",
+                "display_title": "",
+                "unit": "",
+                "parity": False,
+                "has_metrics": False,
+                "rmse": None,
+                "rmse_text": "",
+                "mae": None,
+                "mae_text": "",
+                "r2": None,
+                "r2_text": "",
+            }
+        return self._dataset_cache.metrics(dataset, allow_dataset_formatter=True)
 
     def clear_axes(self):
         """Remove all ViewBox widgets from the grid and reset internal state.
@@ -1214,82 +2500,123 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         x, y, _, _ = tr.map(pos)
         return float(x), float(y)
 
-    def _interaction_arrays_for_axes(self, axes):
-        """Return full data arrays for picking and polygon selection."""
+    def _interaction_lookup_for_axes(self, axes):
+        """Return cached (x, y, row_sidx, scale, lookup) without per-click array copies."""
         dataset = None
         try:
             dataset = self.get_axes_dataset(axes)
         except (AttributeError, IndexError, ValueError):
             dataset = None
         if dataset is not None:
-            return np.asarray(dataset.x), np.asarray(dataset.y), np.asarray(dataset.structure_index)
+            lookup = self._overlay_position_lookup(dataset)
+            x = lookup["x"]
+            y = lookup["y"]
+            row_sidx = lookup["row_sidx"]
+            scale = int(lookup.get("scale", 1) or 1)
+            if x.size == 0 or row_sidx.size == 0:
+                return None, None, None, 1, None
+            return x, y, row_sidx, scale, lookup
 
         if axes is None or axes.data.size == 0 or axes._scatter is None:
-            return None, None, None
+            return None, None, None, 1, None
         if hasattr(axes._scatter, "positions"):
             positions = axes._scatter.positions
         else:
             positions = axes._scatter._data["a_position"]
         if positions.size == 0:
-            return None, None, None
+            return None, None, None, 1, None
         positions = positions[:, :2]
         size = min(positions.shape[0], axes.data.size)
-        return positions[:size, 0], positions[:size, 1], np.asarray(axes.data[:size])
+        return positions[:size, 0], positions[:size, 1], np.asarray(axes.data[:size], dtype=np.int64), 1, None
 
-    def point_at(self, pos, current_axes=None):
-        """Return the marker index under the given canvas position.
-        
-        Parameters
-        ----------
-        pos : tuple[float, float]
-            Mouse position in canvas coordinates.
-        
-        Returns
-        -------
-        int or None
-            Index of the nearest marker, or ``None`` if nothing was picked.
-        """
+    def _interaction_arrays_for_axes(self, axes):
+        """Return cached full data arrays for picking and polygon selection."""
+        x, y, row_sidx, scale, lookup = self._interaction_lookup_for_axes(axes)
+        if x is None or y is None or row_sidx is None:
+            return None, None, None
+        if scale == 1:
+            return x, y, row_sidx
+        if lookup is not None:
+            repeated = lookup.get("point_sidx")
+            if repeated is None:
+                repeated = row_sidx.repeat(scale)
+                lookup["point_sidx"] = repeated
+            return x, y, repeated
+        return x, y, row_sidx.repeat(scale)
+
+    @staticmethod
+    def _spatial_index_for_lookup(lookup):
+        if lookup is None:
+            return None
+        x = lookup["x"]
+        if x.size < SPATIAL_BIN_MIN_POINTS:
+            return None
+        spatial = lookup.get("spatial_index")
+        if spatial is None:
+            spatial = SpatialBinIndex.build(x, lookup["y"], grid_size=SPATIAL_BIN_GRID_SIZE)
+            lookup["spatial_index"] = spatial
+        return spatial
+
+    def _pick_point_and_structure(self, pos, current_axes=None):
+        """Single-pass cached O(1) spatial-bin click picker returning (point_index, structure_index)."""
         if self.nep_result_data is None:
-            return None
+            return None, None
         if current_axes is None:
-            current_axes=self._get_clicked_axes(pos)
+            current_axes = self._get_clicked_axes(pos)
         if current_axes is None:
-            return None
-        x, y, structure_index = self._interaction_arrays_for_axes(current_axes)
-        if x is None or y is None or structure_index is None or structure_index.size == 0:
-            return None
+            return None, None
+
+        x, y, row_sidx, scale, lookup = self._interaction_lookup_for_axes(current_axes)
+        if x is None or y is None or row_sidx is None or x.size == 0:
+            return None, None
 
         x0, y0 = self._canvas_to_data_pos(current_axes, pos)
         radius_px = float(max(6, getattr(current_axes, "marker_size_default", 6)))
-        x1, y1 = self._canvas_to_data_pos(current_axes, (pos[0] + radius_px, pos[1]))
-        x2, y2 = self._canvas_to_data_pos(current_axes, (pos[0], pos[1] + radius_px))
+        x1, _y1 = self._canvas_to_data_pos(current_axes, (pos[0] + radius_px, pos[1]))
+        _x2, y2 = self._canvas_to_data_pos(current_axes, (pos[0], pos[1] + radius_px))
         dx = max(abs(x1 - x0), np.finfo(np.float32).eps)
         dy = max(abs(y2 - y0), np.finfo(np.float32).eps)
 
-        mask = (x > -10000) & (np.abs(x - x0) <= dx) & (np.abs(y - y0) <= dy)
-        if not np.any(mask):
-            return None
+        spatial = self._spatial_index_for_lookup(lookup)
+        if spatial is not None:
+            bin_candidates = spatial.query_rect(x0 - dx, x0 + dx, y0 - dy, y0 + dy)
+            if bin_candidates.size == 0:
+                return None, None
+            cx = x[bin_candidates]
+            cy = y[bin_candidates]
+            mask = (cx > -10000) & (np.abs(cx - x0) <= dx) & (np.abs(cy - y0) <= dy)
+            if not np.any(mask):
+                return None, None
+            candidate_indices = bin_candidates[mask]
+            candidate_x = cx[mask]
+            candidate_y = cy[mask]
+        else:
+            mask = (x > -10000) & (np.abs(x - x0) <= dx) & (np.abs(y - y0) <= dy)
+            if not np.any(mask):
+                return None, None
+            candidate_indices = np.nonzero(mask)[0]
+            candidate_x = x[candidate_indices]
+            candidate_y = y[candidate_indices]
 
-        candidate_indices = np.nonzero(mask)[0]
-        candidate_x = x[candidate_indices]
-        candidate_y = y[candidate_indices]
         dist2 = ((candidate_x - x0) / dx) ** 2 + ((candidate_y - y0) / dy) ** 2
         nearest = int(np.argmin(dist2))
         if float(dist2[nearest]) > 1.0:
-            return None
-        return int(candidate_indices[nearest])
+            return None, None
+        point_index = int(candidate_indices[nearest])
+        row_index = point_index // scale if scale > 1 else point_index
+        if row_index >= row_sidx.size:
+            return point_index, None
+        return point_index, int(row_sidx[row_index])
+
+    def point_at(self, pos, current_axes=None):
+        """Return the marker index under the given canvas position."""
+        point_index, _struct_index = self._pick_point_and_structure(pos, current_axes)
+        return point_index
 
     def structure_at(self, pos, current_axes=None):
         """Return the structure index under the given canvas position."""
-        index = self.point_at(pos, current_axes)
-        if index is None:
-            return None
-        if current_axes is None:
-            current_axes = self._get_clicked_axes(pos)
-        _x, _y, structure_index = self._interaction_arrays_for_axes(current_axes)
-        if structure_index is None or index >= structure_index.size:
-            return None
-        return int(structure_index[index])
+        _point_index, struct_index = self._pick_point_and_structure(pos, current_axes)
+        return struct_index
 
     def _sync_lasso_overlay_geometry(self):
         if self._lasso_overlay is None:
@@ -1313,27 +2640,25 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         self._lasso_overlay.clear_points()
 
     def on_mouse_press(self, event):
-        """Handle mouse press events for either picking or polygon drawing.
-        
-        Parameters
-        ----------
-        event : vispy.app.MouseEvent
-            Mouse press event.
-        """
-
+        """Handle mouse press events for thumbnail switching, picking, or polygon drawing."""
         if not self.draw_mode:
+            clicked_axes = self._get_clicked_axes(event.pos)
+            if (
+                getattr(event, "button", 1) == 1
+                and clicked_axes is not None
+                and self.axes_list
+                and clicked_axes is not self.axes_list[0]
+            ):
+                self._swap_plot_to_main(clicked_axes)
+                return True
 
-            current_axes = self._get_clicked_axes(event.pos)
-            structure_index = self.structure_at(event.pos, current_axes)
-
+            structure_index = self.structure_at(event.pos, clicked_axes)
             if structure_index is not None:
                 self.structureIndexChanged.emit(structure_index)
-
             return False
 
-        if event.button == 1 or event.button ==2:
+        if event.button == 1 or event.button == 2:
             if self.draw_mode:
-
                 event_t0 = time.perf_counter()
                 transform_t0 = time.perf_counter()
                 tr = self.scene.node_transform(self.current_axes.view.scene)
@@ -1359,26 +2684,24 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
                     total_ms=f"{_elapsed_ms(event_t0):.3f}",
                 )
 
-
     def on_mouse_move(self, event):
-        """Update the polygon path while the user is drawing.
-        
-        Parameters
-        ----------
-        event : vispy.app.MouseEvent
-            Mouse move event.
-        """
-
+        """Update the polygon path while the user is drawing (filtering sub-1.5px jitter)."""
         if not self.draw_mode:
             return
-        if (event.button == 1 or event.button ==2) and len(self.mouse_path) > 0:
+        if (event.button == 1 or event.button == 2) and len(self.mouse_path) > 0:
+            if self._lasso_screen_path:
+                last_sx, last_sy = self._lasso_screen_path[-1]
+                dx_px = float(event.pos[0]) - float(last_sx)
+                dy_px = float(event.pos[1]) - float(last_sy)
+                if dx_px * dx_px + dy_px * dy_px < LASSO_MIN_MOVE_PX * LASSO_MIN_MOVE_PX:
+                    return
             event_t0 = time.perf_counter()
             transform_t0 = time.perf_counter()
             tr = self.scene.node_transform(self.current_axes.view.scene)
             x, y, _, _ = tr.map(event.pos)
             transform_ms = _elapsed_ms(transform_t0)
 
-            self.mouse_path.append([x,y])
+            self.mouse_path.append([x, y])
             self._lasso_screen_path.append(tuple(event.pos))
             overlay_t0 = time.perf_counter()
             self._append_lasso_overlay_point(event.pos)
@@ -1400,34 +2723,27 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
                 )
 
     def on_mouse_release(self, event):
-        """Complete selection interactions when the mouse button is released.
-        
-        Parameters
-        ----------
-        event : vispy.app.MouseEvent
-            Mouse release event.
-        """
+        """Complete selection interactions when the mouse button is released."""
         if not self.draw_mode:
             return
-        if event.button == 1 or event.button ==2:
+        if event.button == 1 or event.button == 2:
             event_t0 = time.perf_counter()
-            reverse=event.button == 2
+            reverse = event.button == 2
 
             clear_t0 = time.perf_counter()
             self._clear_lasso_overlay()
             clear_ms = _elapsed_ms(clear_t0)
             select_ms = 0.0
 
-            if len(self.mouse_path)>2:
-
+            if len(self.mouse_path) > 2:
                 select_t0 = time.perf_counter()
-                self.select_point_from_polygon(np.array(self.mouse_path),reverse)
+                self.select_point_from_polygon(np.array(self.mouse_path), reverse)
                 select_ms = _elapsed_ms(select_t0)
             else:
                 select_t0 = time.perf_counter()
                 structure_index = self.structure_at(event.pos, self.current_axes)
                 if structure_index is not None:
-                    self.select_index(structure_index,reverse)
+                    self.select_index(structure_index, reverse)
                 select_ms = _elapsed_ms(select_t0)
 
             perf = self._lasso_perf or {}
@@ -1449,50 +2765,49 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             self._lasso_screen_path = []
             self._lasso_perf = None
 
-    def _get_clicked_axes(self,pos):
-        """Return the ViewBoxWidget beneath the given canvas position.
-        
-        Parameters
-        ----------
-        pos : tuple[float, float]
-            Mouse position in canvas coordinates.
-        
-        Returns
-        -------
-        ViewBoxWidget or None
-            Widget that contains the point, if any.
-        """
-        view = self.visual_at(pos)
+    def _get_clicked_axes(self, pos):
+        """Return the ViewBoxWidget beneath the given canvas position (including title_label)."""
+        node = None
+        try:
+            node = self.visual_at(pos)
+        except Exception:
+            node = None
 
-        while view is not None and not isinstance(view, scene.ViewBox):
-            view = getattr(view, "parent", None)
+        cur = node
+        while cur is not None:
+            if isinstance(cur, scene.ViewBox):
+                for axes in self.axes_list:
+                    if axes.view == cur:
+                        return axes
+            if isinstance(cur, ViewBoxWidget) and cur in self.axes_list:
+                return cur
+            cur = getattr(cur, "parent", None)
 
-        if isinstance(view, scene.ViewBox):
-            for axes in self.axes_list:
-                if axes.view == view:
+        # Fallback: check each ViewBoxWidget's local bounding rectangle (covers label headers/borders).
+        for axes in self.axes_list:
+            try:
+                tr = self.scene.node_transform(axes)
+                lx, ly, _, _ = tr.map(pos)
+                w, h = axes.size
+                if w > 0 and h > 0 and 0.0 <= float(lx) <= float(w) and 0.0 <= float(ly) <= float(h):
                     return axes
+            except Exception:
+                continue
 
         return None
-    def switch_view_box(self,event ):
-        """Focus the axes associated with a double-click event.
-        
-        Parameters
-        ----------
-        event : vispy.app.MouseEvent
-            Mouse double-click event.
-        """
-        mouse_pos = event.pos
-        axes=self._get_clicked_axes(mouse_pos)
-        if axes is None:
-            return
+
+    def _swap_plot_to_main(self, axes) -> bool:
+        """Promote ``axes`` into slot 0 by swapping dataset mappings without moving grid widgets."""
+        if axes is None or not self.axes_list or self.nep_result_data is None:
+            return False
         if axes is self.axes_list[0]:
-            return
+            return False
         old_axes = self.axes_list[0]
         self.current_axes = old_axes
         old_index = self._dataset_index_for_plot(old_axes)
         new_index = self._dataset_index_for_plot(axes)
         if old_index is None or new_index is None:
-            return
+            return False
         main_slot = self.axes_list.index(old_axes)
         preview_slot = self.axes_list.index(axes)
         self._plot_dataset_indices[main_slot], self._plot_dataset_indices[preview_slot] = new_index, old_index
@@ -1514,18 +2829,25 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             self.set_search_highlight(self._search_highlight_indices)
         self._refresh_current_axes_annotations()
         self._refresh_current_point_marker()
+        if self.tool_bar is not None:
+            self.tool_bar.reset()
+        self.CurrentAxesChanged.emit()
+        self.viewMetaChanged.emit()
+        return True
 
-    def init_axes(self,axes_num   ):
-        """Create the requested number of axes widgets.
-        
-        Parameters
-        ----------
-        axes_num : int
-            Number of subplots to allocate.
-        """
+    def switch_view_box(self, event):
+        """Focus the axes associated with a double-click event."""
+        mouse_pos = event.pos
+        axes = self._get_clicked_axes(mouse_pos)
+        self._swap_plot_to_main(axes)
+
+    def init_axes(self, axes_num):
+        """Create the requested number of axes widgets."""
         self.clear_axes()
         for r in range(axes_num):
             plot = ViewBoxWidget(title="", full_detail=(r == 0))
+            if r == 0 and self._external_chrome_enabled:
+                plot.set_external_chrome(True)
             self.axes_list.append(plot)
         if self.axes_list:
             self.current_axes = self.axes_list[0]
@@ -1533,39 +2855,52 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         self.update()
 
     def set_view_layout(self):
-        """Arrange axes so the active plot occupies the main area and others align below.
-        """
+        """Arrange axes into main stage plus bottom strip or right-column thumbnail dock."""
         total_t0 = time.perf_counter()
-        if len(self.axes_list)==0:
+        n_axes = len(self.axes_list)
+        if n_axes == 0:
             return
         self.current_axes = self.axes_list[0]
 
-        i = 0
-        moved = 0
-        unchanged = 0
-        row_0_col_span = max(1, len(self.axes_list) - 1)
+        n_thumbs = max(0, n_axes - 1)
+        dock = self._thumbnail_dock
+        desired = []
         for plot_index, widget in enumerate(self.axes_list):
             if plot_index == 0:
                 full_detail = True
                 rmse_size = 8
-                layout = (0, 0, 6, row_0_col_span)
+                if dock == "side":
+                    layout = (0, 0, max(1, n_thumbs), 4)
+                else:
+                    layout = (0, 0, 7, max(1, n_thumbs))
             else:
                 full_detail = False
                 rmse_size = 4
-                layout = (6, i, 2, 1)
-                i += 1
+                thumb_idx = plot_index - 1
+                if dock == "side":
+                    layout = (thumb_idx, 4, 1, 1)
+                else:
+                    layout = (7, thumb_idx, 2, 1)
+            desired.append((widget, full_detail, rmse_size, layout))
 
-            if hasattr(widget, "set_full_detail"):
-                widget.set_full_detail(full_detail)
-            widget.rmse_size = rmse_size
-
+        # Two-pass update avoids transient cell collisions when toggling bottom <-> side dock.
+        for widget, _full_detail, _rmse_size, layout in desired:
             old_layout = getattr(widget, "_layout_position", None)
             attached = getattr(widget, "_layout_attached", False)
             if attached and old_layout != layout:
                 self.grid.remove_widget(widget)
                 widget._layout_attached = False
-                attached = False
 
+        moved = 0
+        unchanged = 0
+        for plot_index, (widget, full_detail, rmse_size, layout) in enumerate(desired):
+            if hasattr(widget, "set_external_chrome"):
+                widget.set_external_chrome(self._external_chrome_enabled if plot_index == 0 else False)
+            if hasattr(widget, "set_full_detail"):
+                widget.set_full_detail(full_detail)
+            widget.rmse_size = rmse_size
+
+            attached = getattr(widget, "_layout_attached", False)
             if not attached:
                 widget._stretch = (None, None)
                 self.grid.add_widget(widget, row=layout[0], col=layout[1], row_span=layout[2], col_span=layout[3])
@@ -1574,9 +2909,11 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
                 moved += 1
             else:
                 unchanged += 1
+
         _vispy_perf_log(
             "layout.switch",
-            axes=len(self.axes_list),
+            axes=n_axes,
+            dock=dock,
             moved=moved,
             unchanged=unchanged,
             total_ms=f"{_elapsed_ms(total_t0):.3f}",
@@ -1611,8 +2948,14 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         layer_key = self._dataset_layer_key(dataset)
         brush = getattr(dataset, "base_brush", Brushes.get(dataset.title.upper()))
         pen = getattr(dataset, "base_pen", Pens.get(dataset.title.upper()))
+        resolved_brush, resolved_pen = resolve_default_scatter_style(brush, pen)
         version = self._dataset_position_version(dataset)
-        index_signature = self._dataset_version(dataset)
+        index_signature = (self._dataset_version(dataset), self._range_mode)
+        pen_width = (
+            float(resolved_pen.widthF() or resolved_pen.width() or 1.0)
+            if isinstance(resolved_pen, QPen)
+            else None
+        )
         return (
             layer_key,
             brush,
@@ -1625,44 +2968,111 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
                 marker_size,
                 dataset.title,
                 getattr(dataset, "display_title", dataset.title),
-                tuple(plot.convert_color(brush)) if brush is not None else None,
-                tuple(plot.convert_color(pen)) if pen is not None else None,
+                tuple(plot.convert_color(resolved_brush)) if resolved_brush is not None else None,
+                tuple(plot.convert_color(resolved_pen)) if resolved_pen is not None else None,
+                pen_width,
             ),
             index_signature,
         )
 
     def _apply_plot_annotations(self, plot, dataset, full_detail):
-        rmse_func = getattr(dataset, "get_formart_rmse", None)
-        show_rmse = (
-            full_detail and not getattr(dataset, "prediction_only", False)
-            and getattr(dataset, "show_rmse", dataset.title != "descriptor") and callable(rmse_func)
+        raw_title = str(getattr(dataset, "title", "") or "")
+        display_title = _humanize_dataset_title(raw_title, getattr(dataset, "display_title", None))
+        show_rmse_flag = bool(
+            not getattr(dataset, "prediction_only", False)
+            and getattr(dataset, "show_rmse", raw_title.strip().lower() != "descriptor")
         )
-        rmse_text = f"RMSE: {rmse_func()}" if show_rmse else ""
-        plot.set_rmse_text(rmse_text if full_detail else "")
-        if show_rmse and full_detail:
-            pos = self.convert_pos(plot, (0.1, 0.8))
-            if plot.text is not None:
-                plot.text.pos = pos
+
+        if full_detail:
+            plot.set_header_text(display_title)
+            plot.set_external_chrome(self._external_chrome_enabled)
+            rmse_func = getattr(dataset, "get_formart_rmse", None)
+            show_internal_rmse = (
+                not self._external_chrome_enabled
+                and show_rmse_flag
+                and callable(rmse_func)
+            )
+            if show_internal_rmse:
+                plot.set_rmse_text(f"RMSE: {rmse_func()}")
+                if plot.text is not None:
+                    plot.text.pos = self.convert_pos(plot, (0.08, 0.88))
+            else:
+                plot.set_rmse_text("")
         else:
+            # Compute compact RMSE directly from DatasetGpuCache without calling dataset.get_formart_rmse().
+            header = display_title
+            if show_rmse_flag:
+                metrics = self._dataset_cache.metrics(dataset, allow_dataset_formatter=False)
+                if metrics["has_metrics"] and metrics["rmse_text"] and metrics["rmse_text"] != "—":
+                    header = f"{metrics['display_title']}  ·  {metrics['rmse_text']}"
+            plot.set_header_text(header)
             plot.set_rmse_text("")
+
         plot.set_axis_labels(*dataset_axis_labels(dataset))
+
+    def _refresh_plot_overlays(self, plot, dataset):
+        """Re-apply cached overlay layers on a single subplot (e.g., after range-mode switch)."""
+        if plot is None or dataset is None:
+            return
+        overlay_size = Config.getint("widget", "vispy_marker_size", 6) or 6
+        if not getattr(plot, "_full_detail", False):
+            overlay_size = max(3, int(overlay_size * 0.65))
+        selected_global = (
+            set(getattr(self.nep_result_data, "select_index", set()))
+            if self.nep_result_data is not None
+            else set()
+        )
+
+        def _apply_one(name, indices, brush, symbol='o', size_override=None):
+            size = size_override if size_override is not None else overlay_size
+            if symbol == 'o' and not getattr(plot, "_full_detail", False):
+                preview_range = getattr(plot, "_preview_image_range", None)
+                if not indices and preview_range is not None:
+                    plot.set_overlay_image(name, None, *preview_range)
+                    return
+                image = self._preview_overlay_image_for_indices(plot, dataset, indices, brush)
+                if image is not None and preview_range is not None:
+                    plot.set_overlay_image(name, image, *preview_range)
+                    return
+            pos = self._overlay_positions_for_indices(dataset, indices)
+            if pos.size:
+                plot.set_overlay_positions(name, pos, color=brush, size=size, symbol=symbol)
+            else:
+                plot.set_overlay_positions(name, np.empty((0, 2), dtype=np.float32), color=brush, size=size, symbol=symbol)
+
+        selected_set = self._selected_by_plot.get(plot, set())
+        show_set = self._show_by_plot.get(plot, set())
+        loaded_set = self._loaded_by_plot.get(plot, set())
+        reject_set = self._reject_by_plot.get(plot, set())
+
+        if selected_set:
+            _apply_one("selected", selected_set, Brushes.Selected)
+        if show_set:
+            show_size = (Config.getint("widget", "vispy_marker_size", 6) or 6) + 4
+            if not getattr(plot, "_full_detail", False):
+                show_size = max(4, int(show_size * 0.65))
+            _apply_one("show", show_set, Brushes.Show, size_override=show_size)
+        if loaded_set:
+            _apply_one("loaded", loaded_set, Brushes.LoadedOverlay)
+        if reject_set:
+            display_reject = reject_set - selected_global if selected_global else set(reject_set)
+            _apply_one("reject", display_reject, Brushes.Reject, symbol='x')
 
     def _render_plot(self, plot, dataset, full_detail):
         plot.parity_mode = bool(getattr(dataset, "parity_mode", dataset.title != "descriptor"))
         plot.title = dataset.title
-        display_title = str(getattr(dataset, "display_title", dataset.title) or dataset.title)
-        if display_title != plot.title:
-            plot.title_label._text_visual.text = display_title
+        self._main_plot_view.range_mode = self._range_mode
+        self._preview_plot_view.range_mode = self._range_mode
 
         layer_key, brush, pen, marker_size, cache_signature, index_signature = self._plot_cache_signature(plot, dataset, full_detail)
         if full_detail:
+            plot.set_external_chrome(self._external_chrome_enabled)
             plot.set_full_detail(True)
             self._main_plot_view.render(plot, dataset, brush, pen, marker_size, layer_key, cache_signature, index_signature)
         else:
+            plot.set_external_chrome(False)
             plot.set_full_detail(False)
             self._preview_plot_view.render(plot, dataset, brush, pen, marker_size)
-            plot._scatter_signatures[layer_key] = cache_signature
-            plot._scatter_index_signatures[layer_key] = index_signature
         plot._plot_full_detail = bool(full_detail)
         self._apply_plot_annotations(plot, dataset, full_detail)
 
@@ -1680,9 +3090,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             return
         plot.parity_mode = bool(getattr(dataset, "parity_mode", dataset.title != "descriptor"))
         plot.title = dataset.title
-        display_title = str(getattr(dataset, "display_title", dataset.title) or dataset.title)
-        if display_title != plot.title:
-            plot.title_label._text_visual.text = display_title
+        plot.set_external_chrome(self._external_chrome_enabled)
 
         signature_t0 = time.perf_counter()
         layer_key, brush, pen, marker_size, cache_signature, index_signature = self._plot_cache_signature(plot, dataset, full_detail)
@@ -1697,7 +3105,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             _vispy_perf_log(
                 "plot.dataset",
                 title=getattr(dataset, "title", ""),
-                detail="full" if full_detail else "thumbnail",
+                detail="full",
                 path="reuse_full",
                 signature_ms=f"{signature_ms:.3f}",
                 total_ms=f"{_elapsed_ms(total_t0):.3f}",
@@ -1705,22 +3113,30 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             return
 
         index_t0 = time.perf_counter()
-        indices = self._active_point_indices(dataset)
+        active_indices = self._active_point_indices(dataset)
+        display_indices = self._dataset_cache.main_display_indices(
+            dataset,
+            plot.parity_mode,
+            self._range_mode,
+            active_indices=active_indices,
+        )
+        view_range = self._dataset_cache.dataset_range(dataset, plot.parity_mode, self._range_mode)
         index_ms = _elapsed_ms(index_t0)
         activate_t0 = time.perf_counter()
         if plot.activate_scatter_layer(
             layer_key,
             cache_signature=cache_signature,
-            indices=indices,
+            indices=display_indices,
             index_signature=index_signature,
+            view_range=view_range,
         ):
             plot._plot_full_detail = bool(full_detail)
             _vispy_perf_log(
                 "plot.dataset",
                 title=getattr(dataset, "title", ""),
-                detail="full" if full_detail else "thumbnail",
+                detail="full",
                 path="reuse_layer",
-                active_indices=0 if indices is None else int(indices.size),
+                active_indices=0 if display_indices is None else int(display_indices.size),
                 signature_ms=f"{signature_ms:.3f}",
                 index_ms=f"{index_ms:.3f}",
                 activate_ms=f"{_elapsed_ms(activate_t0):.3f}",
@@ -1731,29 +3147,31 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         arrays_t0 = time.perf_counter()
         x, y, structure_index = self._full_plot_arrays(dataset)
         arrays_ms = _elapsed_ms(arrays_t0)
+        resolved_brush, resolved_pen = resolve_default_scatter_style(brush, pen)
         scatter_t0 = time.perf_counter()
         plot.scatter(
             x,
             y,
             data=structure_index,
-            brush=brush,
-            pen=pen,
+            brush=resolved_brush,
+            pen=resolved_pen,
             symbol='o',
             size=marker_size,
             layer_key=layer_key,
             cache_signature=cache_signature,
-            indices=indices,
+            indices=display_indices,
             index_signature=index_signature,
+            view_range=view_range,
         )
         scatter_ms = _elapsed_ms(scatter_t0)
         plot._plot_full_detail = bool(full_detail)
         _vispy_perf_log(
             "plot.dataset",
             title=getattr(dataset, "title", ""),
-            detail="full" if full_detail else "thumbnail",
+            detail="full",
             path="upload",
             points=np.asarray(x).size,
-            active_indices=0 if indices is None else int(indices.size),
+            active_indices=0 if display_indices is None else int(display_indices.size),
             signature_ms=f"{signature_ms:.3f}",
             index_ms=f"{index_ms:.3f}",
             arrays_ms=f"{arrays_ms:.3f}",
@@ -1762,9 +3180,22 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         )
 
     def auto_range(self):
-        """Delegate auto-ranging to the currently active axes.
-        """
-        self.current_axes.auto_range()
+        """Reset active axes view bounds back to the current range_mode (smart or full)."""
+        if self.current_axes is None:
+            return
+        dataset = self.get_axes_dataset(self.current_axes)
+        if dataset is not None:
+            parity = bool(getattr(dataset, "parity_mode", getattr(dataset, "title", "") != "descriptor"))
+            x_range, y_range = self._dataset_cache.dataset_range(dataset, parity, self._range_mode)
+            if self.current_axes._active_scatter_layer is not None:
+                self.current_axes._scatter_ranges[self.current_axes._active_scatter_layer] = (x_range, y_range)
+            self.current_axes._apply_data_range(x_range, y_range, padded=True)
+            self.current_axes.update_diagonal()
+            self.current_axes.update_grid_lines()
+            self._apply_plot_annotations(self.current_axes, dataset, True)
+        else:
+            self.current_axes.auto_range(range_mode=self._range_mode)
+        self.viewMetaChanged.emit()
 
 
     def pan(self ,checked):
@@ -1849,17 +3280,8 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
                 plot.set_current_point([], [])
 
             is_current_plot = plot is self.current_axes
-            show_rmse = is_current_plot and bool(getattr(_dataset, "show_rmse", _dataset.title not in ["descriptor"]))
-            rmse_text = f"RMSE: {_dataset.get_formart_rmse()}" if show_rmse else ""
-            plot.set_rmse_text(rmse_text if is_current_plot else "")
-            if show_rmse and is_current_plot:
-                pos=self.convert_pos(plot,(0.1 ,0.8))
-                if plot.text is not None:
-                    plot.text.pos=pos
-            else:
-                plot.set_rmse_text("")
-
-            plot.set_axis_labels(*dataset_axis_labels(_dataset))
+            if is_current_plot:
+                self._apply_plot_annotations(plot, _dataset, True)
 
         # Restore reject highlights after a full replot.
         reject = getattr(self.nep_result_data, "reject_index", None)
@@ -1871,6 +3293,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         self.prewarm_overlay_position_cache()
         if self._search_highlight_indices:
             self.set_search_highlight(self._search_highlight_indices)
+        self.viewMetaChanged.emit()
 
     def _refresh_current_axes_annotations(self):
         """Refresh labels and RMSE text after promoting a thumbnail to the main plot."""
@@ -1878,39 +3301,23 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         dataset = self.get_axes_dataset(plot)
         if plot is None or dataset is None:
             return
+        self._apply_plot_annotations(plot, dataset, True)
 
-        plot.set_axis_labels(*dataset_axis_labels(dataset))
-        if bool(getattr(dataset, "show_rmse", dataset.title not in ["descriptor"])):
-            plot.set_rmse_text(f"RMSE: {dataset.get_formart_rmse()}")
-            if plot.text is not None:
-                plot.text.pos = self.convert_pos(plot, (0.1, 0.8))
+    def convert_pos(self, plot, pos):
+        """Convert a relative position tuple to view coordinates."""
+        bounds = plot._current_view_bounds() if hasattr(plot, "_current_view_bounds") else None
+        if bounds is not None:
+            x_range, y_range = bounds
         else:
-            plot.set_rmse_text("")
-
-    def convert_pos(self,plot,pos):
-        """Convert a relative position tuple to view coordinates.
-        
-        Parameters
-        ----------
-        plot : ViewBoxWidget
-            Plot providing axis domains.
-        pos : Tuple[float, float]
-            Relative x/y positions in the range ``[0, 1]``.
-        
-        Returns
-        -------
-        tuple[float, float]
-            Absolute coordinate in plot space.
-        """
-        x_range = plot.xaxis.axis.domain
-        y_range = plot.yaxis.axis.domain
+            x_range = plot.xaxis.axis.domain
+            y_range = plot.yaxis.axis.domain
 
         x_percent = pos[0]
-        y_percent =  pos[1]
+        y_percent = pos[1]
 
         x_pos = x_range[0] + x_percent * (x_range[1] - x_range[0])
         y_pos = y_range[0] + y_percent * (y_range[1] - y_range[0])
-        return x_pos,y_pos
+        return x_pos, y_pos
     def _refresh_current_point_marker(self):
         if self.nep_result_data is None or not self.axes_list:
             return
@@ -1944,20 +3351,22 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         group_array = getattr(dataset, "group_array", None)
         raw_x = getattr(dataset, "__dict__", {}).get("x")
         raw_y = getattr(dataset, "__dict__", {}).get("y")
+        raw_sidx = getattr(dataset, "__dict__", {}).get("structure_index")
         data_array = getattr(data, "all_data", None)
         group_array_data = getattr(group_array, "all_data", None)
         x_source = data_array if data_array is not None else raw_x
         y_source = data_array if data_array is not None else raw_y
+        sidx_source = group_array_data if group_array_data is not None else raw_sidx
         return (
             id(dataset),
             id(x_source),
             id(y_source),
-            id(group_array_data),
+            id(sidx_source),
             getattr(data, "version", 0),
             getattr(group_array, "version", 0),
             np.shape(x_source if x_source is not None else ()),
             np.shape(y_source if y_source is not None else ()),
-            np.shape(group_array_data if group_array_data is not None else ()),
+            np.shape(sidx_source if sidx_source is not None else ()),
             int(getattr(dataset, "cols", 0) or 0),
             int(getattr(dataset, "_plot_coord_version", getattr(dataset, "_content_version", 0)) or 0),
         )
@@ -1969,65 +3378,108 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             return cached
 
         t0 = time.perf_counter()
-        if hasattr(dataset, "now_data") and hasattr(dataset, "x_cols") and hasattr(dataset, "y_cols"):
+        group_array = getattr(dataset, "group_array", None)
+        active_indices = self._dataset_cache.active_indices(dataset) if hasattr(dataset, "all_data") else None
+        cols = int(getattr(dataset, "cols", 0) or 0)
+
+        if hasattr(dataset, "all_data") and active_indices is None and hasattr(dataset, "x_cols") and hasattr(dataset, "y_cols"):
+            # Zero-copy fast path when all rows are active: reuse cached arrays directly.
+            x, y, _ = self._dataset_cache.arrays(dataset)
+            all_data = np.asarray(dataset.all_data)
+            if cols == 0 and all_data.ndim >= 2 and all_data.shape[1] >= 2:
+                cols = all_data.shape[1] // 2
+            row_groups = getattr(group_array, "all_data", None) if group_array is not None else None
+        elif hasattr(dataset, "now_data") and hasattr(dataset, "x_cols") and hasattr(dataset, "y_cols"):
             rows = np.asarray(dataset.now_data)
-            cols = int(getattr(dataset, "cols", 0) or 0)
+            if cols == 0 and rows.ndim >= 2 and rows.shape[1] >= 2:
+                cols = rows.shape[1] // 2
             if cols == 0:
                 x = rows.reshape(-1)
                 y = x
             else:
                 x = plot_x_coordinates(dataset, rows)
                 y = rows[:, dataset.y_cols].ravel()
+            row_groups = getattr(group_array, "now_data", None) if group_array is not None else None
         else:
-            x = np.asarray(dataset.x)
-            y = np.asarray(dataset.y)
-        group_array = getattr(dataset, "group_array", None)
-        row_groups = getattr(group_array, "now_data", None)
-        cols = int(getattr(dataset, "cols", 0) or 0)
+            x = np.asarray(dataset.x).reshape(-1)
+            y = np.asarray(dataset.y).reshape(-1)
+            row_groups = getattr(group_array, "now_data", None) if group_array is not None else None
+
         if row_groups is not None and cols > 0:
             row_groups = np.asarray(row_groups, dtype=np.int64).reshape(-1)
             count = min(x.size, y.size, row_groups.size * cols)
-            rows = count // cols
-            row_groups = row_groups[:rows]
+            rows_n = count // cols
+            row_groups = row_groups[:rows_n]
             sidx = row_groups
             scale = cols
-            x = x[: rows * cols]
-            y = y[: rows * cols]
+            x = x[: rows_n * cols]
+            y = y[: rows_n * cols]
         else:
-            sidx = np.asarray(dataset.structure_index, dtype=np.int64)
+            sidx = np.asarray(dataset.structure_index, dtype=np.int64).reshape(-1)
             count = min(x.size, y.size, sidx.size)
             x = x[:count]
             y = y[:count]
             sidx = sidx[:count]
             scale = 1
 
-        if sidx.size == 0:
+        n_sidx = int(sidx.size)
+        if n_sidx == 0:
             lookup = {
                 "x": x,
                 "y": y,
+                "row_sidx": sidx,
                 "unique": np.empty(0, dtype=np.int64),
                 "starts": np.empty(0, dtype=np.int64),
                 "counts": np.empty(0, dtype=np.int64),
                 "scale": scale,
                 "order": None,
+                "spatial_index": None,
             }
         else:
-            is_sorted = bool(np.all(sidx[:-1] <= sidx[1:])) if sidx.size > 1 else True
-            if is_sorted:
-                unique, starts, counts = np.unique(sidx, return_index=True, return_counts=True)
+            if n_sidx == 1:
+                unique = sidx.astype(np.int64, copy=False)
+                starts = np.zeros(1, dtype=np.int64)
+                counts = np.ones(1, dtype=np.int64)
+                order = None
+            elif bool(np.all(sidx[:-1] < sidx[1:])):
+                # Strictly increasing (1 row per structure): O(N) check, zero np.unique/sort.
+                unique = sidx.astype(np.int64, copy=False)
+                starts = np.arange(n_sidx, dtype=np.int64)
+                counts = np.ones(n_sidx, dtype=np.int64)
+                order = None
+            elif bool(np.all(sidx[:-1] <= sidx[1:])):
+                # Non-decreasing (per-atom force/mforce): single O(N) boundary scan, zero np.unique.
+                boundaries = np.flatnonzero(sidx[1:] != sidx[:-1]) + 1
+                starts = np.empty(boundaries.size + 1, dtype=np.int64)
+                starts[0] = 0
+                starts[1:] = boundaries
+                unique = sidx[starts].astype(np.int64, copy=False)
+                counts = np.empty_like(starts)
+                counts[:-1] = starts[1:] - starts[:-1]
+                counts[-1] = n_sidx - starts[-1]
                 order = None
             else:
                 order = np.argsort(sidx, kind="stable")
                 sorted_sidx = sidx[order]
-                unique, starts, counts = np.unique(sorted_sidx, return_index=True, return_counts=True)
+                boundaries = np.flatnonzero(sorted_sidx[1:] != sorted_sidx[:-1]) + 1
+                starts = np.empty(boundaries.size + 1, dtype=np.int64)
+                starts[0] = 0
+                starts[1:] = boundaries
+                unique = sorted_sidx[starts].astype(np.int64, copy=False)
+                counts = np.empty_like(starts)
+                counts[:-1] = starts[1:] - starts[:-1]
+                counts[-1] = n_sidx - starts[-1]
+
             lookup = {
                 "x": x,
                 "y": y,
+                "row_sidx": sidx,
                 "unique": unique,
                 "starts": starts.astype(np.int64, copy=False),
                 "counts": counts.astype(np.int64, copy=False),
                 "scale": scale,
                 "order": order,
+                "spatial_index": None,
             }
 
         dataset_id = id(dataset)
@@ -2511,21 +3963,13 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             self.update_scatter_color(sorted(selected_ids), Brushes.Selected)
 
 
-    def select_point_from_polygon(self,polygon_xy,reverse ):
-        """Select points enclosed by the polygon drawn by the user.
-        
-        Parameters
-        ----------
-        polygon_xy : ndarray
-            Polygon vertices expressed in view coordinates.
-        reverse : bool
-            When ``True`` remove the enclosed points from the selection.
-        """
+    def select_point_from_polygon(self, polygon_xy, reverse):
+        """Select points enclosed by the polygon drawn by the user."""
         total_t0 = time.perf_counter()
         arrays_t0 = time.perf_counter()
-        x, y, structure_index = self._interaction_arrays_for_axes(self.current_axes)
+        x, y, row_sidx, scale, lookup = self._interaction_lookup_for_axes(self.current_axes)
         arrays_ms = _elapsed_ms(arrays_t0)
-        if x is None or y is None or structure_index is None or structure_index.size == 0:
+        if x is None or y is None or row_sidx is None or x.size == 0:
             _vispy_perf_log(
                 "polygon.select",
                 points=0,
@@ -2534,52 +3978,111 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
                 total_ms=f"{_elapsed_ms(total_t0):.3f}",
             )
             return
-        mask_t0 = time.perf_counter()
-        polygon_xy = np.asarray(polygon_xy)
+
+        polygon_xy = np.asarray(polygon_xy, dtype=np.float64)
+        if polygon_xy.ndim != 2 or polygon_xy.shape[0] < 3:
+            self.select_index([], reverse)
+            return
+        if polygon_xy.shape[0] > POLYGON_RDP_MIN_VERTICES:
+            polygon_xy = _simplify_polygon_rdp(polygon_xy, rel_tol=POLYGON_RDP_REL_TOL)
+
         px = polygon_xy[:, 0]
         py = polygon_xy[:, 1]
-        xmin = np.min(px)
-        xmax = np.max(px)
-        ymin = np.min(py)
-        ymax = np.max(py)
-        mask = (x > -10000) & (x >= xmin) & (x <= xmax) & (y >= ymin) & (y <= ymax)
-        mask_ms = _elapsed_ms(mask_t0)
-        if not np.any(mask):
-            apply_t0 = time.perf_counter()
-            self.select_index([], reverse)
-            apply_ms = _elapsed_ms(apply_t0)
-            _vispy_perf_log(
-                "polygon.select",
-                points=int(x.size),
-                candidates=0,
-                vertices=int(polygon_xy.shape[0]),
-                selected=0,
-                reverse=bool(reverse),
-                arrays_ms=f"{arrays_ms:.3f}",
-                mask_ms=f"{mask_ms:.3f}",
-                stack_ms="0.000",
-                pip_ms="0.000",
-                unique_ms="0.000",
-                apply_ms=f"{apply_ms:.3f}",
-                total_ms=f"{_elapsed_ms(total_t0):.3f}",
+        xmin = float(np.min(px))
+        xmax = float(np.max(px))
+        ymin = float(np.min(py))
+        ymax = float(np.max(py))
+
+        is_pip_patched = (
+            "is_point_in_polygon" in getattr(self, "__dict__", {})
+            or getattr(type(self), "is_point_in_polygon", None) is not CanvasBase.is_point_in_polygon
+        )
+        spatial = (
+            self._spatial_index_for_lookup(lookup)
+            if (not is_pip_patched and x.size > POLYGON_GRID_CULL_MIN_CANDIDATES)
+            else None
+        )
+
+        mask_t0 = time.perf_counter()
+        stack_ms = 0.0
+        pip_ms = 0.0
+        candidates_count = 0
+
+        if spatial is not None:
+            accepted_pts, boundary_pts = spatial.query_polygon_cells(polygon_xy, self.is_point_in_polygon)
+            mask_ms = _elapsed_ms(mask_t0)
+            selected_parts = []
+            if accepted_pts.size:
+                selected_parts.append(accepted_pts)
+            if boundary_pts.size:
+                bx = x[boundary_pts]
+                by = y[boundary_pts]
+                bmask = (bx > -10000) & (bx >= xmin) & (bx <= xmax) & (by >= ymin) & (by <= ymax)
+                if np.any(bmask):
+                    b_cand = boundary_pts[bmask]
+                    candidates_count = int(b_cand.size)
+                    stack_t0 = time.perf_counter()
+                    points = np.column_stack([bx[bmask], by[bmask]])
+                    stack_ms = _elapsed_ms(stack_t0)
+                    pip_t0 = time.perf_counter()
+                    inside = self.is_point_in_polygon(points, polygon_xy)
+                    pip_ms = _elapsed_ms(pip_t0)
+                    if np.any(inside):
+                        selected_parts.append(b_cand[inside])
+            if not selected_parts:
+                self.select_index([], reverse)
+                return
+            selected_point_ids = (
+                selected_parts[0] if len(selected_parts) == 1 else np.concatenate(selected_parts)
             )
-            return
-        stack_t0 = time.perf_counter()
-        points = np.column_stack([x[mask], y[mask]])
-        stack_ms = _elapsed_ms(stack_t0)
-        pip_t0 = time.perf_counter()
-        selected = self.is_point_in_polygon(points, polygon_xy)
-        pip_ms = _elapsed_ms(pip_t0)
-        unique_t0 = time.perf_counter()
-        select_index=np.unique(structure_index[mask][selected]).astype(np.int64).tolist()
-        unique_ms = _elapsed_ms(unique_t0)
+            unique_t0 = time.perf_counter()
+            row_ids = selected_point_ids // scale if scale > 1 else selected_point_ids
+            select_index = np.unique(row_sidx[row_ids]).astype(np.int64).tolist()
+            unique_ms = _elapsed_ms(unique_t0)
+        else:
+            mask = (x > -10000) & (x >= xmin) & (x <= xmax) & (y >= ymin) & (y <= ymax)
+            mask_ms = _elapsed_ms(mask_t0)
+            if not np.any(mask):
+                apply_t0 = time.perf_counter()
+                self.select_index([], reverse)
+                apply_ms = _elapsed_ms(apply_t0)
+                _vispy_perf_log(
+                    "polygon.select",
+                    points=int(x.size),
+                    candidates=0,
+                    vertices=int(polygon_xy.shape[0]),
+                    selected=0,
+                    reverse=bool(reverse),
+                    arrays_ms=f"{arrays_ms:.3f}",
+                    mask_ms=f"{mask_ms:.3f}",
+                    stack_ms="0.000",
+                    pip_ms="0.000",
+                    unique_ms="0.000",
+                    apply_ms=f"{apply_ms:.3f}",
+                    total_ms=f"{_elapsed_ms(total_t0):.3f}",
+                )
+                return
+            cand_indices = np.flatnonzero(mask)
+            candidates_count = int(cand_indices.size)
+            stack_t0 = time.perf_counter()
+            points = np.column_stack([x[cand_indices], y[cand_indices]])
+            stack_ms = _elapsed_ms(stack_t0)
+            pip_t0 = time.perf_counter()
+            selected = self.is_point_in_polygon(points, polygon_xy)
+            pip_ms = _elapsed_ms(pip_t0)
+            unique_t0 = time.perf_counter()
+            selected_point_ids = cand_indices[selected]
+            row_ids = selected_point_ids // scale if scale > 1 else selected_point_ids
+            select_index = np.unique(row_sidx[row_ids]).astype(np.int64).tolist()
+            unique_ms = _elapsed_ms(unique_t0)
+
         apply_t0 = time.perf_counter()
-        self.select_index(select_index,reverse)
+        self.select_index(select_index, reverse)
         apply_ms = _elapsed_ms(apply_t0)
         _vispy_perf_log(
             "polygon.select",
             points=int(x.size),
-            candidates=int(points.shape[0]),
+            candidates=candidates_count,
             vertices=int(polygon_xy.shape[0]),
             selected=len(select_index),
             reverse=bool(reverse),

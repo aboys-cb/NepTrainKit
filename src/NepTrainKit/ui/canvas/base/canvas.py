@@ -20,6 +20,7 @@ def _parity_axis_labels(title: str) -> tuple[str, str] | None:
     Every parity dataset stores the reference value on x and the model
     prediction on y; units follow the per-atom NEP/DeepMD output files.
     """
+    normalized = str(title or "").strip().lower()
     labels = {
         "energy": (
             _tr("Reference energy (eV/atom)"),
@@ -42,17 +43,45 @@ def _parity_axis_labels(title: str) -> tuple[str, str] | None:
             _tr("Reference magnetic force (eV/μB)"),
             _tr("Predicted magnetic force (eV/μB)"),
         ),
+        "spin": (
+            _tr("Reference magnetic force (eV/μB)"),
+            _tr("Predicted magnetic force (eV/μB)"),
+        ),
+        "bec": (
+            _tr("Reference BEC (e)"),
+            _tr("Predicted BEC (e)"),
+        ),
+        "dipole": (
+            _tr("Reference dipole (a.u./atom)"),
+            _tr("Predicted dipole (a.u./atom)"),
+        ),
+        "polarizability": (
+            _tr("Reference polarizability (a.u./atom)"),
+            _tr("Predicted polarizability (a.u./atom)"),
+        ),
+        "descriptor": (
+            _tr("Descriptor PC1"),
+            _tr("Descriptor PC2"),
+        ),
     }
-    return labels.get(title)
+    if normalized in labels:
+        return labels[normalized]
+    if "polar" in normalized:
+        return labels["polarizability"]
+    return None
 
 
 def dataset_axis_labels(dataset) -> tuple[str | None, str | None]:
-    """Return a dataset's explicit axis labels, else known parity labels."""
+    """Return a dataset's explicit axis labels, else known parity/descriptor labels."""
     x_label = getattr(dataset, "x_label", None)
     y_label = getattr(dataset, "y_label", None)
     if x_label or y_label:
         return x_label, y_label
-    labels = _parity_axis_labels(str(getattr(dataset, "title", "") or ""))
+    raw_title = str(getattr(dataset, "title", "") or "")
+    normalized = raw_title.strip().lower()
+    if normalized == "descriptor":
+        return _tr("Descriptor PC1"), _tr("Descriptor PC2")
+    labels = _parity_axis_labels(raw_title)
     if getattr(dataset, "prediction_only", False):
         label = labels[1] if labels else _tr("Predicted value")
         return label, label
@@ -183,6 +212,7 @@ class CanvasLayoutBase(CanvasBase):
 
     CurrentAxesChanged = Signal()
     structureIndexChanged = Signal(int)
+    viewMetaChanged = Signal()
 
     def __init__(self):
         """Initialise layout-specific bookkeeping."""
@@ -229,6 +259,7 @@ class CanvasLayoutBase(CanvasBase):
             if self.tool_bar is not None:
                 self.tool_bar.reset()
             self.CurrentAxesChanged.emit()
+            self.viewMetaChanged.emit()
             return True
         return False
 

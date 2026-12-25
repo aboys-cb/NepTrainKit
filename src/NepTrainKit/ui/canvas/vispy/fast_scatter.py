@@ -80,6 +80,7 @@ class FastScatterVisual(Visual):
     def __init__(self, **_kwargs):
         self._pos_vbo = gloo.VertexBuffer()
         self._index_buffer_obj = None
+        self._index_count = None
         self._pos = np.empty((0, 2), dtype=np.float32)
         self._face_color = (1.0, 1.0, 1.0, 1.0)
         self._edge_color = (1.0, 1.0, 1.0, 1.0)
@@ -100,6 +101,10 @@ class FastScatterVisual(Visual):
     @property
     def positions(self):
         return self._pos
+
+    @property
+    def index_count(self):
+        return self._index_count
 
     def _rgba(self, color, fallback=(1.0, 1.0, 1.0, 1.0)):
         if color is None:
@@ -148,11 +153,13 @@ class FastScatterVisual(Visual):
         t0 = time.perf_counter()
         if indices is None:
             self._index_buffer_obj = None
+            self._index_count = None
             count = 0
         else:
-            indices = np.asarray(indices, dtype=np.uint32)
-            self._index_buffer_obj = gloo.IndexBuffer(np.ascontiguousarray(indices))
+            indices = np.ascontiguousarray(indices, dtype=np.uint32)
             count = int(indices.size)
+            self._index_count = count
+            self._index_buffer_obj = gloo.IndexBuffer(indices) if count > 0 else None
         self._index_buffer = self._index_buffer_obj
         self.update()
         _perf_log(
@@ -165,7 +172,7 @@ class FastScatterVisual(Visual):
         view.view_program.vert["transform"] = view.transforms.get_transform()
 
     def _prepare_draw(self, view=None):
-        if self._pos.size == 0:
+        if self._pos.size == 0 or self._index_count == 0:
             return False
         total_t0 = time.perf_counter()
         upload_ms = 0.0

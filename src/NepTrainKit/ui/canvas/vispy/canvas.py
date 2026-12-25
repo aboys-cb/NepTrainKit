@@ -107,26 +107,55 @@ def _humanize_dataset_title(title, display_title=None) -> str:
     return raw_title or explicit
 
 
-def _dataset_metric_unit_and_scale(title: str) -> tuple[str, float]:
+def _dataset_metric_unit_spec(title: str) -> tuple[str, str, float]:
+    """Return ``(small_unit, base_unit, small_scale)`` for a dataset title."""
     raw = str(title or "").strip()
     key = raw.lower()
-    if key == "energy":
-        return "meV/atom", 1000.0
+    if key in ("energy", "virial"):
+        return "meV/atom", "eV/atom", 1000.0
     if key == "force":
-        return "meV/Å", 1000.0
-    if key == "virial":
-        return "meV/atom", 1000.0
+        return "meV/Å", "eV/Å", 1000.0
     if key == "stress":
-        return "MPa", 1000.0
-    if "polar" in key:
-        return "(m.a.u./atom)", 1000.0
-    if key == "dipole":
-        return "(m.a.u./atom)", 1000.0
+        return "MPa", "GPa", 1000.0
+    if "polar" in key or key == "dipole":
+        return "(m.a.u./atom)", "(a.u./atom)", 1000.0
     if key in ("spin", "mforce"):
-        return "meV/μB", 1000.0
+        return "meV/μB", "eV/μB", 1000.0
     if key == "bec":
-        return "e", 1.0
-    return "", 1.0
+        return "e", "e", 1.0
+    return "", "", 1.0
+
+
+def _dataset_metric_unit_and_scale(title: str) -> tuple[str, float]:
+    small_unit, _base_unit, scale = _dataset_metric_unit_spec(title)
+    return small_unit, scale
+
+
+def format_smart_metric_value(value: float, title: str) -> tuple[str, str]:
+    """Format a metric value with automatic unit promotion for large residuals.
+
+    Values smaller than ``1.0`` in base units are rendered in sub-units
+    (``meV/atom``, ``meV/Å``, ``MPa``, etc.); values with ``abs(value) >= 1.0``
+    auto-promote to base units (``eV/atom``, ``eV/Å``, ``GPa``, etc.) and switch
+    to one decimal place once ``abs(value) >= 1000.0``.
+    """
+    small_unit, base_unit, scale = _dataset_metric_unit_spec(title)
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return "—", small_unit
+    if not np.isfinite(numeric):
+        return "—", small_unit
+
+    abs_val = abs(numeric)
+    if scale != 1.0 and abs_val < 1.0:
+        text = f"{numeric * scale:.2f} {small_unit}".strip()
+        return text, small_unit
+
+    unit = base_unit if scale != 1.0 else small_unit
+    precision = 1 if abs_val >= 1000.0 else 2
+    text = f"{numeric:.{precision}f} {unit}".strip()
+    return text, unit
 
 
 def _pad_range_bounds(lo: float, hi: float, frac: float) -> list[float]:
@@ -790,11 +819,26 @@ class _ReadableAxisTicker(Ticker):
 
     def _get_tick_frac_labels(self):
         major, _minor, labels = super()._get_tick_frac_labels()
+        major = np.asarray(major, dtype=float)
         if len(labels) <= 2:
             return major, _midpoint_minor_ticks(major), labels
-        vertical = getattr(self.axis, "orientation", "bottom") in ("left", "right")
+        delta = np.asarray(self.axis.pos[1], dtype=float) - np.asarray(self.axis.pos[0], dtype=float)
+        axis_length = float(np.linalg.norm(delta))
+        orientation = getattr(self.axis, "orientation", None)
+        if orientation in ("left", "right"):
+            vertical = True
+        elif orientation in ("bottom", "top"):
+            vertical = False
+        else:
+            vertical = bool(abs(float(delta[1])) > abs(float(delta[0])))
+        if axis_length > 40.0:
+            edge_pad_px = 8.0 if vertical else 12.0
+            edge_frac = min(0.08, edge_pad_px / axis_length)
+            interior = np.flatnonzero((major >= edge_frac) & (major <= (1.0 - edge_frac)))
+            if interior.size >= 2:
+                major = major[interior]
+                labels = [labels[int(index)] for index in interior]
         spacing = self._MIN_VERTICAL_SPACING if vertical else self._MIN_HORIZONTAL_SPACING
-        axis_length = float(np.linalg.norm(self.axis.pos[1] - self.axis.pos[0]))
         max_labels = max(2, int(axis_length // spacing) + 1)
         if len(labels) <= max_labels:
             return major, _midpoint_minor_ticks(major), labels
@@ -1174,15 +1218,24 @@ class DatasetGpuCache:
                     else:
                         r2 = None
 
-                    if allow_dataset_formatter and callable(getattr(dataset, "get_formart_rmse", None)):
+                    smart_rmse_text, smart_rmse_unit = format_smart_metric_value(rmse, raw_title)
+                    if (
+                        allow_dataset_formatter
+                        and callable(getattr(dataset, "get_formart_rmse", None))
+                        and np.isfinite(rmse)
+                        and abs(rmse) < 1.0
+                    ):
                         rmse_text = str(dataset.get_formart_rmse() or "").strip()
+                        effective_unit = unit
                     else:
-                        rmse_text = f"{rmse * scale:.2f} {unit}".strip() if np.isfinite(rmse) else "—"
-                    mae_text = f"{mae * scale:.2f} {unit}".strip() if np.isfinite(mae) else "—"
+                        rmse_text = smart_rmse_text
+                        effective_unit = smart_rmse_unit
+                    mae_text, _mae_unit = format_smart_metric_value(mae, raw_title)
                     r2_text = f"{r2:.4f}" if (r2 is not None and np.isfinite(r2)) else "—"
 
                     result.update(
                         {
+                            "unit": effective_unit,
                             "has_metrics": True,
                             "rmse": rmse,
                             "rmse_text": rmse_text,
@@ -1352,12 +1405,13 @@ class ViewBoxWidget(scene.Widget):
 
         self.grid.spacing = 0
         self._raw_title = str(title or "")
+        self._header_text = self._raw_title
         self.title_label = scene.Label(title, color=palette.PLOT_TITLE, font_size=10, bold=True)
         self.title_label.height_max = 30
         self.grid.add_widget(self.title_label, row=0, col=0, col_span=3)
 
         self.right_padding = self.grid.add_widget(row=1, col=2, row_span=1)
-        self.right_padding.width_max = 5
+        self.right_padding.width_max = 14
         self._view = self.grid.add_view(
             row=1,
             col=1,
@@ -1490,27 +1544,34 @@ class ViewBoxWidget(scene.Widget):
         return None
 
     def _apply_header_chrome_state(self):
+        # VisPy asserts 0 <= height_min <= height_max on height_max assignment;
+        # reset height_min before resizing row 0.
+        self.title_label.height_min = 0
         if self._full_detail:
             if self._external_chrome:
                 self.title_label.visible = False
-                self.title_label.height_min = 0
-                self.title_label.height_max = 0
+                self.title_label._text_visual.text = ""
+                self.title_label.height_max = 12
+                self.title_label.height_min = 12
                 if self.text is not None:
                     self.text.visible = False
             else:
                 self.title_label.visible = True
-                self.title_label.height_min = 0
+                self.title_label._text_visual.text = self._header_text
                 self.title_label.height_max = 30
+                self.title_label.height_min = 0
                 self.title_label._text_visual.font_size = 10
                 if self.text is not None:
                     self.text.visible = True
         else:
             self.title_label.visible = True
-            self.title_label.height_min = 0
-            self.title_label.height_max = 22
+            self.title_label._text_visual.text = self._header_text
+            self.title_label.height_max = 24
+            self.title_label.height_min = 24
             self.title_label._text_visual.font_size = 9
             if self.text is not None:
                 self.text.visible = False
+        self.grid._need_solver_recreate = True
 
     def set_external_chrome(self, enabled: bool):
         """Hide main-plot internal OpenGL title and floating RMSE when Qt header HUD renders them."""
@@ -1519,7 +1580,11 @@ class ViewBoxWidget(scene.Widget):
 
     def set_header_text(self, text: str):
         """Update the displayed title label without altering the logical dataset title."""
-        self.title_label._text_visual.text = str(text or "")
+        self._header_text = str(text or "")
+        if self._full_detail and self._external_chrome:
+            self.title_label._text_visual.text = ""
+        else:
+            self.title_label._text_visual.text = self._header_text
 
     def set_full_detail(self, enabled: bool):
         """Toggle full plot controls for the active main plot vs zero-gutter spark-card thumbnails."""
@@ -1560,7 +1625,7 @@ class ViewBoxWidget(scene.Widget):
             _set_compact_axis_ticks(self.yaxis, not enabled)
             self.yaxis.visible = bool(enabled)
         self.right_padding.width_min = 0
-        self.right_padding.width_max = 5 if enabled else 0
+        self.right_padding.width_max = 14 if enabled else 0
         self._apply_axis_labels()
         self._apply_header_chrome_state()
         if self._is_parity_diagonal_enabled() and self._diagonal is None:
@@ -1658,6 +1723,7 @@ class ViewBoxWidget(scene.Widget):
         self.yaxis.axis._need_update = True
         self.xaxis.axis.update()
         self.yaxis.axis.update()
+        self.grid._need_solver_recreate = True
 
     def set_rmse_text(self, text: str):
         """Store and apply the RMSE annotation."""
@@ -2226,10 +2292,16 @@ class ViewBoxWidget(scene.Widget):
     def title(self, t):
         """Update the logical title and refresh derived overlays."""
         new_title = str(t or "")
-        if new_title == self._raw_title and self.title_label._text_visual.text == new_title:
+        visible_text = "" if (self._full_detail and self._external_chrome) else new_title
+        if (
+            new_title == self._raw_title
+            and self._header_text == new_title
+            and self.title_label._text_visual.text == visible_text
+        ):
             return
         self._raw_title = new_title
-        self.title_label._text_visual.text = new_title
+        self._header_text = new_title
+        self.title_label._text_visual.text = visible_text
         if self._is_parity_diagonal_enabled() and self._diagonal is None:
             self.add_diagonal()
         self.update_diagonal()
@@ -2277,8 +2349,8 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         self._preview_plot_view = PreviewPlotView(self._dataset_cache, range_mode=self._range_mode)
         self._plot_dataset_indices = []
 
-        self.grid = self.central_widget.add_grid(margin=6, spacing=8)
-        self.grid.spacing = 8
+        self.grid = self.central_widget.add_grid(margin=10, spacing=12)
+        self.grid.spacing = 12
 
         self.events.mouse_double_click.connect(self.switch_view_box)
         self._lasso_overlay = _LassoOverlay(self.native)
@@ -2993,7 +3065,13 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
                 and callable(rmse_func)
             )
             if show_internal_rmse:
-                plot.set_rmse_text(f"RMSE: {rmse_func()}")
+                metrics = self._dataset_cache.metrics(dataset, allow_dataset_formatter=True)
+                rmse_label = (
+                    metrics["rmse_text"]
+                    if (metrics["has_metrics"] and metrics["rmse_text"])
+                    else str(rmse_func() or "").strip()
+                )
+                plot.set_rmse_text(f"RMSE: {rmse_label}")
                 if plot.text is not None:
                     plot.text.pos = self.convert_pos(plot, (0.08, 0.88))
             else:

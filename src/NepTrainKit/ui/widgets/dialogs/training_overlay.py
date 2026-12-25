@@ -7,6 +7,7 @@ import sys
 from typing import Any
 
 import numpy as np
+from loguru import logger
 from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
@@ -14,6 +15,7 @@ from qfluentwidgets import CaptionLabel, FluentTitleBar, PrimaryPushButton
 
 from NepTrainKit.config import Config
 from NepTrainKit.core import MessageManager
+from NepTrainKit.core.cards.operation import check_interrupted
 from NepTrainKit.core.io.base import NepPlotData
 from NepTrainKit.core.types import CanvasMode
 from NepTrainKit.ui.canvas.canvas_factory import (
@@ -22,6 +24,7 @@ from NepTrainKit.ui.canvas.canvas_factory import (
 )
 from NepTrainKit.ui.dialogs import call_path_dialog
 from NepTrainKit.ui.plot_style import Brushes, Pens
+from NepTrainKit.ui.threads import BackgroundTask
 from .common import FramelessDialog
 
 create_result_canvas = _default_create_result_canvas
@@ -116,103 +119,154 @@ class TrainingOverlayDialog(FramelessDialog):
 
     @staticmethod
     def compute_pca_data(training_path, result_data, selected_indices):
-        """Pre-compute PCA data before showing dialog. Returns dict with pca results."""
+        """Compute PCA overlay coordinates off or on a worker thread.
+
+        Raises descriptive exceptions when loading training data or running PCA
+        fails, and checks cooperative cancellation between expensive stages.
+        """
         import numpy as np
         from NepTrainKit.core.io.sampler import pca
 
+        check_interrupted()
         if result_data is None:
             return None
 
-        try:
-            dataset = getattr(result_data, "descriptor", None)
-            if dataset is None:
-                return None
-
-            desc_now_reduced = np.asarray(dataset.now_data, dtype=np.float32)
-            n_current = desc_now_reduced.shape[0]
-
-            current_coords = desc_now_reduced
-            raw_all = getattr(result_data, "_descriptor_raw_all", None)
-            if raw_all is not None and raw_all.size > 0:
-                try:
-                    data_obj = getattr(dataset, "data", None)
-                    if data_obj is not None:
-                        now_indices = getattr(data_obj, "now_indices", None)
-                        if now_indices is not None:
-                            raw_now = np.asarray(raw_all[now_indices], dtype=np.float32)
-                            if raw_now.ndim == 2 and raw_now.shape[1] > 2:
-                                current_coords = raw_now
-                except Exception:
-                    pass
-
-            training_coords = None
-            n_training = 0
-            if training_path:
-                try:
-                    from NepTrainKit.core.io.importers import import_structures
-                    from NepTrainKit.core.io.base import aggregate_per_atom_to_structure
-                    from NepTrainKit.paths import as_path
-                    from NepTrainKit.core.utils import read_nep_out_file
-
-                    t_path = as_path(training_path)
-                    t_structs = import_structures(t_path)
-                    if t_structs:
-                        t_counts = np.array([len(s) for s in t_structs], dtype=int)
-                        stem = t_path.stem
-                        if stem == "train":
-                            t_desc_path = t_path.with_name("descriptor.out")
-                        else:
-                            t_desc_path = t_path.with_name(f"descriptor_{stem}.out")
-                        t_desc = read_nep_out_file(t_desc_path, dtype=np.float32, ndmin=2)
-                        if t_desc.size == 0:
-                            nep_calc = getattr(result_data, "nep_calc", None)
-                            if nep_calc:
-                                t_desc = nep_calc.descriptors(t_structs, mean=True)
-                        if t_desc.size != 0:
-                            if t_desc.shape[0] == int(np.sum(t_counts)):
-                                t_desc = aggregate_per_atom_to_structure(t_desc, t_counts, map_func=np.mean, axis=0)
-                            training_coords = np.asarray(t_desc, dtype=np.float32)
-                            n_training = training_coords.shape[0]
-                except Exception:
-                    pass
-
-            coords_list = []
-            if training_coords is not None and training_coords.size > 0:
-                coords_list.append(training_coords)
-            if current_coords.size > 0:
-                coords_list.append(current_coords)
-
-            if len(coords_list) == 0:
-                return None
-
-            combined = np.vstack(coords_list)
-            reduced = pca(combined.astype(np.float32), n_components=2)
-
-            offset = 0
-            training_pca = np.array([])
-            if n_training > 0:
-                training_pca = reduced[offset : offset + n_training]
-                offset += n_training
-            current_pca = reduced[offset : offset + current_coords.shape[0]]
-
-            selected_pca = np.array([])
-            selected_current_indices = np.array([], dtype=np.int32)
-            if len(selected_indices) > 0 and current_pca.size > 0:
-                valid_mask = np.array([0 <= i < len(current_pca) for i in selected_indices], dtype=bool)
-                if valid_mask.any():
-                    selected_current_indices = np.asarray(selected_indices, dtype=np.int32)[valid_mask]
-                    selected_pca = current_pca[selected_current_indices]
-
-            return {
-                "training_pca": training_pca,
-                "current_pca": current_pca,
-                "selected_pca": selected_pca,
-                "selected_current_indices": selected_current_indices,
-                "n_training": n_training,
-                "n_current": n_current,
-            }
-        except Exception:
+        dataset = getattr(result_data, "descriptor", None)
+        if dataset is None:
             return None
+
+        desc_now_reduced = np.asarray(dataset.now_data, dtype=np.float32)
+        n_current = desc_now_reduced.shape[0]
+
+        current_coords = desc_now_reduced
+        raw_all = getattr(result_data, "_descriptor_raw_all", None)
+        if raw_all is not None and raw_all.size > 0:
+            try:
+                data_obj = getattr(dataset, "data", None)
+                if data_obj is not None:
+                    now_indices = getattr(data_obj, "now_indices", None)
+                    if now_indices is not None:
+                        raw_now = np.asarray(raw_all[now_indices], dtype=np.float32)
+                        if raw_now.ndim == 2 and raw_now.shape[1] > 2:
+                            current_coords = raw_now
+            except Exception as exc:
+                logger.warning(
+                    "Failed to align raw descriptors for training overlay; falling back to reduced descriptors: {}",
+                    exc,
+                )
+
+        check_interrupted()
+        training_coords = None
+        n_training = 0
+        if training_path:
+            from NepTrainKit.core.io.importers import import_structures
+            from NepTrainKit.core.io.base import aggregate_per_atom_to_structure
+            from NepTrainKit.paths import as_path
+            from NepTrainKit.core.utils import read_nep_out_file
+
+            t_path = as_path(training_path)
+            if not t_path.exists():
+                raise FileNotFoundError(f"Training dataset not found: {t_path}")
+            t_structs = import_structures(t_path)
+            check_interrupted()
+            if not t_structs:
+                raise ValueError(f"No structures found in training dataset: {t_path}")
+            t_counts = np.array([len(s) for s in t_structs], dtype=int)
+            stem = t_path.stem
+            if stem == "train":
+                t_desc_path = t_path.with_name("descriptor.out")
+            else:
+                t_desc_path = t_path.with_name(f"descriptor_{stem}.out")
+            t_desc = read_nep_out_file(t_desc_path, dtype=np.float32, ndmin=2)
+            if t_desc.size == 0:
+                check_interrupted()
+                nep_calc = getattr(result_data, "nep_calc", None)
+                if nep_calc:
+                    t_desc = nep_calc.descriptors(t_structs, mean=True)
+            if t_desc.size == 0:
+                raise ValueError(
+                    f"No descriptor data available for training dataset: {t_path}"
+                )
+            if t_desc.shape[0] == int(np.sum(t_counts)):
+                t_desc = aggregate_per_atom_to_structure(
+                    t_desc, t_counts, map_func=np.mean, axis=0
+                )
+            training_coords = np.asarray(t_desc, dtype=np.float32)
+            n_training = training_coords.shape[0]
+
+        check_interrupted()
+        coords_list = []
+        if training_coords is not None and training_coords.size > 0:
+            coords_list.append(training_coords)
+        if current_coords.size > 0:
+            coords_list.append(current_coords)
+
+        if len(coords_list) == 0:
+            return None
+
+        combined = np.vstack(coords_list)
+        check_interrupted()
+        reduced = pca(combined.astype(np.float32), n_components=2)
+        check_interrupted()
+
+        offset = 0
+        training_pca = np.array([])
+        if n_training > 0:
+            training_pca = reduced[offset : offset + n_training]
+            offset += n_training
+        current_pca = reduced[offset : offset + current_coords.shape[0]]
+
+        selected_pca = np.array([])
+        selected_current_indices = np.array([], dtype=np.int32)
+        if len(selected_indices) > 0 and current_pca.size > 0:
+            valid_mask = np.array([0 <= i < len(current_pca) for i in selected_indices], dtype=bool)
+            if valid_mask.any():
+                selected_current_indices = np.asarray(selected_indices, dtype=np.int32)[valid_mask]
+                selected_pca = current_pca[selected_current_indices]
+
+        return {
+            "training_pca": training_pca,
+            "current_pca": current_pca,
+            "selected_pca": selected_pca,
+            "selected_current_indices": selected_current_indices,
+            "n_training": n_training,
+            "n_current": n_current,
+        }
+
+    @classmethod
+    def compute_pca_data_async(
+        cls,
+        parent: QWidget | None,
+        training_path,
+        result_data,
+        selected_indices,
+        *,
+        on_succeeded=None,
+        on_failed=None,
+        on_canceled=None,
+        auto_delete: bool = False,
+    ) -> BackgroundTask:
+        """Compute PCA overlay data in a cancelable background task."""
+        task = BackgroundTask(parent, show_tip=False, auto_delete=auto_delete)
+        if on_succeeded is not None:
+            task.succeeded.connect(on_succeeded)
+        if on_failed is not None:
+            task.failed.connect(on_failed)
+        if on_canceled is not None:
+            task.canceled.connect(on_canceled)
+        task.start_work(
+            cls.compute_pca_data,
+            training_path=training_path,
+            result_data=result_data,
+            selected_indices=selected_indices,
+        )
+        return task
+
+    def set_pca_data(self, pca_data: dict[str, Any]) -> None:
+        """Update and render PCA overlay data on an existing dialog instance."""
+        self._pca_data = pca_data or {}
+        if self._pca_data:
+            self._render_from_pca_data()
 
     def _setup_ui(self):
         root_layout = QVBoxLayout(self)

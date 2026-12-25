@@ -1142,3 +1142,146 @@ class TestCanvasFactory(unittest.TestCase):
         self.assertIs(plot._atom_meshdata, atom_meshdata)
         self.assertIs(plot.lattice_item, lattice_item)
         self.assertIs(plot.axes, axes)
+        plot.close()
+
+    def test_canvas_factories_fall_back_before_vispy_when_gl_probe_fails(self):
+        from NepTrainKit.ui.canvas import gl_probe
+
+        failed_probe = gl_probe.GLProbeResult(
+            available=False,
+            version="1.1.0",
+            renderer="GDI Generic",
+            is_software=True,
+            fbo_ok=False,
+            reason="OpenGL version 1.1 is below required 2.1.",
+        )
+        with (
+            patch.object(gl_probe, "probe_opengl", return_value=failed_probe),
+            patch.object(
+                canvas_factory,
+                "_create_vispy_result_canvas",
+                side_effect=AssertionError("must not create VispyCanvas when GL probe fails"),
+            ),
+            patch.object(
+                canvas_factory,
+                "_create_vispy_structure_plot",
+                side_effect=AssertionError("must not create StructurePlotWidget when GL probe fails"),
+            ),
+        ):
+            result_canvas, result_fallback = canvas_factory.create_result_canvas(CanvasMode.VISPY, None)
+            struct_plot, struct_fallback = canvas_factory.create_structure_plot(CanvasMode.VISPY, None)
+
+        try:
+            self.assertTrue(result_fallback)
+            self.assertIsInstance(result_canvas, canvas_factory.ResultCanvasPlaceholder)
+            self.assertEqual(result_canvas.detail_label.text(), failed_probe.reason)
+            self.assertTrue(struct_fallback)
+            self.assertIsInstance(struct_plot, canvas_factory.StructurePlotPlaceholder)
+            self.assertEqual(struct_plot.detail_label.text(), failed_probe.reason)
+        finally:
+            result_canvas.close()
+            struct_plot.close()
+
+    def test_vispy_structure_plot_handles_zero_cell_without_nans(self):
+        plot = canvas_factory._create_vispy_structure_plot(None)
+        try:
+            molecule = SimpleNamespace(
+                numbers=np.array([6, 1], dtype=np.int32),
+                positions=np.array([[0.0, 0.0, 0.0], [1.1, 0.0, 0.0]], dtype=np.float32),
+                cell=np.zeros((3, 3), dtype=np.float32),
+                atomic_properties={},
+                get_bad_bond_pairs=MagicMock(return_value=[]),
+                get_bond_pairs=MagicMock(return_value=[]),
+            )
+            plot.show_structure(molecule)
+            self.assertIsNotNone(plot.axes)
+            for axis_dir, expected in zip(plot.axes.directions, np.eye(3)):
+                self.assertTrue(np.all(np.isfinite(axis_dir)))
+                np.testing.assert_allclose(axis_dir, expected, atol=1e-7)
+
+            slab = SimpleNamespace(
+                numbers=np.array([6, 1], dtype=np.int32),
+                positions=np.array([[0.0, 0.0, 0.0], [1.1, 0.0, 0.0]], dtype=np.float32),
+                cell=np.array([[5.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 0.0]], dtype=np.float32),
+                atomic_properties={},
+                get_bad_bond_pairs=MagicMock(return_value=[]),
+                get_bond_pairs=MagicMock(return_value=[]),
+            )
+            plot.show_lattice(slab)
+            for axis_dir, expected in zip(plot.axes.directions, np.eye(3)):
+                self.assertTrue(np.all(np.isfinite(axis_dir)))
+                np.testing.assert_allclose(axis_dir, expected, atol=1e-7)
+        finally:
+            plot.close()
+
+    def test_vispy_structure_plot_vectorized_bonds_and_batched_halos(self):
+        plot = canvas_factory._create_vispy_structure_plot(None)
+        try:
+            n_atoms = 40
+            positions = np.column_stack(
+                [
+                    np.arange(n_atoms, dtype=np.float32) * 1.5,
+                    np.zeros(n_atoms, dtype=np.float32),
+                    (np.arange(n_atoms, dtype=np.float32) % 2) * 1.5,
+                ]
+            )
+            # Include a vertical bond and a coincident-atom degenerate pair.
+            positions[3] = positions[2] + np.array([0.0, 0.0, 2.0], dtype=np.float32)
+            positions[5] = positions[4]
+            bond_pairs = [(0, 1), (2, 3), (4, 5), (6, 7)]
+            bad_pairs = [(i, i + 1) for i in range(0, 30, 2)]
+
+            structure = SimpleNamespace(
+                numbers=np.full(n_atoms, 26, dtype=np.int32),
+                positions=positions,
+                cell=np.eye(3, dtype=np.float32) * 20.0,
+                atomic_properties={},
+                get_bad_bond_pairs=MagicMock(return_value=bad_pairs),
+                get_bond_pairs=MagicMock(return_value=bond_pairs),
+            )
+            plot.show_bond_flag = True
+            plot.scale_factor = 0.6
+            plot.show_structure(structure)
+
+            # Bonds are merged into a single mesh with precomputed finite normals.
+            self.assertEqual(len(plot.bond_items), 1)
+            self.assertIsInstance(plot._bond_meshdata, vispy_structure._ReusableSphereMeshData)
+            bond_verts = plot._bond_meshdata.get_vertices()
+            bond_norms = plot._bond_meshdata.get_vertex_normals()
+            self.assertTrue(np.all(np.isfinite(bond_verts)))
+            self.assertTrue(np.all(np.isfinite(bond_norms)))
+            # 3 valid bonds (pair (4, 5) is coincident) * 2 halves * base vertex count.
+            base_cyl_verts = plot.cylinder_meshdata.get_vertices().shape[0]
+            self.assertEqual(bond_verts.shape[0], 3 * 2 * base_cyl_verts)
+
+            # Short-contact halos are batched into a single _ReusableSphereMeshData mesh.
+            self.assertIsNotNone(plot._highlight_halo_mesh)
+            self.assertIsInstance(
+                plot._highlight_halo_meshdata, vispy_structure._ReusableSphereMeshData
+            )
+            sphere_verts = plot.sphere_meshdata.get_vertices().shape[0]
+            self.assertEqual(
+                plot._highlight_halo_meshdata.get_vertices().shape[0],
+                30 * sphere_verts,
+            )
+            scene_children_many = len(plot.view.scene.children)
+
+            # Highlighting fewer atoms reuses the single halo mesh node.
+            halo_mesh_ref = plot._highlight_halo_mesh
+            with patch.object(plot, "update", wraps=plot.update) as update_many:
+                plot.highlight_atoms(range(30), replace=True)
+                calls_many = update_many.call_count
+            with patch.object(plot, "update", wraps=plot.update) as update_two:
+                plot.highlight_atoms([0, 1], replace=True)
+                calls_two = update_two.call_count
+
+            self.assertIs(plot._highlight_halo_mesh, halo_mesh_ref)
+            self.assertEqual(len(plot.view.scene.children), scene_children_many)
+            self.assertEqual(calls_many, calls_two)
+
+            plot.reset_atom(0)
+            plot.reset_atom(1)
+            self.assertIsNone(plot._highlight_halo_mesh)
+            self.assertEqual(plot._highlighted_atoms, set())
+        finally:
+            plot.close()

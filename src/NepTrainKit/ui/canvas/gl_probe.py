@@ -50,6 +50,7 @@ class GLProbeResult:
     is_software: bool = False
     fbo_ok: bool = False
     reason: str = ""
+    is_headless: bool = False
 
     @property
     def version_tuple(self) -> tuple[int, int] | None:
@@ -58,6 +59,7 @@ class GLProbeResult:
 
 
 _CACHED_PROBE_RESULT: GLProbeResult | None = None
+_CACHED_PROBE_PLATFORM: str | None = None
 
 
 def _decode_gl_string(value: object) -> str:
@@ -167,6 +169,7 @@ def _run_opengl_probe(*, platform_name: str) -> tuple[GLProbeResult, bool]:
                 is_software=False,
                 fbo_ok=False,
                 reason=f"Headless Qt platform '{platform_name}' does not provide OpenGL.",
+                is_headless=True,
             ),
             True,
         )
@@ -336,8 +339,9 @@ def _run_opengl_probe(*, platform_name: str) -> tuple[GLProbeResult, bool]:
 
 def clear_gl_probe_cache() -> None:
     """Clear the cached :func:`probe_opengl` result."""
-    global _CACHED_PROBE_RESULT
+    global _CACHED_PROBE_RESULT, _CACHED_PROBE_PLATFORM
     _CACHED_PROBE_RESULT = None
+    _CACHED_PROBE_PLATFORM = None
 
 
 def probe_opengl(*, force_refresh: bool = False) -> GLProbeResult:
@@ -354,11 +358,15 @@ def probe_opengl(*, force_refresh: bool = False) -> GLProbeResult:
         Structured probe outcome. Never raises on missing or broken OpenGL.
 
     """
-    global _CACHED_PROBE_RESULT
-    if not force_refresh and _CACHED_PROBE_RESULT is not None:
+    global _CACHED_PROBE_RESULT, _CACHED_PROBE_PLATFORM
+    platform_name = _current_qpa_platform()
+    if (
+        not force_refresh
+        and _CACHED_PROBE_RESULT is not None
+        and (_CACHED_PROBE_PLATFORM is None or _CACHED_PROBE_PLATFORM == platform_name)
+    ):
         return _CACHED_PROBE_RESULT
 
-    platform_name = _current_qpa_platform()
     try:
         result, cacheable = _run_opengl_probe(platform_name=platform_name)
     except Exception as exc:
@@ -374,7 +382,17 @@ def probe_opengl(*, force_refresh: bool = False) -> GLProbeResult:
 
     if cacheable:
         _CACHED_PROBE_RESULT = result
+        _CACHED_PROBE_PLATFORM = platform_name
     return result
+
+
+def get_cached_opengl_probe(*, force_refresh: bool = False) -> GLProbeResult:
+    """Return the session-cached OpenGL capability probe result.
+
+    Delegates to :func:`probe_opengl` so the offscreen FBO readback runs at
+    most once per process while preserving test patches on :func:`probe_opengl`.
+    """
+    return probe_opengl(force_refresh=force_refresh)
 
 
 def _resolve_software_opengl_preference(*, config: object | None = None) -> bool:
@@ -447,6 +465,7 @@ __all__ = [
     "MIN_OPENGL_VERSION",
     "apply_startup_opengl_preference",
     "clear_gl_probe_cache",
+    "get_cached_opengl_probe",
     "is_software_renderer",
     "parse_gl_version",
     "probe_opengl",

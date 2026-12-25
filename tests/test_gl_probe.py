@@ -524,3 +524,120 @@ def test_src_has_zero_pyqtgraph_opengl_or_pyopengl_imports_and_pyproject_drops_p
     deps = pyproject["project"]["dependencies"]
     assert not any(dep.lower().startswith("pyopengl") for dep in deps)
     assert not any(dep.lower().startswith("pyqtgraph") for dep in deps)
+
+
+def test_get_cached_opengl_probe_delegates_and_caches_once_per_session(monkeypatch):
+    _ensure_app()
+    monkeypatch.setenv("QT_QPA_PLATFORM", "windows")
+    first = gl_probe.GLProbeResult(True, "4.6", "GPU-A", False, True, "ok")
+    second = gl_probe.GLProbeResult(True, "3.3", "llvmpipe", True, True, "ok")
+
+    with patch.object(
+        gl_probe, "_run_opengl_probe", side_effect=[(first, True), (second, True)]
+    ) as runner:
+        res1 = gl_probe.get_cached_opengl_probe()
+        res2 = gl_probe.get_cached_opengl_probe()
+        res3 = gl_probe.get_cached_opengl_probe(force_refresh=True)
+
+    assert res1 == first
+    assert res2 == first
+    assert res3 == second
+    assert runner.call_count == 2
+
+    # Patching probe_opengl directly must not be bypassed by get_cached_opengl_probe.
+    mocked = gl_probe.GLProbeResult(False, "1.1", "GDI Generic", True, False, "too old")
+    with patch.object(gl_probe, "probe_opengl", return_value=mocked) as mocked_probe:
+        assert gl_probe.get_cached_opengl_probe() == mocked
+    mocked_probe.assert_called_once_with(force_refresh=False)
+
+
+def test_probe_opengl_sets_is_headless_flag_for_headless_platforms(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    headless = gl_probe.probe_opengl(force_refresh=True)
+    assert headless.is_headless is True
+    assert headless.available is False
+
+    _ensure_app()
+    monkeypatch.setenv("QT_QPA_PLATFORM", "windows")
+    funcs = _FakeGLFunctions("4.6.0 NVIDIA", "RTX 4070")
+    fake_ctx = _FakeContext(functions=funcs)
+    fake_surface = _FakeOffscreenSurface()
+    fake_fbo = _FakeFBO()
+    with (
+        patch.object(gl_probe, "QOpenGLContext", return_value=fake_ctx) as ctx_cls,
+        patch.object(gl_probe, "QOffscreenSurface", return_value=fake_surface),
+        patch.object(gl_probe, "QOpenGLFramebufferObject", return_value=fake_fbo),
+    ):
+        ctx_cls.currentContext = staticmethod(lambda: None)
+        desktop = gl_probe.probe_opengl(force_refresh=True)
+    assert desktop.is_headless is False
+    assert desktop.available is True
+
+
+def test_settings_widget_displays_opengl_probe_diagnostics_and_refreshes():
+    _ensure_app()
+    fake_health = SimpleNamespace(
+        native=(),
+        native_available_count=0,
+        native_complete=True,
+        adapters_version="1.0.3",
+        cpu=SimpleNamespace(available=True),
+        cuda=SimpleNamespace(available=False),
+    )
+    hw_probe = gl_probe.GLProbeResult(
+        available=True,
+        version="4.6.0 NVIDIA 550.54",
+        renderer="NVIDIA GeForce RTX 4070",
+        is_software=False,
+        fbo_ok=True,
+        reason="Hardware OpenGL renderer available.",
+    )
+    sw_probe = gl_probe.GLProbeResult(
+        available=True,
+        version="3.3 Mesa 23.2",
+        renderer="llvmpipe",
+        is_software=True,
+        fbo_ok=True,
+        reason="Software OpenGL renderer active.",
+    )
+    broken_probe = gl_probe.GLProbeResult(
+        available=False,
+        version="1.1.0",
+        renderer="GDI Generic",
+        is_software=True,
+        fbo_ok=False,
+        reason="OpenGL version 1.1 is below required 2.1.",
+    )
+
+    with (
+        patch.object(settings_module, "inspect_runtime_health", return_value=fake_health),
+        patch.object(gl_probe, "probe_opengl", return_value=hw_probe),
+    ):
+        widget = SettingsWidget(None)
+    try:
+        card_text = widget.opengl_software_card.contentLabel.text()
+        assert "NVIDIA GeForce RTX 4070" in card_text
+        assert "4.6.0 NVIDIA 550.54" in card_text
+        assert "hardware" in card_text.lower()
+        assert "OpenGL:" in widget.runtime_health_card.contentLabel.text()
+
+        with (
+            patch.object(settings_module, "inspect_runtime_health", return_value=fake_health),
+            patch.object(gl_probe, "probe_opengl", return_value=sw_probe) as refreshed_probe,
+            patch.object(settings_module.MessageManager, "send_info_message"),
+        ):
+            widget.refresh_runtime_health()
+        refreshed_probe.assert_called_once_with(force_refresh=True)
+        sw_text = widget.opengl_software_card.contentLabel.text()
+        assert "llvmpipe" in sw_text
+        assert "software fallback" in sw_text.lower()
+
+        with patch.object(gl_probe, "probe_opengl", return_value=broken_probe):
+            widget._refresh_opengl_status_content(force_refresh=True)
+        broken_text = widget.opengl_software_card.contentLabel.text()
+        assert "OpenGL unavailable" in broken_text
+        assert "GDI Generic" in broken_text
+        assert "2.1" in broken_text
+    finally:
+        widget.close()
+        widget.deleteLater()

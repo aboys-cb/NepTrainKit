@@ -1029,9 +1029,14 @@ class QPainterCurvePlot(QWidget):
             rows.append(current_row)
         return rows
 
-    def _compute_layout(self) -> dict[str, Any]:
-        w = float(max(1, self.width()))
-        h = float(max(1, self.height()))
+    def _compute_layout(
+        self,
+        *,
+        width: float | None = None,
+        height: float | None = None,
+    ) -> dict[str, Any]:
+        w = float(max(1, self.width() if width is None else width))
+        h = float(max(1, self.height() if height is None else height))
         tick_font = self._tick_font()
         label_font = self._axis_label_font()
         legend_font = self._legend_font()
@@ -1125,11 +1130,17 @@ class QPainterCurvePlot(QWidget):
 
     def paintEvent(self, _event: Any) -> None:
         painter = QPainter(self)
+        try:
+            self._paint_to_painter(painter, max(1, self.width()), max(1, self.height()))
+        finally:
+            painter.end()
+
+    def _paint_to_painter(self, painter: QPainter, width: int, height: int) -> None:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-        painter.fillRect(self.rect(), self._background)
+        painter.fillRect(QRectF(0.0, 0.0, float(width), float(height)), self._background)
 
-        layout = self._compute_layout()
+        layout = self._compute_layout(width=width, height=height)
         plot_rect: QRectF = layout["plot_rect"]
         x_ticks: list[tuple[float, str]] = layout["x_ticks"]
         y_ticks: list[tuple[float, str]] = layout["y_ticks"]
@@ -1226,7 +1237,7 @@ class QPainterCurvePlot(QWidget):
             painter.drawLine(QPointF(px, plot_rect.bottom()), QPointF(px, plot_rect.bottom() + 4.0))
             painter.setPen(QColor(palette.TEXT_PRIMARY))
             tw = float(tick_fm.horizontalAdvance(text) + 4)
-            x_left = min(max(0.0, px - tw * 0.5), max(0.0, float(self.width()) - tw))
+            x_left = min(max(0.0, px - tw * 0.5), max(0.0, float(width) - tw))
             text_rect = QRectF(x_left, plot_rect.bottom() + 5.0, tw, float(tick_fm.height()))
             painter.drawText(text_rect, int(Qt.AlignmentFlag.AlignCenter), text)
 
@@ -1256,9 +1267,7 @@ class QPainterCurvePlot(QWidget):
         # 5. Legend
         legend_rows = layout["legend_rows"]
         if legend_rows:
-            self._paint_legend(painter, legend_rows, layout["legend_font"])
-
-        painter.end()
+            self._paint_legend(painter, legend_rows, layout["legend_font"], float(width))
 
     def _paint_region(self, painter: QPainter, region: DraggableRegionBand, plot_rect: QRectF) -> None:
         lo, hi = region.getRegion()
@@ -1354,6 +1363,7 @@ class QPainterCurvePlot(QWidget):
         painter: QPainter,
         rows: list[list[tuple[QPainterCurveItem, float]]],
         font: QFont,
+        canvas_width: float | None = None,
     ) -> None:
         painter.save()
         painter.setFont(font)
@@ -1361,9 +1371,10 @@ class QPainterCurvePlot(QWidget):
         row_h = fm.height() + 4.0
         gap = 14.0
         y = 3.0
+        total_canvas_w = float(self.width()) if canvas_width is None else float(canvas_width)
         for row in rows:
             total_w = sum(w for _, w in row) + gap * max(0, len(row) - 1)
-            x = max(8.0, (float(self.width()) - total_w) * 0.5)
+            x = max(8.0, (total_canvas_w - total_w) * 0.5)
             cy = y + row_h * 0.5
             for curve, item_w in row:
                 pen = curve.opts.get("pen")
@@ -1572,18 +1583,18 @@ class QPainterCurvePlot(QWidget):
         event.accept()
 
     def save(self, path: str, width: int | None = None, height: int | None = None) -> bool:
-        """Render the chart directly onto a QImage and write to *path*."""
+        """Render the chart directly onto a HiDPI QImage without resizing the live widget."""
         target_w = int(width) if width else max(1, self.width())
         target_h = int(height) if height else max(1, self.height())
-        image = QImage(target_w, target_h, QImage.Format.Format_ARGB32)
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        pixel_w = max(1, int(round(target_w * dpr)))
+        pixel_h = max(1, int(round(target_h * dpr)))
+        image = QImage(pixel_w, pixel_h, QImage.Format.Format_ARGB32)
+        image.setDevicePixelRatio(dpr)
         image.fill(self._background)
-        if target_w != self.width() or target_h != self.height():
-            old_size = self.size()
-            self.resize(target_w, target_h)
-            try:
-                self.render(image)
-            finally:
-                self.resize(old_size)
-        else:
-            self.render(image)
+        painter = QPainter(image)
+        try:
+            self._paint_to_painter(painter, target_w, target_h)
+        finally:
+            painter.end()
         return image.save(str(path))

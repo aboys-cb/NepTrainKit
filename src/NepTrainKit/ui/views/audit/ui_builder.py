@@ -204,18 +204,8 @@ def _build_header(owner: Any) -> None:
         owner.audit_header,
     )
     owner.export_report_button.clicked.connect(owner._choose_and_export_report)
-    owner.ai_prompt_pack_button = PushButton(
-        FluentIcon.ROBOT,
-        _tr("AI Workflow Prompt"),
-        owner.audit_header,
-    )
-    owner.ai_prompt_pack_button.setToolTip(
-        _tr("Generate a privacy-redacted AI prompt pack from this audit summary")
-    )
-    owner.ai_prompt_pack_button.clicked.connect(owner._open_ai_prompt_pack_dialog)
     header_layout.addWidget(owner.rerun_button)
     header_layout.addWidget(owner.export_report_button)
-    header_layout.addWidget(owner.ai_prompt_pack_button)
 
 
 def _build_overview_tab(owner: Any) -> None:

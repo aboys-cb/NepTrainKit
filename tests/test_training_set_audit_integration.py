@@ -1012,9 +1012,7 @@ class TestTrainingSetAuditIntegration(unittest.TestCase):
             )
         run_mock.assert_not_called()
 
-    def test_two_way_ai_l1_handoff_and_audit_topic_to_make_dataset(self):
-        from NepTrainKit.ui.widgets.ai_assistant_dialog import AIPromptPackDialog
-
+    def test_audit_topic_send_to_make_dataset_handoff_and_no_ai_dialog(self):
         audit_result = AuditResult(
             dataset_id="train.xyz",
             generated_at="now",
@@ -1031,22 +1029,16 @@ class TestTrainingSetAuditIntegration(unittest.TestCase):
         window.training_set_audit_window = TrainingSetAuditWindow(window._audit_window_owner)
         window.handle_training_set_audit_selection = MagicMock()
         window.handle_training_set_audit_send_to_make_dataset = MagicMock()
-        window.import_workflow_to_make_dataset = MagicMock(return_value=True)
         window.open_training_set_audit = MagicMock()
         window.open_dataset_for_training_set_audit = MagicMock()
         window._request_training_set_structure_evidence = MagicMock()
         main_module.NepTrainKitMainWindow._connect_training_set_audit_signals(window)
 
-        # 1. Audit -> AI L1 dialog auto-enables direct import and wires to MainWindow.import_workflow_to_make_dataset
+        # 1. AI prompt-pack dialog/button and signal wiring are completely removed
         window.training_set_audit_interface.set_result(audit_result)
-        dialog = window.training_set_audit_interface.create_ai_prompt_pack_dialog()
-        try:
-            self.assertFalse(dialog.import_button.isHidden())
-            wf_doc = {"cards": [{"class": "SuperCellCard", "params": {}}]}
-            dialog.workflowImportRequested.emit(wf_doc, True)
-            window.import_workflow_to_make_dataset.assert_called_once_with(wf_doc, True)
-        finally:
-            dialog.close()
+        self.assertFalse(hasattr(window.training_set_audit_interface, "ai_prompt_pack_button"))
+        self.assertFalse(hasattr(window.training_set_audit_interface, "create_ai_prompt_pack_dialog"))
+        self.assertFalse(hasattr(window.training_set_audit_interface, "workflowImportRequested"))
 
         # 2. Topic -> Make Dataset signal reaches MainWindow handler
         window.training_set_audit_interface.sendToMakeDatasetSignal.emit([0, 1], "High force tail")
@@ -1078,23 +1070,6 @@ class TestTrainingSetAuditIntegration(unittest.TestCase):
         window2.open_seed_structures_in_make_dataset.assert_called_once_with(
             [s0, s1], title="High force tail"
         )
-
-        # 4. Opening AIPromptPackDialog from a child widget of MainWindow auto-discovers session audit
-        fake_main = QWidget()
-        fake_main._audited_result = audit_result
-        child_page = QWidget(fake_main)
-        l1_dialog = AIPromptPackDialog(child_page, input_count=2)
-        try:
-            self.assertIs(l1_dialog._audit_run, audit_result)
-            self.assertFalse(l1_dialog.attach_session_audit_checkbox.isHidden())
-            self.assertTrue(l1_dialog.attach_session_audit_checkbox.isChecked())
-            self.assertTrue(l1_dialog._current_pack.has_audit_summary)
-            l1_dialog.attach_session_audit_checkbox.setChecked(False)
-            self.assertIsNone(l1_dialog._audit_run)
-            self.assertFalse(l1_dialog._current_pack.has_audit_summary)
-        finally:
-            l1_dialog.close()
-            fake_main.close()
 
     def test_shipped_chinese_catalog_translates_audit_integration_contexts(self):
         catalog = (

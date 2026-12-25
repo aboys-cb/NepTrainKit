@@ -74,9 +74,8 @@ _SERVER_INSTRUCTIONS = (
     "Read-only scientific tools for NepTrainKit: privacy-redacted dataset "
     "auditing, Make Dataset card catalog inspection (compact summary or full "
     "parameter schemas), strict workflow validation and scale estimation, "
-    "AI L1 prompt pack generation, read-only validation library scorecard "
-    "queries, seed structure inspection, and bounded in-memory workflow "
-    "dry-runs."
+    "read-only validation library scorecard queries, seed structure "
+    "inspection, and bounded in-memory workflow dry-runs."
 )
 
 _MODEL_PATH_FIELDS = frozenset({"model_path", "source_path", "dataset_ref"})
@@ -274,85 +273,6 @@ def _build_tool_definitions() -> list[dict[str, Any]]:
                         "minimum": 1,
                         "default": 50000,
                         "description": "Hard structure output threshold for blocked scale risk.",
-                    },
-                },
-                "additionalProperties": False,
-            },
-            "annotations": dict(_READ_ONLY_ANNOTATIONS),
-        },
-        {
-            "name": "build_workflow_prompt_pack",
-            "description": (
-                "Build a privacy-redacted Make Dataset AI workflow prompt pack "
-                "for a modeling goal and optional audit summary or dataset file "
-                "(local paths, project names, and atomic coordinates are always stripped)."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "goal": {
-                        "type": "string",
-                        "default": "",
-                        "description": "Target training-set generation or gap-closing goal.",
-                    },
-                    "audit_summary": {
-                        "type": "object",
-                        "description": "Optional pre-computed audit summary JSON payload.",
-                    },
-                    "dataset_path": {
-                        "type": "string",
-                        "description": (
-                            "Optional EXTXYZ/XYZ dataset path within --allow-root; "
-                            "audited headlessly and privacy-redacted before embedding."
-                        ),
-                    },
-                    "model_path": {
-                        "type": "string",
-                        "description": (
-                            "Optional NEP model file (nep.txt) within --allow-root "
-                            "(used only together with dataset_path)."
-                        ),
-                    },
-                    "include_phase": {
-                        "type": "boolean",
-                        "default": True,
-                        "description": "Include phase inventory when auditing dataset_path.",
-                    },
-                    "include_magnetism": {
-                        "type": "boolean",
-                        "default": True,
-                        "description": "Include magnetic inventory when auditing dataset_path.",
-                    },
-                    "focus_groups": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": (
-                            "Optional card focus groups (lattice, defect, alloy, "
-                            "magnetism, solvation, filter)."
-                        ),
-                    },
-                    "seed_hint": {
-                        "type": "string",
-                        "default": "",
-                        "description": "Description of initial seed structure(s).",
-                    },
-                    "budget": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": "Optional target upper bound on generated structures.",
-                    },
-                    "language": {
-                        "type": "string",
-                        "enum": ["zh", "en"],
-                        "default": "zh",
-                        "description": "Prompt language ('zh' or 'en').",
-                    },
-                    "max_cards": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 44,
-                        "default": 18,
-                        "description": "Maximum number of relevant cards included in the prompt.",
                     },
                 },
                 "additionalProperties": False,
@@ -596,18 +516,6 @@ def _expect_int(
     if maximum is not None and value > maximum:
         raise _MCPToolError("bad_argument", f"'{key}' exceeds maximum {maximum}.")
     return value
-
-
-def _expect_optional_int(
-    args: Mapping[str, Any],
-    key: str,
-    *,
-    minimum: int | None = None,
-    maximum: int | None = None,
-) -> int | None:
-    if key not in args or args[key] is None:
-        return None
-    return _expect_int(args, key, 0, minimum=minimum, maximum=maximum)
 
 
 def _expect_float(
@@ -986,7 +894,6 @@ class MCPServer:
             "audit_dataset": self._tool_audit_dataset,
             "list_cards": self._tool_list_cards,
             "validate_workflow": self._tool_validate_workflow,
-            "build_workflow_prompt_pack": self._tool_build_workflow_prompt_pack,
             "validation_scorecard": self._tool_validation_scorecard,
             "inspect_seed_structures": self._tool_inspect_seed_structures,
             "dry_run_workflow": self._tool_dry_run_workflow,
@@ -1100,12 +1007,9 @@ class MCPServer:
         if detail == "full":
             return {**catalog, "detail": "full"}
 
-        from NepTrainKit.core.ai_prompt_pack import CARD_FOCUS_GROUPS
+        from NepTrainKit.core.workflow import CARD_REGISTRY
 
-        card_to_group: dict[str, str] = {}
-        for group_name, members in CARD_FOCUS_GROUPS.items():
-            for member in members:
-                card_to_group.setdefault(member, group_name)
+        module_group_overrides = {"magnetic_response": "magnetism"}
 
         summary_cards: list[dict[str, Any]] = []
         for entry in catalog.get("cards", ()):
@@ -1114,9 +1018,13 @@ class MCPServer:
             raw_desc = str(entry.get("description") or "").strip()
             if params_class and raw_desc.startswith(f"{params_class}("):
                 raw_desc = ""
-            group = card_to_group.get(card_class)
-            if group is None:
-                group = "container" if entry.get("is_container") else str(entry.get("kind", ""))
+            if entry.get("is_container"):
+                group = "container"
+            elif card_class in CARD_REGISTRY:
+                module_leaf = CARD_REGISTRY[card_class][0].rsplit(".", 1)[-1]
+                group = module_group_overrides.get(module_leaf, module_leaf)
+            else:
+                group = str(entry.get("kind", ""))
             summary_cards.append(
                 {
                     "card_class": card_class,
@@ -1197,9 +1105,9 @@ class MCPServer:
         max_recommended = _expect_int(args, "max_recommended_outputs", 5_000, minimum=1)
         hard_limit = _expect_int(args, "hard_limit_outputs", 50_000, minimum=1)
 
-        from NepTrainKit.core.ai_prompt_pack import preview_ai_workflow_proposal
+        from NepTrainKit.core.workflow_scale import preview_workflow_proposal
 
-        preview = preview_ai_workflow_proposal(
+        preview = preview_workflow_proposal(
             raw_text,
             input_count=input_count,
             max_recommended_outputs=max_recommended,
@@ -1224,99 +1132,7 @@ class MCPServer:
         )
         return payload
 
-    # -- 4. build_workflow_prompt_pack ----------------------------------------
-
-    def _tool_build_workflow_prompt_pack(self, args: Mapping[str, Any]) -> dict[str, Any]:
-        _reject_unknown_keys(
-            args,
-            {
-                "goal",
-                "audit_summary",
-                "dataset_path",
-                "model_path",
-                "include_phase",
-                "include_magnetism",
-                "focus_groups",
-                "seed_hint",
-                "budget",
-                "language",
-                "max_cards",
-            },
-            "build_workflow_prompt_pack",
-        )
-        goal = _expect_str(args, "goal", "")
-        seed_hint = _expect_str(args, "seed_hint", "")
-        focus_groups = _expect_optional_str_list(args, "focus_groups")
-        budget = _expect_optional_int(args, "budget", minimum=1)
-        language = _expect_str(args, "language", "zh")
-        if language not in {"zh", "en"}:
-            raise _MCPToolError("bad_argument", f"language takes 'zh' or 'en', got {language!r}.")
-        max_cards = _expect_int(args, "max_cards", 18, minimum=1, maximum=44)
-        include_phase = _expect_bool(args, "include_phase", True)
-        include_magnetism = _expect_bool(args, "include_magnetism", True)
-
-        raw_summary = args.get("audit_summary")
-        if raw_summary is not None and not isinstance(raw_summary, Mapping):
-            raise _MCPToolError("bad_argument", "'audit_summary' takes a JSON object.")
-
-        raw_dataset = _expect_optional_str(args, "dataset_path")
-        raw_model = _expect_optional_str(args, "model_path")
-        has_dataset = raw_dataset is not None and raw_dataset.strip() != ""
-        has_model = raw_model is not None and raw_model.strip() != ""
-
-        if raw_summary is not None and has_dataset:
-            raise _MCPToolError(
-                "bad_argument",
-                "Provide either 'audit_summary' or 'dataset_path', not both.",
-            )
-        if has_model and not has_dataset:
-            raise _MCPToolError(
-                "bad_argument",
-                "'model_path' is only applicable when 'dataset_path' is provided.",
-            )
-
-        audit_run = None
-        if has_dataset:
-            dataset_path = resolve_allowed_path(
-                raw_dataset,
-                self.allowed_roots,
-                field_name="dataset_path",
-                require_file=True,
-            )
-            model_path = (
-                resolve_allowed_path(
-                    raw_model,
-                    self.allowed_roots,
-                    field_name="model_path",
-                    require_file=True,
-                )
-                if has_model
-                else None
-            )
-            from NepTrainKit.core.audit.summary_json import run_headless_audit
-
-            audit_run = run_headless_audit(
-                dataset_path,
-                model_path=model_path,
-                include_phase=include_phase,
-                include_magnetism=include_magnetism,
-            )
-
-        from NepTrainKit.core.ai_prompt_pack import build_workflow_prompt_pack
-
-        pack = build_workflow_prompt_pack(
-            goal=goal,
-            audit_run=audit_run,
-            audit_summary=raw_summary,
-            focus_groups=focus_groups,
-            seed_hint=seed_hint,
-            budget=budget,
-            language=language,
-            max_cards=max_cards,
-        )
-        return pack.to_dict()
-
-    # -- 5. validation_scorecard ----------------------------------------------
+    # -- 4. validation_scorecard ----------------------------------------------
 
     def _tool_validation_scorecard(self, args: Mapping[str, Any]) -> dict[str, Any]:
         _reject_unknown_keys(
@@ -1461,7 +1277,7 @@ class MCPServer:
             if db is not None and getattr(db, "engine", None) is not None:
                 db.engine.dispose()
 
-    # -- 6. inspect_seed_structures -------------------------------------------
+    # -- 5. inspect_seed_structures -------------------------------------------
 
     def _tool_inspect_seed_structures(self, args: Mapping[str, Any]) -> dict[str, Any]:
         _reject_unknown_keys(args, {"path", "max_frames"}, "inspect_seed_structures")
@@ -1534,7 +1350,7 @@ class MCPServer:
             "frames": frame_summaries,
         }
 
-    # -- 7. dry_run_workflow --------------------------------------------------
+    # -- 6. dry_run_workflow --------------------------------------------------
 
     def _tool_dry_run_workflow(self, args: Mapping[str, Any]) -> dict[str, Any]:
         _reject_unknown_keys(
@@ -1555,14 +1371,14 @@ class MCPServer:
                 require_file=True,
             )
 
-        from NepTrainKit.core.ai_prompt_pack import (
+        from NepTrainKit.core.workflow_scale import (
             estimate_workflow_output_scale,
-            preview_ai_workflow_proposal,
+            preview_workflow_proposal,
         )
         from NepTrainKit.core.cards.errors import CardOperationError
         from NepTrainKit.core.workflow import WorkflowError, WorkflowRun
 
-        preview = preview_ai_workflow_proposal(raw_text, input_count=1)
+        preview = preview_workflow_proposal(raw_text, input_count=1)
         validation = preview.validation
         validation_issues = (
             {

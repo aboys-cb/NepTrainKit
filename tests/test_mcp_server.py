@@ -46,7 +46,6 @@ EXPECTED_TOOLS = (
     "audit_dataset",
     "list_cards",
     "validate_workflow",
-    "build_workflow_prompt_pack",
     "validation_scorecard",
     "inspect_seed_structures",
     "dry_run_workflow",
@@ -241,7 +240,7 @@ class TestMcpProtocolAndFraming:
         ping_resp = server.handle_message({"jsonrpc": "2.0", "id": 0, "method": "ping"})
         assert ping_resp == {"jsonrpc": "2.0", "id": 0, "result": {}}
 
-        # tools/list exposes all 5 read-only tools with schemas and annotations.
+        # tools/list exposes all 6 read-only tools with schemas and annotations.
         list_resp = server.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         tools = list_resp["result"]["tools"]
         assert tuple(tool["name"] for tool in tools) == EXPECTED_TOOLS
@@ -277,6 +276,18 @@ class TestMcpProtocolAndFraming:
                     "id": 3,
                     "method": "tools/call",
                     "params": {"name": "no_such_tool", "arguments": {}},
+                }
+            )["error"]["code"]
+            == JSONRPC_INVALID_PARAMS
+        )
+        # Removed build_workflow_prompt_pack tool is no longer registered -> -32602.
+        assert (
+            server.handle_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 31,
+                    "method": "tools/call",
+                    "params": {"name": "build_workflow_prompt_pack", "arguments": {}},
                 }
             )["error"]["code"]
             == JSONRPC_INVALID_PARAMS
@@ -324,13 +335,30 @@ class TestMcpProtocolAndFraming:
         assert json.loads(lines[2]) == {"jsonrpc": "2.0", "id": 2, "result": {}}
 
         # 2. LSP Content-Length framing with multi-byte Chinese characters.
+        lsp_wf_text = (
+            "磁性合金应变与空位补齐工作流：\n"
+            "```json\n"
+            + json.dumps(
+                {
+                    "workflow_schema": 2,
+                    "cards": [
+                        {
+                            "class": "SuperCellCard",
+                            "check_state": True,
+                            "params": {"mode": "scale", "output_mode": "single", "super_scale": [2, 2, 2]},
+                        }
+                    ],
+                }
+            )
+            + "\n```"
+        )
         lsp_req = {
             "jsonrpc": "2.0",
             "id": 10,
             "method": "tools/call",
             "params": {
-                "name": "build_workflow_prompt_pack",
-                "arguments": {"goal": "磁性合金应变与空位补齐", "language": "zh", "max_cards": 6},
+                "name": "validate_workflow",
+                "arguments": {"workflow_text": lsp_wf_text, "input_count": 2},
             },
         }
         lsp_in = io.BytesIO(_lsp_frame(lsp_req))
@@ -343,8 +371,8 @@ class TestMcpProtocolAndFraming:
         assert decoded["id"] == 10
         is_error, payload = _parse_tool_payload(decoded)
         assert is_error is False
-        assert payload["redacted"] is True
-        assert "磁性合金应变与空位补齐" in payload["prompt_text"]
+        assert payload["valid"] is True
+        assert payload["scale_estimate"]["final_max"] == 2
 
     def test_write_jsonrpc_message_sanitizes_non_finite_numbers(self):
         buf = io.BytesIO()
@@ -595,7 +623,8 @@ class TestMcpFiveToolsEndToEnd:
         assert payload_obj["risk_level"] == "low"
         assert [s["card_class"] for s in payload_obj["stages"]] == ["SuperCellCard", "PerturbCard"]
         assert payload_obj["scale_estimate"]["final_max"] == 10
-        assert payload_obj["normalized_document"]["metadata"]["origin"] == "ai_l1"
+        assert payload_obj["normalized_document"]["metadata"]["validated"] is True
+        assert payload_obj["normalized_document"]["metadata"]["estimated_risk"] == "low"
 
         # 2. Markdown text with fenced JSON block
         md_text = f"Proposed workflow:\n```json\n{json.dumps(valid_doc)}\n```\n"
@@ -700,98 +729,6 @@ class TestMcpFiveToolsEndToEnd:
         assert payload_bad["normalized_document"] is None
         codes = {issue["code"] for issue in payload_bad["validation_issues"]["errors"]}
         assert "unsupported-schema-version" in codes
-
-    def test_tool_4_build_workflow_prompt_pack_with_dataset_redacts_paths_and_coords(
-        self, tmp_path: Path
-    ):
-        secret_dir = tmp_path / "secret_alloy_project_5512"
-        secret_dir.mkdir()
-        ds_path = secret_dir / "secret_fe_ni_5512.xyz"
-        unique_coord = "1.23456789"
-        frame = Atoms(
-            symbols=["Fe", "Ni"],
-            positions=[[0.0, 0.0, 0.0], [float(unique_coord), 1.8, 1.8]],
-            cell=[3.6, 3.6, 3.6],
-            pbc=True,
-        )
-        frame.info["energy"] = -10.5
-        ase_write(str(ds_path), [frame], format="extxyz")
-
-        server = MCPServer(allow_roots=[tmp_path])
-        resp = server.handle_message(
-            {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "tools/call",
-                "params": {
-                    "name": "build_workflow_prompt_pack",
-                    "arguments": {
-                        "goal": "Generate magnetic alloy strain and defect structures",
-                        "dataset_path": str(ds_path),
-                        "include_phase": False,
-                        "include_magnetism": False,
-                        "budget": 300,
-                        "language": "en",
-                        "max_cards": 10,
-                    },
-                },
-            }
-        )
-        is_error, pack = _parse_tool_payload(resp)
-        assert is_error is False
-        assert pack["redacted"] is True
-        assert pack["schema_version"] == 2
-        assert pack["language"] == "en"
-        assert len(pack["selected_cards"]) == 10
-        assert pack["included_audit_summary"] is not None
-        assert "source" not in pack["included_audit_summary"]
-
-        blob = pack["prompt_text"] + "\n" + json.dumps(pack["included_audit_summary"])
-        for leaked in (str(tmp_path), "secret_alloy_project_5512", "secret_fe_ni_5512.xyz", unique_coord):
-            assert leaked not in blob
-
-        # Also works when passing a pre-computed audit_summary dict directly.
-        resp_from_summary = server.handle_message(
-            {
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": {
-                    "name": "build_workflow_prompt_pack",
-                    "arguments": {
-                        "goal": "补齐合金组分缺口",
-                        "audit_summary": pack["included_audit_summary"],
-                        "focus_groups": ["alloy", "filter"],
-                        "language": "zh",
-                        "max_cards": 8,
-                    },
-                },
-            }
-        )
-        is_error, pack_zh = _parse_tool_payload(resp_from_summary)
-        assert is_error is False
-        assert pack_zh["redacted"] is True
-        assert pack_zh["language"] == "zh"
-        assert len(pack_zh["selected_cards"]) == 8
-
-        # Ambiguous inputs (both audit_summary and dataset_path) are rejected cleanly.
-        resp_ambiguous = server.handle_message(
-            {
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "tools/call",
-                "params": {
-                    "name": "build_workflow_prompt_pack",
-                    "arguments": {
-                        "audit_summary": pack["included_audit_summary"],
-                        "dataset_path": str(ds_path),
-                    },
-                },
-            }
-        )
-        is_error, amb_err = _parse_tool_payload(resp_ambiguous)
-        assert is_error is True
-        assert amb_err["code"] == "bad_argument"
 
     def test_tool_5_validation_scorecard_read_only_list_and_scorecard(self, tmp_path: Path):
         lib_dir, meta = _build_populated_validation_library(tmp_path)
@@ -1377,7 +1314,6 @@ class TestMcpPathSecurityBoundary:
             ("audit_dataset", {"dataset_path": str(sibling_xyz)}),
             ("audit_dataset", {"dataset_path": str(symlink_escape)}),
             ("validate_workflow", {"workflow_path": str(allowed_dir / ".." / "outside" / "flow.json")}),
-            ("build_workflow_prompt_pack", {"dataset_path": str(outside_xyz)}),
             ("validation_scorecard", {"library_path": str(outside_lib)}),
             ("inspect_seed_structures", {"path": traversal_path}),
             ("inspect_seed_structures", {"path": str(symlink_escape)}),
@@ -1738,7 +1674,7 @@ class TestMcpCliAndSubprocessIsolation:
         assert report["src_rc"] is False
         assert report["ui"] is False
 
-    def test_all_five_mcp_tools_in_isolated_subprocess_load_zero_qt_ui_or_src_rc(
+    def test_all_six_mcp_tools_in_isolated_subprocess_load_zero_qt_ui_or_src_rc(
         self, tmp_path: Path
     ):
         lib_dir, meta = _build_populated_validation_library(tmp_path)
@@ -1755,18 +1691,16 @@ class TestMcpCliAndSubprocessIsolation:
             "r1 = srv.call_tool('audit_dataset', {'dataset_path': ds_path, 'model_path': model_path, 'include_phase': False, 'include_magnetism': False})\n"
             "r2 = srv.call_tool('list_cards', {'cards': ['SuperCellCard']})\n"
             "r3 = srv.call_tool('validate_workflow', {'workflow': {'workflow_schema': 2, 'cards': [{'class': 'SuperCellCard', 'check_state': True, 'params': {}}]}})\n"
-            "r5 = srv.call_tool('validation_scorecard', {'library_path': lib_path, 'suite': suite_name})\n"
-            "r6 = srv.call_tool('inspect_seed_structures', {'path': ds_path, 'max_frames': 2})\n"
-            "r7 = srv.call_tool('dry_run_workflow', {'workflow': {'workflow_schema': 2, 'cards': [{'class': 'SuperCellCard', 'check_state': True, 'params': {'mode': 'scale', 'output_mode': 'single', 'super_scale': [2, 1, 1]}}]}, 'seed_path': ds_path})\n"
-            "qtcore_before_filter = 'PySide6.QtCore' in sys.modules\n"
-            "r4 = srv.call_tool('build_workflow_prompt_pack', {'goal': 'PbTe EOS', 'audit_summary': r1['structuredContent'], 'max_cards': 6})\n"
+            "r4 = srv.call_tool('validation_scorecard', {'library_path': lib_path, 'suite': suite_name})\n"
+            "r5 = srv.call_tool('inspect_seed_structures', {'path': ds_path, 'max_frames': 2})\n"
+            "r6 = srv.call_tool('dry_run_workflow', {'workflow': {'workflow_schema': 2, 'cards': [{'class': 'SuperCellCard', 'check_state': True, 'params': {'mode': 'scale', 'output_mode': 'single', 'super_scale': [2, 1, 1]}}]}, 'seed_path': ds_path})\n"
             "report = {\n"
-            "    'errors': [r['isError'] for r in (r1, r2, r3, r4, r5, r6, r7)],\n"
+            "    'errors': [r['isError'] for r in (r1, r2, r3, r4, r5, r6)],\n"
             "    'valid_wf': r3['structuredContent']['valid'],\n"
-            "    'scorecard_rows': len(r5['structuredContent']['rows']),\n"
-            "    'seed_frames': r6['structuredContent']['frame_count'],\n"
-            "    'dry_run_ok': r7['structuredContent']['ok'],\n"
-            "    'qtcore_before_filter': qtcore_before_filter,\n"
+            "    'scorecard_rows': len(r4['structuredContent']['rows']),\n"
+            "    'seed_frames': r5['structuredContent']['frame_count'],\n"
+            "    'dry_run_ok': r6['structuredContent']['ok'],\n"
+            "    'qtcore': 'PySide6.QtCore' in sys.modules,\n"
             "    'qtgui': 'PySide6.QtGui' in sys.modules,\n"
             "    'qtwidgets': 'PySide6.QtWidgets' in sys.modules,\n"
             "    'src_rc': 'NepTrainKit.src_rc' in sys.modules,\n"
@@ -1794,12 +1728,12 @@ class TestMcpCliAndSubprocessIsolation:
         )
         assert proc.returncode == 0, f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}"
         report = json.loads(proc.stdout.strip().splitlines()[-1])
-        assert report["errors"] == [False, False, False, False, False, False, False]
+        assert report["errors"] == [False, False, False, False, False, False]
         assert report["valid_wf"] is True
         assert report["scorecard_rows"] == 2
         assert report["seed_frames"] == 25
         assert report["dry_run_ok"] is True
-        assert report["qtcore_before_filter"] is False
+        assert report["qtcore"] is False
         assert report["qtgui"] is False
         assert report["qtwidgets"] is False
         assert report["src_rc"] is False

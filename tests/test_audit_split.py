@@ -407,11 +407,11 @@ def test_bilingual_rendering_hits_translations_across_all_split_modules():
 
     # English (no translator installed)
     en_widget = TrainingSetAuditWidget()
-    dialog = None
     try:
         en_widget.set_result(result)
         assert en_widget.header_label.text() == "Training Set Audit"
-        assert en_widget.ai_prompt_pack_button.text() == "AI Workflow Prompt"
+        assert not hasattr(en_widget, "ai_prompt_pack_button")
+        assert not hasattr(en_widget, "create_ai_prompt_pack_dialog")
         assert [en_widget.page_tabs.tabText(i) for i in range(4)] == [
             "Overview",
             "Data map",
@@ -424,11 +424,7 @@ def test_bilingual_rendering_hits_translations_across_all_split_modules():
         assert en_widget.composition_view_selector.itemText(2) == "Counts colored by magnetic order"
         assert en_widget.slice_table.item(0, 0).text() == "Data blocker"
         assert en_widget.slice_table.item(1, 0).text() == "Review"
-        dialog = en_widget.create_ai_prompt_pack_dialog()
-        assert dialog.current_prompt_pack is not None
     finally:
-        if dialog is not None:
-            _dispose(dialog)
         _dispose(en_widget)
 
     # Chinese (compiled .qm loaded)
@@ -444,7 +440,6 @@ def test_bilingual_rendering_hits_translations_across_all_split_modules():
         assert zh_widget.header_label.text() == "训练集评估"
         assert zh_widget.rerun_button.text() == "重新检查"
         assert zh_widget.export_report_button.text() == "导出 HTML 报告"
-        assert zh_widget.ai_prompt_pack_button.text() == "AI 工作流提示包"
         assert [zh_widget.page_tabs.tabText(i) for i in range(4)] == [
             "概览",
             "数据地图",
@@ -484,7 +479,6 @@ def test_bilingual_rendering_hits_translations_across_all_split_modules():
         zh_widget.dimension_list.setCurrentRow(local_row)
         assert zh_widget.local_scope_selector.itemText(0) == "角向邻居"
         assert zh_widget.chart_widget._plot["title"] == "角向邻居：Fe 邻居数"
-        assert QCoreApplication.translate("TrainingSetAuditWidget", "AI Workflow Prompt") == "AI 工作流提示包"
     finally:
         if zh_widget is not None:
             _dispose(zh_widget)

@@ -1150,8 +1150,16 @@ def test_viewer_footer_has_compact_validation_entry(viewer):
     assert (layout.columnStretch(0), layout.columnStretch(1)) == (1, 0)
 
 
-@pytest.mark.parametrize("width", [1100, 1450])
-def test_viewer_footer_controls_stay_put_as_dataset_status_changes(viewer, width):
+@pytest.mark.parametrize(
+    ("width", "file_name"),
+    [
+        (1360, "train_dataset.xyz"),
+        (1450, "long_training_dataset_name.xyz"),
+    ],
+)
+def test_viewer_footer_controls_stay_put_as_dataset_status_changes(viewer, width, file_name):
+    from NepTrainKit import palette
+
     viewer.resize(width, 720)
     viewer.show()
     QApplication.processEvents()
@@ -1163,14 +1171,42 @@ def test_viewer_footer_controls_stay_put_as_dataset_status_changes(viewer, width
 
     initial = positions()
     assert [point.x() for point in initial] == sorted(point.x() for point in initial)
-    assert initial[-1].x() < viewer.dataset_info_label.mapTo(viewer, viewer.dataset_info_label.rect().topLeft()).x()
-    viewer._set_path_label_text("Current file: {file_name}", file_name="long_training_dataset_name.xyz")
-    viewer.dataset_info_label.setText("Orig 2448 | Now 2440 | Rm 8 | Sel 256 | Rej 100")
+    assert initial[-1].x() < viewer.dataset_pills_strip.mapTo(viewer, viewer.dataset_pills_strip.rect().topLeft()).x()
+
+    viewer._set_path_label_text("Current file: {file_name}", file_name=file_name)
+    QApplication.processEvents()
+    loaded_positions = positions()
+    assert [point.x() for point in loaded_positions] == sorted(point.x() for point in loaded_positions)
+    path_right = viewer.path_label.mapTo(viewer, viewer.path_label.rect().topRight()).x()
+    assert path_right < loaded_positions[0].x()
+
+    viewer.dataset_info_label.setText("Total 2,448 | Active 2,440 | Sel 256 | Rm 8 | Bad 100")
+    viewer.dataset_pills_strip.set_pills(
+        [
+            ("Total 2,448", palette.TEXT_PRIMARY, palette.SURFACE_SUBTLE, palette.BORDER_SUBTLE),
+            ("Active 2,440", palette.ACCENT_PRESSED, palette.ACCENT_SOFT, palette.ACCENT_BORDER),
+            ("Sel 256", "#C2410C", "#FFF4E6", "#FED7AA"),
+            ("Rm 8", palette.WARNING, palette.WARNING_SOFT, palette.WARNING_BORDER),
+            ("Bad 100", palette.DANGER, palette.DANGER_SOFT, palette.DANGER_BORDER),
+        ]
+    )
+    viewer._sync_status_counter_separators()
     for badge in ("dot", 123, None):
         viewer._show_validation_badge(badge)
         QApplication.processEvents()
-        assert positions() == initial
-        assert viewer.dataset_info_label.width() >= viewer.dataset_info_label.sizeHint().width()
+        assert positions() == loaded_positions
+        pills_left = viewer.dataset_pills_strip.mapTo(viewer, viewer.dataset_pills_strip.rect().topLeft()).x()
+        assert loaded_positions[-1].x() + viewer.validation_button.width() < pills_left
+        assert viewer.dataset_pills_strip.width() >= viewer.dataset_pills_strip.sizeHint().width()
+        if badge is None:
+            assert viewer._validation_badge_slot.isHidden()
+        else:
+            assert not viewer._validation_badge_slot.isHidden()
+            slot_left = viewer._validation_badge_slot.mapTo(
+                viewer, viewer._validation_badge_slot.rect().topLeft()
+            ).x()
+            val_right = loaded_positions[-1].x() + viewer.validation_button.width()
+            assert 0 <= slot_left - val_right <= 4
 
 
 def test_viewer_elides_only_the_file_name(viewer):

@@ -25,6 +25,7 @@ __all__ = [
     "_get_color",
     "migrate_plot_palette",
     "mkPen",
+    "resolve_default_scatter_style",
 ]
 
 
@@ -215,6 +216,45 @@ class ModelTypeIcon(Base):
     """Static resource paths used for model type icons."""
 
     NEP = ":/images/src/images/gpumd_new.png"
+
+
+def resolve_default_scatter_style(
+    brush,
+    pen,
+    *,
+    default_face_alpha: float = palette.PLOT_DEFAULT_FACE_ALPHA,
+    default_edge_width: float = 0.9,
+):
+    """Derive translucent scientific marker fill when face settings are untouched.
+
+    When the user has not customized ``marker_face_color`` (still ``#FFFFFF``)
+    and ``marker_face_alpha`` is ``0``, return a translucent fill derived from
+    the edge colour (alpha ``0.22``) paired with a crisp thin outline
+    (``0.9`` px). Any user-customized face colour, non-zero face alpha, or
+    custom dataset pen/brush is preserved untouched.
+    """
+    if not isinstance(brush, QBrush) or not isinstance(pen, QPen):
+        return brush, pen
+
+    face_color = brush.color()
+    if (
+        face_color.alpha() == 0
+        and face_color.name().upper() == palette.PLOT_MARKER_FACE.upper()
+    ):
+        edge_color = pen.color()
+        fill_color = QColor(edge_color)
+        fill_color.setAlpha(int(round(max(0.0, min(1.0, float(default_face_alpha))) * 255)))
+        resolved_brush = QBrush(fill_color)
+        resolved_pen = QPen(pen)
+        default_pen = getattr(Pens, "Default", None)
+        if pen is default_pen or (
+            default_pen is not None
+            and abs(float(pen.widthF() or pen.width()) - float(default_pen.widthF() or default_pen.width())) < 1e-6
+        ):
+            resolved_pen.setWidthF(float(default_edge_width))
+        return resolved_brush, resolved_pen
+
+    return brush, pen
 
 
 # Initialize pens/brushes on import

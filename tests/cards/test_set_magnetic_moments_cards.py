@@ -4,7 +4,7 @@ import json
 import tempfile
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QSpinBox
+from PySide6.QtWidgets import QDoubleSpinBox
 
 from NepTrainKit.core.io.importers import import_structures
 from NepTrainKit.core.magnetism import parse_magmom_map_any
@@ -47,12 +47,25 @@ class TestSetMagneticMomentsCards(MagnetismCardTest):
         self.assertEqual(restored.format_combo.currentText(), "Non-collinear (vector)")
         self.assertEqual(restored.map_edit.text(), "Fe:2.5")
 
-    def test_set_magnetic_moments_reference_axis_uses_compact_integer_inputs(self):
+    def test_set_magnetic_moments_reference_axis_preserves_float_inputs(self):
         card = SetMagneticMomentsCard()
 
-        self.assertEqual(card.axis_frame.get_input_value(), [0, 0, 1])
+        self.assertEqual(card.axis_frame.get_input_value(), [0.0, 0.0, 1.0])
         self.assertEqual(card.axis_frame.maximumWidth(), 16777215)
-        self.assertTrue(all(isinstance(control, QSpinBox) for control in card.axis_frame.object_list))
+        self.assertTrue(
+            all(
+                isinstance(control, QDoubleSpinBox) and control.decimals() >= 4
+                for control in card.axis_frame.object_list
+            )
+        )
+
+        for axis in ([0.4, 0.4, 0.0], [0.7071, 0.7071, 0.0], [1.0, 2.0, 3.0]):
+            card.set_params(SetMagneticMomentsParams(axis=axis))
+            np.testing.assert_allclose(card.get_params().axis, axis, atol=1e-4)
+
+            restored = SetMagneticMomentsCard()
+            restored.from_dict(card.to_dict())
+            np.testing.assert_allclose(restored.get_params().axis, axis, atol=1e-4)
 
     def test_set_magnetic_moments_element_picker_adds_validated_row(self):
         card = SetMagneticMomentsCard()

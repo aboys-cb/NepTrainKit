@@ -557,6 +557,99 @@ class TestCardCatalogAndCli:
             for field_name in choices:
                 assert field_name in fields_by_params[params_name], f"Unknown choice field: {params_name}.{field_name}"
 
+    def test_literal_ssot_choices_and_no_duplicate_static_metadata(self):
+        import dataclasses
+        import importlib
+        import typing
+
+        from NepTrainKit.core.cards.params import (
+            _PARAMS_CHOICES_METADATA,
+            extract_literal_choices,
+            get_params_choices_metadata,
+        )
+
+        catalog = build_card_catalog()
+        by_class = {item["card_class"]: item for item in catalog["cards"]}
+
+        # Static choice overrides must never duplicate fields already annotated with Literal.
+        assert set(_PARAMS_CHOICES_METADATA) == {"CellStrainParams"}
+        assert set(_PARAMS_CHOICES_METADATA["CellStrainParams"]) == {"axes"}
+
+        literal_field_count = 0
+        for card_class, (_om, _on, params_mod, params_name, _kind) in CARD_REGISTRY.items():
+            params_cls = getattr(importlib.import_module(params_mod), params_name)
+            hints = typing.get_type_hints(params_cls)
+            catalog_fields = {f["name"]: f for f in by_class[card_class]["fields"]}
+            resolved_choices = get_params_choices_metadata(params_cls)
+
+            for dc_field in dataclasses.fields(params_cls):
+                lit_choices = extract_literal_choices(hints.get(dc_field.name, dc_field.type))
+                if lit_choices is not None:
+                    literal_field_count += 1
+                    assert dc_field.name not in _PARAMS_CHOICES_METADATA.get(params_name, {})
+                    assert catalog_fields[dc_field.name]["choices"] == list(lit_choices)
+                    assert resolved_choices[dc_field.name] == lit_choices
+
+        assert literal_field_count >= 65
+
+        # Spot-check Optional[Literal[...]] and newly added torsion pair bounds.
+        soc_fields = {f["name"]: f for f in by_class["SOCTextureResponseCard"]["fields"]}
+        assert soc_fields["q_definition"]["choices"] == [
+            "Cell reciprocal vector",
+            "Cartesian vector",
+        ]
+        assert soc_fields["q_definition"]["default"] is None
+
+        organic_fields = {f["name"]: f for f in by_class["OrganicMolConfigPBCCard"]["fields"]}
+        assert organic_fields["pbc_mode"]["choices"] == ["auto", "yes", "no"]
+        assert organic_fields["torsion_range_deg"]["bounds"] == {
+            "kind": "pair",
+            "length": 2,
+            "ordered": True,
+        }
+
+    def test_catalog_discoverability_and_curated_descriptions_match_ui(self, capsys):
+        from PySide6.QtWidgets import QApplication
+
+        QApplication.instance() or QApplication([])
+        import NepTrainKit.ui.views._card  # noqa: F401
+        from NepTrainKit.core import CardManager
+        from NepTrainKit.core.cards.catalog import NON_DISCOVERABLE_CARDS
+
+        assert NON_DISCOVERABLE_CARDS == frozenset(
+            {"StackingFaultCard", "SpinSpiralCard", "SmallAngleSpinTiltCard"}
+        )
+
+        catalog = build_card_catalog()
+        by_class = {item["card_class"]: item for item in catalog["cards"]}
+        for card_class, entry in by_class.items():
+            assert isinstance(entry["discoverable"], bool)
+            assert entry["description"].strip(), f"{card_class} must have a description"
+            if card_class in NON_DISCOVERABLE_CARDS:
+                assert entry["discoverable"] is False
+            else:
+                assert entry["discoverable"] is True
+
+        # Mirror UI card discoverable flags and CardMetadata.discoverable.
+        for card_class, ui_cls in CardManager.card_info_dict.items():
+            if card_class in by_class:
+                ui_discoverable = bool(getattr(ui_cls, "discoverable", True))
+                assert by_class[card_class]["discoverable"] is ui_discoverable
+                meta = CardManager.get_card_metadata(card_class)
+                assert meta is not None
+                assert meta.discoverable is ui_discoverable
+
+        # Key cross-card contract notes and deprecation guidance.
+        assert "RandomOccupancyCard" in by_class["CompositionSweepCard"]["description"]
+        assert "GroupLabelCard" in by_class["MagneticOrderCard"]["description"]
+        assert "StrictGSFEPathCard" in by_class["StackingFaultCard"]["description"]
+
+        assert run_cli(["cards", "--card", "StackingFaultCard"]) == 0
+        detail_text = capsys.readouterr().out
+        assert detail_text.isascii()
+        assert "discoverable=false" in detail_text
+        assert "StrictGSFEPathCard" in detail_text
+
     def test_main_entry_dispatches_audit_and_cards_and_keeps_gui_default(self, monkeypatch):
         import NepTrainKit.__main__ as entry
 

@@ -6,7 +6,7 @@ import math
 import re
 from dataclasses import dataclass
 from io import StringIO
-from typing import Iterable
+from typing import Iterable, Literal
 
 import numpy as np
 from ase import Atoms
@@ -126,8 +126,8 @@ class LocalSolvationParams:
     solvent_xyz: str = DEFAULT_WATER_XYZ
     structures: int = 1
     solvent_count: int = 6
-    sampling_mode: str = "auto"
-    center_mode: str = "all"
+    sampling_mode: Literal["auto", "general", "water", "ion-water", "loose", "dense"] = "auto"
+    center_mode: Literal["all", "elements", "indices", "z_range"] = "all"
     center_elements: str = ""
     center_indices: str = ""
     z_range: tuple[float, float] = (0.0, 0.0)
@@ -155,10 +155,10 @@ class SolventBoxFillParams:
 
     solvent_xyz: str = DEFAULT_WATER_XYZ
     structures: int = 1
-    count_mode: str = "density"
+    count_mode: Literal["fixed", "density"] = "density"
     solvent_count: int = 100
     density: float = 1.0
-    sampling_mode: str = "general"
+    sampling_mode: Literal["auto", "general", "water", "loose", "dense"] = "general"
     fill_packing: float = 1.0
     min_distance: float = 0.0
     collision_scale: float = 0.0

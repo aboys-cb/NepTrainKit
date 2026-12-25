@@ -15,6 +15,7 @@ from importlib import import_module
 from typing import Any
 
 from .params import (
+    extract_literal_choices,
     get_params_bounds_metadata,
     get_params_choices_metadata,
     has_legacy_migration,
@@ -22,7 +23,9 @@ from .params import (
 
 __all__ = [
     "CARD_CATALOG_SCHEMA_VERSION",
+    "CARD_DESCRIPTION_METADATA",
     "FIELD_UNIT_METADATA",
+    "NON_DISCOVERABLE_CARDS",
     "VALID_CARD_KINDS",
     "build_card_catalog",
     "format_card_catalog_text",
@@ -30,6 +33,177 @@ __all__ = [
 
 CARD_CATALOG_SCHEMA_VERSION = 1
 VALID_CARD_KINDS = ("structure", "dataset", "generator", "group", "fork")
+
+#: Compatibility-only cards hidden from new-card discovery in the UI
+#: (``discoverable = False``); kept loadable for legacy workflows.
+NON_DISCOVERABLE_CARDS: frozenset[str] = frozenset(
+    {
+        "StackingFaultCard",
+        "SpinSpiralCard",
+        "SmallAngleSpinTiltCard",
+    }
+)
+
+#: Curated headless card descriptions and cross-card contract notes keyed by
+#: registered card class name. Kept concise for CLI, MCP, and AI L1 prompts.
+CARD_DESCRIPTION_METADATA: dict[str, str] = {
+    "BainPathCard": (
+        "Generate Bain/tetragonal distortion paths along a selected lattice vector "
+        "(constant volume, shape-volume grid, or free tetragonal axis)."
+    ),
+    "CellScalingCard": (
+        "Generate stochastic lattice length and optional angle perturbations around each input cell."
+    ),
+    "CellStrainCard": (
+        "Scan de-duplicated normal-strain paths/grids along lattice vectors a, b, c "
+        "(supports isotropic, uniaxial, biaxial, triaxial, or unique X/Y/Z axis letters such as 'XY')."
+    ),
+    "CompositionGradientCard": (
+        "Assign a spatial composition transition across equal-count site bins ordered along lattice a, b, or c."
+    ),
+    "CompositionSweepCard": (
+        "Plan unique binary-to-quinary target compositions. Writes Comp(...) tags to Config_type only "
+        "(does not mutate species); pair downstream with RandomOccupancyCard(source='Auto (Comp tag)')."
+    ),
+    "ConditionalReplaceCard": (
+        "Replace matching target atoms inside a Cartesian coordinate condition with specified elements "
+        "using independent random assignment (mode=0) or exact overall ratios (mode=1)."
+    ),
+    "CorrelatedRandomSpinCard": (
+        "Generate spatially correlated non-collinear magnetic moments from an exponential or "
+        "squared-exponential distance covariance field."
+    ),
+    "CrystalPrototypeBuilderCard": (
+        "Generator card (no input needed): build periodic single-element FCC, BCC, HCP, or FCC (111) "
+        "base cells; follow with SuperCellCard when supercell expansion is needed."
+    ),
+    "FPSFilterDataCard": (
+        "Dataset filter: select a representative subset in NEP descriptor space (global, element_set, "
+        "or physics coverage). Set nep_path='bundled:nep89' for portable headless workflows."
+    ),
+    "FiniteCellAlloyOccupancyCard": (
+        "Generate integer-authoritative finite-cell alloy occupancies with optional sublattice site_rules; "
+        "pairs upstream with OrderedAlloyPrototypeCard + SuperCellCard."
+    ),
+    "FoldedHelixCard": (
+        "Assign symmetric clockwise-then-counterclockwise layered helical magnetic moments along a layer axis."
+    ),
+    "GeometryFilterCard": (
+        "Dataset filter: reject empty, non-finite, close-contact, or out-of-range volume/atom or density structures."
+    ),
+    "GroupLabelCard": (
+        "Detect atomic planes along an (hkl) normal and write alternating A/B labels into atoms.arrays['group'] "
+        "for downstream MagneticOrderCard(afm_mode='group_ab'), LocalMagneticResponseCard, doping, or vacancy cards."
+    ),
+    "InsertDefectCard": (
+        "Sample random bulk interstitials (mode=0) or upper-surface adsorbates (mode=1) "
+        "respecting a minimum-distance cutoff."
+    ),
+    "InterfaceLayerMixCard": (
+        "Locate a bilayer interface along a lattice axis and exchange unlike species across adjacent layers "
+        "while preserving total composition."
+    ),
+    "LayerCopyCard": (
+        "Build a multilayer stack along Cartesian z using a surface gap (or legacy translation), "
+        "optionally applying a z-warp to each copied slab."
+    ),
+    "LocalMagneticResponseCard": (
+        "Build complete local spin-rotation (single-spin, atom-pair, group-pair) or moment-magnitude response "
+        "scan groups with manifest lineage. Pair upstream with GroupLabelCard for Group pair canting."
+    ),
+    "LocalSolvationCard": (
+        "Place solvent molecules in a local shell around selected host atoms with collision checks "
+        "and optional flexible solvent conformers."
+    ),
+    "MagneticMomentRotationCard": (
+        "Perturb existing non-zero magnetic moments within an angular cap and optionally scale magnitudes."
+    ),
+    "MagneticOrderCard": (
+        "Generate FM, AFM, and random PM initial spin states from element moments without changing positions "
+        "or species. When afm_mode='group_ab', requires atoms.arrays['group'] (pair upstream with GroupLabelCard)."
+    ),
+    "MagnetoelasticResponseCard": (
+        "Combine a lattice deformation scan (volume, uniaxial, biaxial, symmetric shear, or Bain) "
+        "with a local spin-rotation scan at every lattice point."
+    ),
+    "OrderedAlloyPrototypeCard": (
+        "Generator card (no input needed): build unexpanded A1, A2, A3, L12, B2, or L10 base cells with "
+        "sublattice A/B labels; follow with SuperCellCard and FiniteCellAlloyOccupancyCard."
+    ),
+    "OrganicMolConfigPBCCard": (
+        "Detect rotatable molecular bonds and generate torsion-guarded conformers with optional coordinate noise."
+    ),
+    "PerturbCard": (
+        "Apply random atomic displacements within a uniform or per-element radial distance limit (Å), "
+        "with optional rigid organic-cluster preservation."
+    ),
+    "RandomDopingCard": (
+        "Perform rule-based random atomic substitutions by atomic percent, mass percent, or integer count, "
+        "optionally scoped to existing atoms.arrays['group'] labels."
+    ),
+    "RandomOccupancyCard": (
+        "Assign alloy species to all or grouped sites from a target composition. Pairs upstream with "
+        "CompositionSweepCard when source='Auto (Comp tag)', or uses an explicit manual composition."
+    ),
+    "RandomPackingCard": (
+        "Rebuild all atoms inside each input cell from input or manual integer composition "
+        "under global and pair minimum-distance constraints."
+    ),
+    "RandomSlabCard": (
+        "Cut deterministic surface slabs from a 3D-periodic bulk cell across an explicit Miller-plane list, "
+        "layer-count range, and vacuum range."
+    ),
+    "RandomVacancyCard": (
+        "Remove randomly selected sites using element, optional atoms.arrays['group'], and count rules."
+    ),
+    "SOCTextureResponseCard": (
+        "Build complete global-anisotropy or commensurate finite-q spiral/cycloidal texture response scan "
+        "groups (generating spin directions or rotating existing input moments)."
+    ),
+    "SetMagneticMomentsCard": (
+        "Set or convert magnetic moments into collinear scalar or non-collinear 3D vector form "
+        "from existing moments, an element map, or a constant magnitude."
+    ),
+    "ShearAngleCard": (
+        "Scan lattice alpha, beta, and gamma angle increments while keeping lattice-vector lengths fixed."
+    ),
+    "ShearMatrixCard": (
+        "Scan symmetric strain tensor or simple shear matrix components in Cartesian coordinates."
+    ),
+    "SmallAngleSpinTiltCard": (
+        "Deprecated compatibility card (discoverable=False; use LocalMagneticResponseCard or "
+        "SOCTextureResponseCard instead). Generates deterministic small-angle spin-canting scans."
+    ),
+    "SolventBoxFillCard": (
+        "Fill an existing periodic cell with solvent molecules by fixed count or nominal pure-solvent density "
+        "while rejecting short contacts."
+    ),
+    "SpinDisorderCard": (
+        "For each requested fraction, randomly flip, randomize, or cone-deflect existing non-zero magnetic moments."
+    ),
+    "SpinSpiralCard": (
+        "Deprecated compatibility card (discoverable=False; use SOCTextureResponseCard instead). "
+        "Assigns 1D helical or conical spiral magnetic moments."
+    ),
+    "StackingFaultCard": (
+        "Deprecated compatibility card (discoverable=False; use StrictGSFEPathCard instead). "
+        "Shifts one side of a projected cut along an automatic direction; retained only for legacy workflows."
+    ),
+    "StrictGSFEPathCard": (
+        "Shift atoms above an interlayer cut along an explicit in-plane slip_uvw direction on plane_hkl "
+        "to generate an unrelaxed generalized stacking-fault energy (GSFE) path."
+    ),
+    "SuperCellCard": (
+        "Expand input cells along lattice vectors by explicit factors (scale), target lengths (cell), "
+        "or an atom budget (max_atoms). Prefer output_mode='single' unless intentionally enumerating sizes."
+    ),
+    "VacancyDefectCard": (
+        "Delete randomly sampled sites across all elements using an overall vacancy count or fraction."
+    ),
+    "VibrationModePerturbCard": (
+        "Displace structures along stored vibrational/phonon modes using random sampling or an explicit coefficient table."
+    ),
+}
 
 #: Physical-unit metadata keyed by ``(params_class_name, field_name)``.
 #: Dimensionless counts, flags, fractions, and ratios intentionally stay ``None``.
@@ -124,6 +298,7 @@ _CONTAINER_SPECS: dict[str, dict[str, Any]] = {
         "kind": "group",
         "requires_input": None,
         "is_container": True,
+        "discoverable": True,
         "params_class": None,
         "supports_legacy_migration": False,
         "description": (
@@ -156,6 +331,7 @@ _CONTAINER_SPECS: dict[str, dict[str, Any]] = {
         "kind": "fork",
         "requires_input": None,
         "is_container": True,
+        "discoverable": True,
         "params_class": None,
         "supports_legacy_migration": False,
         "description": (
@@ -197,20 +373,10 @@ def _json_value(value: Any) -> Any:
 
 
 def _extract_literal_choices(hint: Any) -> list[Any] | None:
-    origin = typing.get_origin(hint)
-    if origin is typing.Literal:
-        return [_json_value(option) for option in typing.get_args(hint)]
-    if origin in (typing.Union, types.UnionType):
-        collected: list[Any] = []
-        for arg in typing.get_args(hint):
-            if arg is type(None):
-                continue
-            sub = _extract_literal_choices(arg)
-            if sub is None:
-                return None
-            collected.extend(sub)
-        return collected or None
-    return None
+    extracted = extract_literal_choices(hint)
+    if extracted is None:
+        return None
+    return [_json_value(option) for option in extracted]
 
 
 def _format_type_hint(hint: Any) -> str:
@@ -320,9 +486,10 @@ def _describe_registered_card(
         "kind": kind,
         "requires_input": kind != "generator",
         "is_container": False,
+        "discoverable": card_class not in NON_DISCOVERABLE_CARDS,
         "params_class": params_name,
         "supports_legacy_migration": has_legacy_migration(params_name),
-        "description": _first_doc_line(params_type),
+        "description": CARD_DESCRIPTION_METADATA.get(card_class) or _first_doc_line(params_type),
         "fields": field_entries,
     }
 
@@ -483,14 +650,20 @@ def format_card_catalog_text(
         lines.append("")
         req = item.get("requires_input")
         req_text = "depends-on-children" if req is None else str(bool(req)).lower()
+        disc_suffix = (
+            "  discoverable=false"
+            if item.get("discoverable") is False
+            else ""
+        )
         lines.append(
             f"{item['card_class']}  kind={item['kind']}  "
             f"requires_input={req_text}  "
             f"params={item.get('params_class') or '-'}  "
             f"legacy_migration={str(bool(item.get('supports_legacy_migration'))).lower()}"
+            f"{disc_suffix}"
         )
         if item.get("description"):
-            lines.append(f"  {item['description']}")
+            lines.append(f"  {_ascii_unit(str(item['description']))}")
         for field_info in item.get("fields", ()):
             extras: list[str] = []
             if field_info.get("required"):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from loguru import logger
 from PySide6.QtCore import QCoreApplication
 
 
@@ -267,5 +268,43 @@ def set_combo_value(combo, value: object) -> None:
     index = combo.findData(text)
     if index >= 0:
         combo.setCurrentIndex(index)
-    else:
-        combo.setCurrentText(text)
+        return
+
+    text_index = combo.findText(text)
+    if text_index >= 0:
+        combo.setCurrentIndex(text_index)
+        return
+
+    normalized = text.strip().casefold()
+    if normalized:
+        data_matches = [
+            idx
+            for idx in range(combo.count())
+            if (item_data := combo.itemData(idx)) is not None
+            and str(item_data).strip().casefold() == normalized
+        ]
+        if len(data_matches) == 1:
+            combo.setCurrentIndex(data_matches[0])
+            return
+
+        text_matches = [
+            idx
+            for idx in range(combo.count())
+            if str(combo.itemText(idx)).strip().casefold() == normalized
+        ]
+        if len(text_matches) == 1:
+            combo.setCurrentIndex(text_matches[0])
+            return
+
+    combo_name = combo.objectName() or type(combo).__name__
+    available = [
+        combo.itemData(idx) if combo.itemData(idx) is not None else combo.itemText(idx)
+        for idx in range(combo.count())
+    ]
+    logger.warning(
+        "set_combo_value: value {!r} did not match any item in {} (available={})",
+        value,
+        combo_name,
+        available,
+    )
+    combo.setCurrentText(text)

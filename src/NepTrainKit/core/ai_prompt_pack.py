@@ -79,7 +79,6 @@ CARD_FOCUS_GROUPS: dict[str, tuple[str, ...]] = {
         "RandomVacancyCard",
         "InsertDefectCard",
         "RandomSlabCard",
-        "StackingFaultCard",
         "StrictGSFEPathCard",
         "LayerCopyCard",
         "GroupLabelCard",
@@ -342,8 +341,7 @@ _CARD_SPECIFIC_KEYWORDS: dict[str, tuple[str, ...]] = {
     "RandomVacancyCard": ("vacancy", "vacancies", "空位"),
     "InsertDefectCard": ("interstitial", "adsorb", "adsorbate", "间隙", "吸附"),
     "RandomSlabCard": ("slab", "surface", "miller", "hkl", "表面", "切面"),
-    "StackingFaultCard": ("stacking fault", "层错"),
-    "StrictGSFEPathCard": ("gsfe", "slip", "滑移", "广义层错"),
+    "StrictGSFEPathCard": ("stacking fault", "gsfe", "slip", "层错", "滑移", "广义层错"),
     "LayerCopyCard": ("multilayer", "warp", "bilayer", "stack", "多层", "堆叠"),
     "GroupLabelCard": ("afm", "layer", "sublattice", "group", "分层", "反铁磁"),
     "SetMagneticMomentsCard": ("magmom", "initialize spin", "moment", "磁矩", "初始化自旋"),
@@ -608,7 +606,11 @@ def select_relevant_cards(
     covering every likely prerequisite and domain card.
     """
     limit = max(1, int(max_cards))
+    goal_text = str(goal or "").strip()
+    goal_lower = goal_text.lower()
     all_known = set(CARD_REGISTRY) | set(CONTAINER_CARDS)
+    if "stackingfaultcard" not in goal_lower:
+        all_known.discard("StackingFaultCard")
     scores: dict[str, float] = {name: 0.0 for name in all_known}
 
     def boost(card_name: str, delta: float) -> None:
@@ -634,8 +636,6 @@ def select_relevant_cards(
         boost_group(group_name, 30.0, top_delta=8.0)
 
     # 2. User goal text matching (direct card names + group/card keywords).
-    goal_text = str(goal or "").strip()
-    goal_lower = goal_text.lower()
     if goal_lower:
         for card_name in all_known:
             if card_name.lower() in goal_lower:

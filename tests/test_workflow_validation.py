@@ -230,7 +230,37 @@ class TestEarlyParamAndBoundsValidation:
             ("RandomSlabCard", {"hkl_list": [[0, 0, 0]]}),
             ("RandomSlabCard", {"layer_range": [6, 3, 1]}),
             ("CrystalPrototypeBuilderCard", {"a_range": [-1.0, 2.0, 0.5]}),
+            ("CrystalPrototypeBuilderCard", {"lattice": "sc"}),
             ("MagneticOrderCard", {"axis": [0.0, 0.0, 0.0]}),
+            ("MagneticOrderCard", {"afm_mode": "diagonal"}),
+            ("MagneticOrderCard", {"afm_kvec": "211"}),
+            ("SetMagneticMomentsCard", {"format": "tensor"}),
+            ("SetMagneticMomentsCard", {"source": "magic"}),
+            ("SpinSpiralCard", {"chirality": "sideways"}),
+            ("SmallAngleSpinTiltCard", {"bond_filter_mode": "Diagonal"}),
+            ("SpinDisorderCard", {"mode": "shuffle"}),
+            ("CorrelatedRandomSpinCard", {"correlation_kernel": "matern"}),
+            ("FoldedHelixCard", {"sequence_mode": "zigzag"}),
+            ("LocalMagneticResponseCard", {"response_kind": "quadrupole"}),
+            ("SOCTextureResponseCard", {"q_definition": "invalid_units"}),
+            ("MagnetoelasticResponseCard", {"bain_axis": "w"}),
+            ("CompositionSweepCard", {"method": "MonteCarlo"}),
+            ("OrderedAlloyPrototypeCard", {"prototype": "D03"}),
+            ("CompositionGradientCard", {"axis": "w"}),
+            ("RandomOccupancyCard", {"mode": "exact"}),
+            ("ConditionalReplaceCard", {"mode": 2}),
+            ("InterfaceLayerMixCard", {"pair_distribution": "weighted"}),
+            ("StrictGSFEPathCard", {"cut_mode": "random"}),
+            ("InsertDefectCard", {"axis": "w"}),
+            ("LocalSolvationCard", {"center_mode": "random"}),
+            ("SolventBoxFillCard", {"count_mode": "molarity"}),
+            ("LayerCopyCard", {"distance_mode": "overlap"}),
+            ("VibrationModePerturbCard", {"distribution": "cauchy"}),
+            ("GroupLabelCard", {"miller_index": "210"}),
+            ("OrganicMolConfigPBCCard", {"pbc_mode": "maybe"}),
+            ("OrganicMolConfigPBCCard", {"torsion_range_deg": [60.0, -60.0]}),
+            ("RandomPackingCard", {"composition_mode": "auto"}),
+            ("CellScalingCard", {"engine_type": 2}),
             ("GeometryFilterCard", {"min_density": 5.0, "max_density": 2.0}),
         ],
     )
@@ -240,6 +270,157 @@ class TestEarlyParamAndBoundsValidation:
         assert report.valid is False, f"expected failure for {card_class} with {params}"
         with pytest.raises((WorkflowError, UnsupportedCardFormatError)):
             load_workflow(doc)
+
+    def test_optional_literal_accepts_none_and_choices_and_rejects_invalid(self):
+        from NepTrainKit.core.cards.params import validate_params_bounds
+        from NepTrainKit.core.magnetic_response import TextureMagneticResponseParams
+
+        for q_def in (None, "Cell reciprocal vector", "Cartesian vector"):
+            params = params_from_dict(
+                TextureMagneticResponseParams,
+                {"q_definition": q_def},
+            )
+            assert params.q_definition == q_def
+            assert validate_params_bounds(TextureMagneticResponseParams, params) == []
+            doc = _wf({"class": "SOCTextureResponseCard", "params": {"q_definition": q_def}})
+            assert validate_workflow(doc).valid is True
+
+        with pytest.raises(UnsupportedCardFormatError, match="q_definition"):
+            params_from_dict(TextureMagneticResponseParams, {"q_definition": "bad_q"})
+
+        bad_instance = TextureMagneticResponseParams(q_definition="bad_q")  # type: ignore[arg-type]
+        errors = validate_params_bounds(TextureMagneticResponseParams, bad_instance)
+        assert any("q_definition" in err for err in errors)
+
+    def test_legacy_enum_aliases_normalize_before_literal_coercion(self):
+        from NepTrainKit.core.cards.alloy import (
+            CompositionGradientParams,
+            CompositionSweepParams,
+            OrderedAlloyPrototypeParams,
+        )
+        from NepTrainKit.core.cards.magnetism import (
+            CorrelatedRandomSpinParams,
+            SetMagneticMomentsParams,
+            SmallAngleSpinTiltParams,
+        )
+        from NepTrainKit.core.cards.structure import GroupLabelParams
+
+        assert params_from_dict(
+            SetMagneticMomentsParams, {"format": "collinear"}
+        ).format == "Collinear (scalar)"
+        assert params_from_dict(
+            SetMagneticMomentsParams, {"format": "noncollinear"}
+        ).format == "Non-collinear (vector)"
+        assert params_from_dict(
+            OrderedAlloyPrototypeParams, {"prototype": "l12"}
+        ).prototype == "L12/A3B"
+        assert params_from_dict(
+            SmallAngleSpinTiltParams, {"bond_filter_mode": "In plane (normal)"}
+        ).bond_filter_mode == "Near plane"
+        assert params_from_dict(
+            CorrelatedRandomSpinParams, {"correlation_kernel": "gaussian"}
+        ).correlation_kernel == "squared_exponential"
+        assert params_from_dict(
+            CompositionGradientParams, {"axis": "z"}
+        ).axis == "c"
+        assert params_from_dict(
+            CompositionSweepParams,
+            {"method": "sobol", "budget_mode": "balance component counts"},
+        ) == CompositionSweepParams(method="Sobol", budget_mode="Equal+Reflow")
+        assert params_from_dict(
+            GroupLabelParams, {"miller_index": " 110 "}
+        ).miller_index == "110"
+
+    def test_fps_filter_card_from_dict_uses_strict_params_deserialization(self):
+        from PySide6.QtCore import QCoreApplication, QEvent
+        from PySide6.QtWidgets import QApplication
+
+        QApplication.instance() or QApplication([])
+        from NepTrainKit.ui.views._card.fps_filter_card import FPSFilterDataCard
+
+        card = FPSFilterDataCard()
+        try:
+            card.from_dict(
+                {
+                    "class": "FPSFilterDataCard",
+                    "check_state": True,
+                    "params": {
+                        "nep_path": "bundled:nep89",
+                        "n_samples": 42,
+                        "min_distance": 0.05,
+                        "backend": "cpu",
+                        "strategy": "physics",
+                    },
+                }
+            )
+            params = card.get_params()
+            assert params.nep_path == "bundled:nep89"
+            assert params.n_samples == 42
+            assert params.min_distance == pytest.approx(0.05)
+            assert params.backend == "cpu"
+            assert params.strategy == "physics"
+
+            with pytest.raises(UnsupportedCardFormatError, match="unknown_fps_key"):
+                card.from_dict(
+                    {
+                        "class": "FPSFilterDataCard",
+                        "check_state": True,
+                        "params": {
+                            "nep_path": "bundled:nep89",
+                            "unknown_fps_key": 1,
+                        },
+                    }
+                )
+
+            with pytest.raises(UnsupportedCardFormatError, match="strategy"):
+                card.from_dict(
+                    {
+                        "class": "FPSFilterDataCard",
+                        "check_state": True,
+                        "params": {
+                            "nep_path": "bundled:nep89",
+                            "strategy": "bogus_strategy",
+                        },
+                    }
+                )
+        finally:
+            card.close()
+            card.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    def test_set_combo_value_fallback_and_warning_on_unmatched(self):
+        from PySide6.QtWidgets import QApplication, QComboBox
+
+        QApplication.instance() or QApplication([])
+        from NepTrainKit.ui.views._card.i18n_utils import set_combo_value
+
+        combo = QComboBox()
+        combo.setObjectName("test_mode_combo")
+        combo.addItem("First Mode", userData="first_key")
+        combo.addItem("Second Mode", userData="second_key")
+
+        with patch("NepTrainKit.ui.views._card.i18n_utils.logger.warning") as mock_warn:
+            set_combo_value(combo, "second_key")
+            assert combo.currentIndex() == 1
+            mock_warn.assert_not_called()
+
+            set_combo_value(combo, "First Mode")
+            assert combo.currentIndex() == 0
+            mock_warn.assert_not_called()
+
+            set_combo_value(combo, "  SECOND_KEY ")
+            assert combo.currentIndex() == 1
+            mock_warn.assert_not_called()
+
+            set_combo_value(combo, " first mode ")
+            assert combo.currentIndex() == 0
+            mock_warn.assert_not_called()
+
+            set_combo_value(combo, "nonexistent_option")
+            mock_warn.assert_called_once()
+            args = mock_warn.call_args.args
+            assert "nonexistent_option" in repr(args)
+            assert "test_mode_combo" in repr(args)
 
 
 class TestContainerStructureValidation:

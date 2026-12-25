@@ -7,7 +7,7 @@ import json
 import math
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from ase import Atoms
@@ -217,14 +217,14 @@ class LayerCopyParams:
     preset_index: int = 1
     dz_expr: str = "0"
     expression_params: str = ""
-    apply_mode: int = 0
+    apply_mode: Literal[0, 1, 2] = 0
     elements: str = ""
     z_range: tuple[float, float] = (-1000000.0, 1000000.0)
     wrap: bool = False
     extend_cell_z: bool = True
     extra_vacuum: float = 0.0
     layers: int = 2
-    distance_mode: str = "surface_gap"
+    distance_mode: Literal["surface_gap", "translation"] = "surface_gap"
     distance: float = 3.35
     max_output_atoms: int = 100_000
 
@@ -533,7 +533,7 @@ class LayerCopyOperation(StructureOperation):
 class VibrationModePerturbParams:
     """Parameters for vibrational-mode perturbations."""
 
-    distribution: int = 0
+    distribution: Literal[0, 1] = 0
     amplitude: float = 0.05
     modes_per_sample: int = 2
     min_frequency: float = 10.0
@@ -542,7 +542,7 @@ class VibrationModePerturbParams:
     exclude_near_zero: bool = True
     use_seed: bool = False
     seed: int = 0
-    sampling_mode: str = "Random"
+    sampling_mode: Literal["Random", "Coefficient table"] = "Random"
     coefficient_table: str = "[[-1], [0], [1]]"
 
 
@@ -737,7 +737,7 @@ class VibrationModePerturbOperation(StructureOperation):
 class GroupLabelParams:
     """Parameters for assigning alternating atomic-layer group labels."""
 
-    miller_index: str = "001"
+    miller_index: Literal["100", "010", "001", "110", "111"] = "001"
     layer_tolerance: float = 0.05
     group_a: str = "A"
     group_b: str = "B"
@@ -883,7 +883,7 @@ class OrganicMolConfigPBCParams:
     torsion_range_deg: tuple[float, float] = (-60.0, 60.0)
     max_torsions_per_conf: int = 1
     gaussian_sigma: float = 0.01
-    pbc_mode: str = "auto"
+    pbc_mode: Literal["auto", "yes", "no"] = "auto"
     local_cutoff: int = 150
     local_subtree: int = 40
     bond_detect_factor: float = 1.15
@@ -1313,7 +1313,7 @@ class RandomPackingParams:
 
     structures: int = 1
     composition: str = ""
-    composition_mode: str = "input"
+    composition_mode: Literal["input", "manual"] = "input"
     min_distance: float = 1.5
     pair_min_distances: str = ""
     max_attempts_per_atom: int = 500
@@ -1760,7 +1760,7 @@ class RandomPackingOperation(StructureOperation):
 class CrystalPrototypeBuilderParams:
     """Parameters for generating simple crystal prototypes."""
 
-    lattice: str = "fcc"
+    lattice: Literal["fcc", "bcc", "hcp", "fcc111"] = "fcc"
     element: str = "Cu"
     a_range: tuple[float, float, float] = (3.6, 3.6, 0.1)
     covera: float = 1.633

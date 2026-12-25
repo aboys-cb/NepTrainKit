@@ -18,6 +18,7 @@ from .core.cards.errors import CardOperationError
 from .core.workflow import (
     WorkflowError,
     WorkflowRun,
+    branch_export_filename,
     load_workflow,
     validate_workflow,
 )
@@ -175,11 +176,34 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     run.add_argument("-o", "--output", help="destination file (default: stdout summary only)")
     run.add_argument(
+        "--output-dir",
+        default=None,
+        metavar="DIR",
+        help=(
+            "write one EXTXYZ file per branch into DIR "
+            "(for --scope branches or an unmerged WorkflowFork)"
+        ),
+    )
+    run.add_argument(
+        "--scope",
+        default=None,
+        choices=("final", "all", "branches"),
+        help="output scope: final (default), all, or branches",
+    )
+    run.add_argument(
         "--card",
         action="append",
         default=None,
         metavar="CLASS",
         help="write only this card's output; repeat for several cards",
+    )
+    run.add_argument(
+        "--stage",
+        action="append",
+        type=int,
+        default=None,
+        metavar="INDEX",
+        help="write only this 1-based stage's output; repeat for several stages",
     )
     run.add_argument(
         "--format",
@@ -288,6 +312,22 @@ def _validate(namespace: argparse.Namespace) -> int:
 
 
 def _run(namespace: argparse.Namespace) -> int:
+    if namespace.scope is not None and (namespace.card or namespace.stage):
+        _fail("--scope cannot be combined with --card or --stage")
+        return 2
+    if namespace.card and namespace.stage:
+        _fail("--card cannot be combined with --stage")
+        return 2
+    if namespace.output_dir and (namespace.card or namespace.stage):
+        _fail("--output-dir cannot be combined with --card or --stage")
+        return 2
+    if namespace.output_dir and namespace.scope == "all":
+        _fail("--output-dir cannot be combined with --scope all")
+        return 2
+    if namespace.stage and any(stage_index < 1 for stage_index in namespace.stage):
+        _fail("--stage indices must be >= 1")
+        return 2
+
     run: WorkflowRun = load_workflow(Path(namespace.workflow))
     requires_input = run.requires_input()
 
@@ -304,20 +344,53 @@ def _run(namespace: argparse.Namespace) -> int:
 
     # Cards pull in NepTrainKit.config, which re-applies the saved level.
     _configure_logging(getattr(namespace, "verbose", False))
-    result = run.run(structures)
 
+    def _on_stage(stage: Any, total_stages: int, elapsed: float) -> None:
+        if namespace.quiet:
+            return
+        if namespace.verbose or total_stages > 1 or elapsed >= 1.0:
+            print(
+                f"[{stage.index}/{total_stages}] {stage.card_class}: "
+                f"{stage.input_count} in, {len(stage)} out ({elapsed:.2f}s)",
+                file=sys.stderr,
+                flush=True,
+            )
+
+    result = run.run(structures, on_stage=_on_stage)
+
+    scope = namespace.scope or "final"
     if namespace.card:
         selected: list[Any] = []
         for card_class in namespace.card:
             selected.extend(result.outputs(card_class))
+    elif namespace.stage:
+        selected = []
+        for stage_index in namespace.stage:
+            selected.extend(result.outputs(index=stage_index))
     else:
-        selected = result.all()
+        selected = result.select(scope)
 
+    written_paths: list[str] = []
     if namespace.output:
         _write_structures(namespace.output, selected)
+        written_paths.append(namespace.output)
+
+    if namespace.output_dir:
+        if not result.branch_outputs:
+            raise WorkflowError(
+                "--output-dir requires a workflow ending in a WorkflowFork with enabled branches"
+            )
+        out_dir = Path(namespace.output_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        used_names: set[str] = set()
+        for branch in result.branch_outputs:
+            filename = branch_export_filename(branch.name, branch.branch_id, used_names)
+            branch_path = out_dir / filename
+            _write_structures(str(branch_path), branch.structures)
+            written_paths.append(str(branch_path))
 
     if not namespace.quiet:
-        _print_summary(result, len(structures), len(selected), namespace.output)
+        _print_summary(result, len(structures), len(selected), written_paths)
     return 0
 
 
@@ -325,7 +398,7 @@ def _print_summary(
     result: Any,
     input_count: int,
     output_count: int,
-    destination: str | None,
+    destinations: str | list[str] | None,
 ) -> None:
     """Print one alignment-friendly row per card, then the totals.
 
@@ -340,14 +413,47 @@ def _print_summary(
             f"{output.input_count:>6} in  {len(output):>6} out"
         )
     print(f"total: {input_count} in, {output_count} out")
-    if destination:
+    if isinstance(destinations, str):
+        destinations = [destinations]
+    for destination in destinations or []:
         print(f"written: {destination}")
 
 
 def _read_structures(path: str) -> list[Any]:
+    import re
+
+    import numpy as np
+    from ase import Atom
     from ase.io import read
 
-    return list(read(path, index=":"))
+    from .config import Config
+    from .core.config_type import append_config_tag
+    from .core.structure import sanitize_ase_atoms_info
+
+    raw_atoms = list(read(path, index=":"))
+    default_cfg = str(Config.get("widget", "default_config_type", "neptrainkit") or "neptrainkit")
+    structures: list[Any] = []
+    for atom in raw_atoms:
+        if isinstance(atom, Atom):
+            continue
+        sanitize_ase_atoms_info(atom)
+        if "config_type" in atom.info:
+            atom.info["Config_type"] = atom.info["config_type"]
+            del atom.info["config_type"]
+        raw_cfg = atom.info.get("Config_type", default_cfg)
+        if isinstance(raw_cfg, np.ndarray):
+            tokens = [str(x) for x in raw_cfg.tolist() if str(x).strip()]
+        elif isinstance(raw_cfg, (list, tuple, set)):
+            tokens = [str(x) for x in raw_cfg if str(x).strip()]
+        else:
+            tokens = [t for t in re.split(r"[|\s]+", str(raw_cfg).strip()) if t]
+        atom.info["Config_type"] = ""
+        for token in tokens:
+            append_config_tag(atom, token)
+        if not atom.info.get("Config_type"):
+            atom.info["Config_type"] = default_cfg
+        structures.append(atom)
+    return structures
 
 
 def _write_structures(path: str, structures: list[Any]) -> None:

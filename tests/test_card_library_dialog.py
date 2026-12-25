@@ -456,17 +456,26 @@ class TestCardLibraryDialog(unittest.TestCase):
     def test_console_exposes_selected_output_handoff_action(self):
         console = ConsoleWidget()
         requests = []
+        all_requests = []
         console.viewOutputSignal.connect(lambda: requests.append(True))
+        console.viewAllOutputsSignal.connect(lambda: all_requests.append(True))
 
         self.assertFalse(console.view_output_button.isEnabled())
-        self.assertEqual(console.view_output_button.text(), "View all outputs")
+        self.assertFalse(console.view_all_outputs_action.isEnabled())
+        self.assertFalse(console.view_output_menu_button.isEnabled())
+        self.assertEqual(console.view_output_button.text(), "View final output")
         self.assertEqual(
-            console.view_output_action.text(), "View all outputs"
+            console.view_output_action.text(), "View final output"
+        )
+        self.assertEqual(
+            console.view_all_outputs_action.text(), "View all stage outputs"
         )
         console.set_output_available(True)
         console.view_output_button.click()
+        console.view_all_outputs_action.trigger()
 
         self.assertEqual(requests, [True])
+        self.assertEqual(all_requests, [True])
 
     def test_console_keeps_output_visible_at_default_chinese_width(self):
         translator = QTranslator(self._app)
@@ -486,7 +495,7 @@ class TestCardLibraryDialog(unittest.TestCase):
             self._app.processEvents()
 
             self.assertTrue(console.view_output_button.isVisible())
-            self.assertEqual(console.view_output_button.text(), "查看全部输出")
+            self.assertEqual(console.view_output_button.text(), "查看最终输出")
             self.assertFalse(console.setting_command.moreButton.isVisible())
         finally:
             self._app.removeTranslator(translator)

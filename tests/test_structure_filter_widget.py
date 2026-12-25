@@ -1453,3 +1453,131 @@ def test_numeric_filter_editor_single_and_between_round_trip_and_chip_summary(ba
     assert restored.value_edit.text() == ""
     bar._popup._debounce.stop()
     bar._popup.close()
+
+
+def test_filter_bar_rhythm_and_inline_add_button_polish(bar, qapp):
+    assert bar.height() == 40
+    assert bar.minimumHeight() == 40
+    assert bar.maximumHeight() == 40
+    margins = bar.layout().contentsMargins()
+    assert (margins.left(), margins.top(), margins.right(), margins.bottom()) == (10, 4, 8, 4)
+    assert bar.layout().spacing() == 8
+    assert bar.chip_layout.spacing() == 6
+
+    bar.set_spec(_spec(_condition("tag", FilterField.CONFIG_TYPE, "surface")))
+    qapp.processEvents()
+    assert bar.inline_add_button is not None
+    assert (bar.inline_add_button.width(), bar.inline_add_button.height()) == (28, 28)
+    light_qss = bar.inline_add_button.property("lightCustomQss") or ""
+    dark_qss = bar.inline_add_button.property("darkCustomQss") or ""
+    assert "border: 1px solid #CBD5E1" in light_qss
+    assert "background: #FFFFFF" in light_qss
+    assert "dashed" not in light_qss
+    assert "border: 1px solid #4B5563" in dark_qss
+    assert "background: #2F3237" in dark_qss
+
+
+def test_closing_popup_prunes_blank_draft_rows_without_leaving_incomplete_chip(bar, qapp):
+    # Case 1: Opening from empty bar and switching to Elements without typing leaves no ghost chip.
+    entry = bar.chip_layout.itemAt(0).widget()
+    entry.click()
+    qapp.processEvents()
+    assert bar.editor_is_open
+    assert len(bar._popup._rows) == 1
+    _choose(bar._popup._rows[0].field_combo, FilterField.ELEMENT_REQUIRED)
+    qapp.processEvents()
+
+    # While editing, the draft row stays alive in the popup, but the bar shows the clean entry button.
+    assert len(bar._popup._rows) == 1
+    assert bar._chips == []
+    assert bar._empty_entry is not None
+    assert bar.chip_layout.itemAt(0).widget() is bar._empty_entry
+
+    # Closing the popup prunes the untouched blank draft row completely.
+    bar._popup.close()
+    qapp.processEvents()
+    assert not bar.editor_is_open
+    assert bar._popup._rows == []
+    assert bar.spec.conditions == ()
+    assert bar._chips == []
+    assert bar._empty_entry is not None
+
+    # Case 2: Filled condition + blank draft row -> blank row pruned on hideEvent, filled row preserved.
+    bar.set_spec(_spec(_condition("tag", FilterField.CONFIG_TYPE, "surface")))
+    bar.open_editor()
+    qapp.processEvents()
+    bar._popup.add_button.click()
+    qapp.processEvents()
+    _choose(bar._popup._rows[-1].field_combo, FilterField.ELEMENT_REQUIRED)
+    qapp.processEvents()
+    assert len(bar._popup._rows) == 2
+    assert len(bar._chips) == 1
+    assert bar.logic_label is None
+    assert all(bar.tr("Incomplete") not in chip.full_text for chip in bar._chips)
+
+    bar._popup._debounce.stop()
+    bar._popup.close()
+    qapp.processEvents()
+    assert len(bar._popup._rows) == 1
+    assert len(bar.spec.conditions) == 1
+    assert bar.spec.conditions[0].text_values == ("surface",)
+    assert len(bar._chips) == 1
+
+    # Case 3: Clicking Done on an untouched blank draft prunes it cleanly without emitting preview.
+    bar.clear_state()
+    previews = []
+    bar.previewRequested.connect(lambda: previews.append(True))
+    bar.open_editor(add_if_empty=True)
+    qapp.processEvents()
+    bar._popup.done_button.click()
+    qapp.processEvents()
+    assert not bar.editor_is_open
+    assert bar._popup._rows == []
+    assert bar.spec.conditions == ()
+    assert bar._chips == []
+    assert previews == []
+
+
+def test_split_apply_button_uses_unified_neutral_style_when_only_menu_enabled(bar, qapp):
+    # Both halves disabled when empty and no selection.
+    assert not bar.apply_button.isEnabled()
+    assert not bar.apply_mode_button.isEnabled()
+    assert bar.apply_mode_button.property("splitTone") == "disabled"
+    apply_light = bar.apply_button.property("lightCustomQss") or ""
+    assert "PrimaryPushButton#structureFilterApplyButton:disabled" in apply_light
+    assert "border-top-right-radius: 0px; border-bottom-right-radius: 0px;" in apply_light
+
+    # Lasso selection with no filter query -> primary disabled, chevron enabled in neutral surface.
+    bar.set_selection_count(6)
+    qapp.processEvents()
+    assert not bar.apply_button.isEnabled()
+    assert bar.apply_mode_button.isEnabled()
+    assert bar.apply_mode_button.property("splitTone") == "neutral"
+    mode_light = bar.apply_mode_button.property("lightCustomQss") or ""
+    mode_dark = bar.apply_mode_button.property("darkCustomQss") or ""
+    assert "#E2E8F0" in mode_light
+    assert "--ThemeColorPrimary" not in mode_light
+    assert "border-top-left-radius: 0px; border-bottom-left-radius: 0px;" in mode_light
+    assert "PrimaryToolButton#structureFilterApplyModeButton:hover" in mode_light
+    assert "PrimaryToolButton#structureFilterApplyModeButton:pressed" in mode_light
+    assert "PrimaryToolButton#structureFilterApplyModeButton:disabled" in mode_light
+    assert "#3A3D42" in mode_dark
+    assert "#CBD5E1" in mode_dark
+
+    # Active filter query enables both halves in cohesive primary accent with translucent divider.
+    bar.set_spec(_spec(_condition("tag", FilterField.CONFIG_TYPE, "surface")))
+    qapp.processEvents()
+    assert bar.apply_button.isEnabled()
+    assert bar.apply_mode_button.isEnabled()
+    assert bar.apply_mode_button.property("splitTone") == "primary"
+    primary_light = bar.apply_mode_button.property("lightCustomQss") or ""
+    assert "--ThemeColorPrimary" in primary_light
+    assert "rgba(255, 255, 255, 0.3)" in primary_light
+
+    # Zero-match result disables primary Select (0) and switches chevron back to neutral surface.
+    bar.set_result(0, 100, 1.0)
+    qapp.processEvents()
+    assert not bar.apply_button.isEnabled()
+    assert bar.apply_mode_button.isEnabled()
+    assert bar.apply_mode_button.property("splitTone") == "neutral"
+    assert "#E2E8F0" in (bar.apply_mode_button.property("lightCustomQss") or "")

@@ -714,3 +714,167 @@ def test_nep_result_plot_widget_real_vispy_fallback_metrics_and_resize(qapp):
     finally:
         widget.close()
         widget.deleteLater()
+
+
+def test_header_bar_polish_proportions_and_narrow_compaction(qapp):
+    header = PlotStageHeaderBar()
+    try:
+        assert header.height() == 40
+        assert header.minimumHeight() == 40
+        assert header.maximumHeight() == 40
+        assert header.minimumSizeHint().height() == 40
+
+        margins = header.layout().contentsMargins()
+        assert (margins.left(), margins.top(), margins.right(), margins.bottom()) == (14, 0, 12, 0)
+        assert header.layout().spacing() == 8
+        assert header.metrics_container.layout().spacing() == 6
+
+        for chip in (header.rmse_chip, header.mae_chip, header.r2_chip):
+            assert "padding: 2px 8px;" in chip.styleSheet()
+            assert "border-radius: 11px;" in chip.styleSheet()
+
+        for pill in (header.range_mode_control, header.thumbnail_dock_control):
+            assert pill.height() == 28
+            assert not pill.is_compact()
+            pill_margins = pill.layout().contentsMargins()
+            assert (
+                pill_margins.left(),
+                pill_margins.top(),
+                pill_margins.right(),
+                pill_margins.bottom(),
+            ) == (3, 2, 3, 2)
+            assert pill.layout().spacing() == 3
+            assert "padding: 0 10px;" in pill.styleSheet()
+            assert "border-radius: 7px;" in pill.styleSheet()
+            assert "border-radius: 5px;" in pill.styleSheet()
+            assert "font-size: 11.5px;" in pill.styleSheet()
+            for btn in pill.findChildren(QPushButton):
+                assert btn.height() == 22
+
+        header.update_metrics(
+            {
+                "title": "energy",
+                "display_title": "energy",
+                "unit": "eV/atom",
+                "parity": True,
+                "has_metrics": True,
+                "rmse_text": "1.42 meV/atom",
+                "mae_text": "0.95 meV/atom",
+                "r2_text": "0.9998",
+            }
+        )
+        header.resize(400, 40)
+        header.show()
+        qapp.processEvents()
+        assert header.range_mode_control.is_compact()
+        assert header.thumbnail_dock_control.is_compact()
+        assert header.layout().sizeHint().width() <= 400
+
+        header.resize(1000, 40)
+        qapp.processEvents()
+        assert not header.range_mode_control.is_compact()
+        assert not header.thumbnail_dock_control.is_compact()
+        assert not header.unit_label.isHidden()
+        assert not header.rmse_chip.isHidden()
+        assert not header.mae_chip.isHidden()
+        assert not header.r2_chip.isHidden()
+    finally:
+        header.close()
+        header.deleteLater()
+
+
+def test_outlier_callout_pill_default_inset_and_height(qapp):
+    host = QWidget()
+    host.resize(720, 480)
+    pill = OutlierCalloutPill(host)
+    try:
+        assert pill.minimumHeight() == 26
+        assert pill.height() == 26
+        assert "border-radius: 13px;" in pill.styleSheet()
+        assert "padding: 0 12px;" in pill.styleSheet()
+
+        pill.update_summary(
+            {
+                "mode": "smart",
+                "smart_active": True,
+                "outside_points": 12,
+                "smart_outside_points": 12,
+                "outside_structures": 3,
+                "direction": "ne",
+            },
+            has_dataset=True,
+        )
+        assert not pill.isHidden()
+        assert pill.x() == 86
+        assert pill.y() == 26
+        assert pill.height() == 26
+    finally:
+        host.deleteLater()
+
+
+@pytest.mark.parametrize(
+    ("title", "expected_promoted_unit", "expected_small_unit"),
+    [
+        ("energy", "eV/atom", "meV/atom"),
+        ("force", "eV/Å", "meV/Å"),
+        ("virial", "eV/atom", "meV/atom"),
+        ("stress", "GPa", "MPa"),
+        ("mforce", "eV/μB", "meV/μB"),
+        ("spin", "eV/μB", "meV/μB"),
+        ("dipole", "a.u./atom", "m.a.u./atom"),
+    ],
+)
+def test_fallback_metrics_auto_promotes_units_above_one_base_unit(
+    title, expected_promoted_unit, expected_small_unit
+):
+    # Large error (|err| = 2.5 >= 1.0 raw base unit) promotes out of milli-units.
+    large_data = np.array(
+        [[3.5, 1.0], [4.5, 2.0], [5.5, 3.0], [6.5, 4.0]],
+        dtype=np.float64,
+    )
+    large_ds = NepPlotData(large_data, title=title)
+    large_metrics = compute_fallback_dataset_metrics(large_ds)
+    assert large_metrics["has_metrics"] is True
+    assert large_metrics["rmse_text"] == f"2.50 {expected_promoted_unit}"
+    assert large_metrics["mae_text"] == f"2.50 {expected_promoted_unit}"
+
+    # Small error (|err| = 0.025 < 1.0 raw base unit) keeps milli-units.
+    small_data = np.array(
+        [[1.025, 1.0], [2.025, 2.0], [3.025, 3.0], [4.025, 4.0]],
+        dtype=np.float64,
+    )
+    small_ds = NepPlotData(small_data, title=title)
+    small_metrics = compute_fallback_dataset_metrics(small_ds)
+    assert small_metrics["has_metrics"] is True
+    assert expected_small_unit in small_metrics["rmse_text"]
+    assert expected_small_unit in small_metrics["mae_text"]
+
+
+def test_fallback_metrics_avoids_seven_digit_mev_and_handles_mixed_rmse_mae_scales():
+    # Huge energy outlier (~1500 eV/atom would be 1,500,000 meV/atom without promotion).
+    huge_energy = NepPlotData(
+        np.array([[1501.0, 1.0], [1502.0, 2.0], [1503.0, 3.0]], dtype=np.float64),
+        title="energy",
+    )
+    huge_metrics = compute_fallback_dataset_metrics(huge_energy)
+    assert huge_metrics["rmse_text"] == "1500.00 eV/atom"
+    assert huge_metrics["mae_text"] == "1500.00 eV/atom"
+    assert "meV" not in huge_metrics["rmse_text"]
+    assert "meV" not in huge_metrics["mae_text"]
+
+    # Mixed scale: one 2.0 GPa spike pushes RMSE >= 1.0 GPa while MAE stays < 1.0 GPa.
+    mixed_stress = NepPlotData(
+        np.array(
+            [
+                [1.0, 1.0],
+                [2.0, 2.0],
+                [3.0, 3.0],
+                [6.0, 4.0],
+            ],
+            dtype=np.float64,
+        ),
+        title="stress",
+    )
+    mixed_metrics = compute_fallback_dataset_metrics(mixed_stress)
+    assert mixed_metrics["rmse_text"] == "1.00 GPa"
+    assert mixed_metrics["mae_text"] == "500.00 MPa"

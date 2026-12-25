@@ -1140,7 +1140,10 @@ class StructureFilterEditorPopup(QFrame):
 
     def _prune_blank_rows(self, *, emit: bool = True) -> bool:
         """Drop untouched blank draft rows without disturbing filled conditions."""
-        blank_rows = [row for row in self._rows if not _condition_has_value(row.to_condition())]
+        blank_rows = [
+            row for row in self._rows
+            if not row._local_error and not _condition_has_value(row.to_condition())
+        ]
         if not blank_rows:
             return False
         for row in blank_rows:
@@ -1157,6 +1160,20 @@ class StructureFilterEditorPopup(QFrame):
             self.set_estimate(None, None)
         if emit:
             self.specChanged.emit(spec)
+        return True
+
+    def validate_drafts(self, *, report: bool = True) -> bool:
+        """Keep invalid visual inputs editable instead of dropping their empty expressions."""
+        for row in self._rows:
+            if row.enabled_switch.isChecked() and row._local_error:
+                if report:
+                    self._debounce.stop()
+                    self.mark_explicit_preview()
+                    self.set_error(
+                        StructureFilterValidationError("invalid_condition", row._local_error, row.condition_id)
+                    )
+                    self.focus_condition(row.condition_id)
+                return False
         return True
 
     def resizeEvent(self, event):
@@ -1288,6 +1305,8 @@ class StructureFilterEditorPopup(QFrame):
             QTimer.singleShot(0, owner.open_editor)
 
     def _load_preset(self, name: str, *, append: bool = False) -> None:
+        if append and not self.validate_drafts():
+            return
         spec = load_structure_filter_preset(name)
         if spec is None:
             MessageManager.send_warning_message(
@@ -1525,7 +1544,7 @@ class StructureFilterEditorPopup(QFrame):
         if hasattr(self, "_save_preset_action"):
             self._save_preset_action.setEnabled(not spec.is_empty())
         self.specChanged.emit(spec)
-        if spec.is_empty():
+        if spec.is_empty() or not self.validate_drafts(report=False):
             self._debounce.stop()
             self.set_estimate(None, None)
         else:
@@ -1543,6 +1562,8 @@ class StructureFilterEditorPopup(QFrame):
     def _done(self) -> None:
         self._debounce.stop()
         self.mark_explicit_preview()
+        if not self.validate_drafts():
+            return
         self._prune_blank_rows(emit=False)
         spec = self.spec()
         if hasattr(self, "_save_preset_action"):
@@ -1700,7 +1721,7 @@ class StructureFilterBar(QFrame):
         self.apply_button.setObjectName("structureFilterApplyButton")
         self.apply_button.setFixedHeight(28)
         self.apply_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.apply_button.clicked.connect(self._apply_primary)
+        self.apply_button.clicked.connect(lambda: self._emit_apply_mode("replace"))
         install_fluent_tooltip(self.apply_button)
         apply_layout.addWidget(self.apply_button)
 
@@ -1722,11 +1743,18 @@ class StructureFilterBar(QFrame):
     def spec(self) -> StructureFilterSpec:
         return self._spec
 
-    def _request_preview(self) -> None:
+    def _prepare_filter_action(self) -> bool:
         self._bar_debounce.stop()
         self._popup._debounce.stop()
         self._popup.mark_explicit_preview()
-        self.previewRequested.emit()
+        if not self._popup.validate_drafts():
+            self.open_editor()
+            return False
+        return True
+
+    def _request_preview(self) -> None:
+        if self._prepare_filter_action():
+            self.previewRequested.emit()
 
     def _on_bar_auto_preview(self) -> None:
         if self._spec.is_empty():
@@ -1738,18 +1766,9 @@ class StructureFilterBar(QFrame):
         self._bar_debounce.stop()
         self.previewRequested.emit()
 
-    def _apply_primary(self) -> None:
-        self._bar_debounce.stop()
-        self._popup._debounce.stop()
-        self._popup.mark_explicit_preview()
-        self.applyRequested.emit("replace")
-
     def _emit_apply_mode(self, mode: str) -> None:
-        if mode != "clear":
-            self._bar_debounce.stop()
-            self._popup._debounce.stop()
-            self._popup.mark_explicit_preview()
-        self.applyRequested.emit(mode)
+        if mode == "clear" or self._prepare_filter_action():
+            self.applyRequested.emit(mode)
 
     @property
     def editor_is_open(self) -> bool:
@@ -1808,7 +1827,7 @@ class StructureFilterBar(QFrame):
     def _submit_quick_filter(self) -> None:
         """Parse and append a quick-add condition, select matches, and close the popup."""
         text = self.quick_filter_edit.text().strip()
-        if not text:
+        if not text or not self._prepare_filter_action():
             return
         condition = parse_quick_filter_input(text)
         kept = tuple(existing for existing in self._spec.conditions if _condition_has_value(existing))
@@ -1816,9 +1835,6 @@ class StructureFilterBar(QFrame):
         self.quick_filter_edit.blockSignals(True)
         self.quick_filter_edit.clear()
         self.quick_filter_edit.blockSignals(False)
-        self._bar_debounce.stop()
-        self._popup._debounce.stop()
-        self._popup.mark_explicit_preview()
         self._apply_spec(spec, sync_popup=True, auto_preview=False)
         self.quickFilterSubmitted.emit(text)
         self.applyRequested.emit("replace")
@@ -1885,7 +1901,8 @@ class StructureFilterBar(QFrame):
         self._refresh()
 
     def open_editor(self, condition_id: str | None = None, *, add_if_empty: bool = False) -> None:
-        self._popup.set_spec(self._spec)
+        if self._popup.spec() != self._spec:
+            self._popup.set_spec(self._spec)
         self._popup.refresh_presets()
         if add_if_empty and not self._spec.conditions:
             self._popup.add_condition()
@@ -1947,6 +1964,8 @@ class StructureFilterBar(QFrame):
 
     def _toggle_logic(self) -> None:
         """Toggle FilterLogic.ALL <-> FilterLogic.ANY inline without opening the popup."""
+        if not self._prepare_filter_action():
+            return
         next_logic = FilterLogic.ANY if self._spec.logic == FilterLogic.ALL else FilterLogic.ALL
         self.set_spec(StructureFilterSpec(conditions=self._spec.conditions, logic=next_logic))
 
@@ -2136,6 +2155,8 @@ class StructureFilterBar(QFrame):
         QTimer.singleShot(0, lambda: self._update_chip_overflow(revision))
 
     def _remove_condition(self, condition_id: str) -> None:
+        if not self._prepare_filter_action():
+            return
         self.set_spec(
             StructureFilterSpec(
                 conditions=tuple(

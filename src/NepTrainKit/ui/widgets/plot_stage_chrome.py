@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from NepTrainKit import palette
+from NepTrainKit.ui.canvas.sampling import plot_sample_indices
 
 
 def _monospace_font_family() -> str:
@@ -741,8 +742,8 @@ class PlotStageHeaderBar(QFrame):
                 title_text = default_title
             else:
                 title_text = raw_display_title.strip()
-            unit_text = raw_unit.strip() or default_unit
-            return title_text, unit_text
+            # The error badges can use milli-units while the axes stay in base units.
+            return title_text, default_unit
 
         title_text = _humanize_plot_title(raw_title, raw_display_title)
         return title_text, raw_unit.strip()
@@ -1237,14 +1238,6 @@ def _fallback_data_range(
     return [xmin - xpad, xmax + xpad], [ymin - ypad, ymax + ypad]
 
 
-def _index_set_signature(indices: set[int]) -> tuple[int, int, int, int]:
-    """Build a fast deterministic content signature for a structure-index set."""
-    n = len(indices)
-    if n == 0:
-        return (0, 0, 0, 0)
-    return (n, min(indices), max(indices), sum(indices))
-
-
 def _extract_positions_for_structure_indices(dataset: Any, indices: set[int]) -> np.ndarray:
     """Extract ``(M, 2)`` coordinates for ``indices`` from a dataset without VisPy cache."""
     if dataset is None or not indices:
@@ -1392,10 +1385,10 @@ def _build_fallback_spark_payloads(canvas: Any) -> list[dict[str, Any]]:
     raw_struct_idx = getattr(canvas, "structure_index", None)
     structure_index = int(raw_struct_idx) if raw_struct_idx is not None else None
     selection_sig = (
-        _index_set_signature(selected),
-        _index_set_signature(search),
-        _index_set_signature(loaded),
-        _index_set_signature(display_reject),
+        frozenset(selected),
+        frozenset(search),
+        frozenset(loaded),
+        frozenset(display_reject),
     )
     overlay_sig = (*selection_sig, structure_index)
 
@@ -1684,15 +1677,11 @@ def _render_base_scatter_qimage(
             painter.end()
         return img
 
-    # Fast strided 2D bincount + smooth 5x5 circular radial kernel rasterizer.
-    step = max(1, n_active // _SPARK_RASTER_SAMPLE_LIMIT)
-    if active_indices is None:
-        sx = x_arr[:n_active:step]
-        sy = y_arr[:n_active:step]
-    else:
-        sampled = act_arr[::step]
-        sx = x_arr[sampled]
-        sy = y_arr[sampled]
+    sampled = plot_sample_indices(n_active, _SPARK_RASTER_SAMPLE_LIMIT)
+    if active_indices is not None:
+        sampled = act_arr[sampled]
+    sx = x_arr[sampled]
+    sy = y_arr[sampled]
 
     mask = (sx > -10000) & np.isfinite(sx) & np.isfinite(sy)
     if not np.any(mask):
@@ -1788,9 +1777,9 @@ def _render_overlay_qimage(
                     painter.drawEllipse(QPointF(float(px), float(py)), 1.8, 1.8)
                 drew_any = True
             else:
-                step = max(1, n_pts // _SPARK_OVERLAY_SAMPLE_LIMIT)
-                ox = np.asarray(pos[::step, 0], dtype=np.float64)
-                oy = np.asarray(pos[::step, 1], dtype=np.float64)
+                sampled = plot_sample_indices(n_pts, _SPARK_OVERLAY_SAMPLE_LIMIT)
+                ox = np.asarray(pos[sampled, 0], dtype=np.float64)
+                oy = np.asarray(pos[sampled, 1], dtype=np.float64)
                 mask = (ox > -10000) & np.isfinite(ox) & np.isfinite(oy)
                 if not np.any(mask):
                     continue
@@ -2124,7 +2113,7 @@ class _SparkScatterView(QWidget):
                                     painter.drawEllipse(center, 3.8, 3.8)
                             else:
                                 if n_cur > _SPARK_CURRENT_DOT_LIMIT:
-                                    idx = np.linspace(0, n_cur - 1, _SPARK_CURRENT_DOT_LIMIT, dtype=np.int64)
+                                    idx = plot_sample_indices(n_cur, _SPARK_CURRENT_DOT_LIMIT)
                                     px_arr = px_arr[idx]
                                     py_arr = py_arr[idx]
                                 painter.setBrush(QBrush(current_color))

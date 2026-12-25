@@ -263,6 +263,21 @@ def test_header_bar_normalizes_scientific_titles_and_units(
         header.deleteLater()
 
 
+def test_header_keeps_axis_units_when_vispy_scales_metric_badges(qapp):
+    from NepTrainKit.ui.canvas.vispy.canvas import DatasetGpuCache
+
+    cache = DatasetGpuCache()
+    header = PlotStageHeaderBar()
+    try:
+        for title, axis, badge in (("energy", "eV/atom", "meV/atom"), ("stress", "GPa", "MPa")):
+            ds = NepPlotData(np.array([[1.01, 1.0], [2.01, 2.0]]), title=title)
+            header.update_metrics(cache.metrics(ds, allow_dataset_formatter=True))
+            assert header.unit_label.text() == axis
+            assert header.rmse_chip.text() == f"RMSE: 10.00 {badge}"
+    finally:
+        header.deleteLater()
+
+
 def test_header_bar_hides_metrics_on_descriptor_and_prediction_only_datasets(qapp):
     header = PlotStageHeaderBar()
     try:
@@ -952,6 +967,43 @@ class _SparkContractMockCanvas(_ContractMockCanvas):
             )
             item.pop("selection_signature", None)
         return payloads
+
+
+def test_spark_rasters_keep_interleaved_components(qapp):
+    from NepTrainKit.ui.widgets import plot_stage_chrome as chrome
+
+    values = np.tile([0.0, 3.0, -3.0], chrome._SPARK_RASTER_SAMPLE_LIMIT)
+    bounds = (-4.0, 4.0)
+    for active in (None, np.arange(values.size, dtype=np.uint32)):
+        image = chrome._render_base_scatter_qimage(values, values, active, bounds, bounds, 101, 101, 1)
+        assert all(image.pixelColor(i, 100 - i).alpha() for i in (13, 50, 88))
+    positions = np.column_stack((values, values))
+    overlay = chrome._render_overlay_qimage([(positions, "#ff0000")], bounds, bounds, 101, 101, 1)
+    assert all(overlay.pixelColor(i, 100 - i).alpha() for i in (13, 50, 88))
+
+
+def test_spark_overlay_refreshes_when_equal_size_search_hits_change(qapp):
+    from NepTrainKit.ui.canvas.vispy.canvas import VispyCanvas
+
+    canvas = VispyCanvas()
+    card = PropertySparkCard(0)
+    try:
+        data = np.column_stack((np.arange(6), np.arange(6))).astype(float)
+        datasets = [NepPlotData(data, title=title) for title in ("energy", "force")]
+        canvas.init_axes(2)
+        canvas.set_nep_result_data(SimpleNamespace(datasets=datasets, select_index=set(), reject_index=set()))
+        canvas.set_main_only_mode(True)
+        canvas.plot_nep_result()
+        for payloads in (canvas.get_spark_card_payloads, lambda: _build_fallback_spark_payloads(canvas)):
+            images = []
+            for ids in ([0, 1, 4, 5], [0, 2, 3, 5]):
+                canvas.set_search_highlight(ids)
+                card.set_payload(payloads()[0])
+                images.append(card.scatter_view.render_overlay_image(108, 108, 1))
+            assert images[0] != images[1]
+    finally:
+        card.deleteLater()
+        canvas.close()
 
 
 def _make_five_property_payloads(active_index: int = 1) -> list[dict]:

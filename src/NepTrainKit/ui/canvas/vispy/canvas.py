@@ -32,6 +32,7 @@ from NepTrainKit.ui.canvas.base.canvas import (
     VispyCanvasLayoutBase,
     dataset_axis_labels,
 )
+from NepTrainKit.ui.canvas.sampling import plot_sample_indices
 from NepTrainKit.ui.canvas.vispy.fast_scatter import FastScatter
 from NepTrainKit.core.io import NepTrainResultData
 from NepTrainKit.core.io.base import plot_x_coordinates
@@ -176,13 +177,12 @@ def _pad_range_bounds(lo: float, hi: float, frac: float) -> list[float]:
 
 
 def _axis_smart_core(values: np.ndarray, full_lo: float, full_hi: float) -> tuple[bool, float, float]:
-    """Compute guarded (0.25%, 99.75%) core bounds in O(1) memory on <= 131072 strided samples."""
+    """Compute guarded (0.25%, 99.75%) core bounds on a bounded stratified sample."""
     n = int(values.size)
     if n < VISPY_SMART_MIN_POINTS:
         return False, float(full_lo), float(full_hi)
 
-    step = max(1, n // VISPY_SMART_QUANTILE_SAMPLE_LIMIT)
-    sample = values[::step] if step > 1 else values
+    sample = values[plot_sample_indices(n, VISPY_SMART_QUANTILE_SAMPLE_LIMIT)]
     sn = int(sample.size)
     q25, q75 = np.quantile(sample, (0.25, 0.75))
     iqr = float(q75 - q25)
@@ -2708,13 +2708,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
 
         selected_ids, search_ids, loaded_ids, reject_ids = self._current_overlay_id_sets()
         struct_idx = int(self.structure_index) if self.structure_index is not None else -1
-        overlay_signature = (
-            len(selected_ids),
-            len(search_ids),
-            len(loaded_ids),
-            len(reject_ids),
-            struct_idx,
-        )
+        overlay_signature = (selected_ids, search_ids, loaded_ids, reject_ids, struct_idx)
         empty_pos = np.empty((0, 2), dtype=np.float32)
 
         def _make_pos_callable(target_ds, ids_frozen):

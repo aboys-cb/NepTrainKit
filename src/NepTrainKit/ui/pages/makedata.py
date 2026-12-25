@@ -77,18 +77,22 @@ from ase.io import read as ase_read
 MAKE_DATA_STRUCTURE_FILE_FILTER = (
     "Structure files (*.xyz *.extxyz *.vasp *.cif POSCAR CONTCAR);;All files (*)"
 )
-_MAKE_DATA_STRUCTURE_SUFFIXES = {".xyz", ".extxyz", ".vasp", ".cif"}
+_MAKE_DATA_STRUCTURE_FORMATS = {".xyz": "extxyz", ".extxyz": "extxyz", ".vasp": "vasp", ".cif": "cif"}
 _MAKE_DATA_STRUCTURE_NAMES = ("POSCAR", "CONTCAR")
+
+
+def _make_data_structure_format(path: Path) -> str | None:
+    suffix = path.suffix.lower()
+    if suffix in _MAKE_DATA_STRUCTURE_FORMATS:
+        return _MAKE_DATA_STRUCTURE_FORMATS[suffix]
+    if suffix != ".json" and path.name.upper().startswith(_MAKE_DATA_STRUCTURE_NAMES):
+        return "vasp"
+    return None
 
 
 def is_make_data_structure_path(path: str | os.PathLike[str]) -> bool:
     """Return whether ``path`` is a structure file accepted by Make Dataset."""
-    candidate = Path(path)
-    name_upper = candidate.name.upper()
-    return (
-        candidate.suffix.lower() in _MAKE_DATA_STRUCTURE_SUFFIXES
-        or any(name_upper.startswith(prefix) for prefix in _MAKE_DATA_STRUCTURE_NAMES)
-    )
+    return _make_data_structure_format(Path(path)) is not None
 
 
 
@@ -387,7 +391,7 @@ class MakeDataWidget(QWidget):
                 if is_make_data_structure_path(file_path):
                     structures_path.append(file_path)
 
-                elif file_path.endswith(".json"):
+                elif file_path.lower().endswith(".json"):
                     self.parse_card_config(file_path)
                 else:
                     MessageManager.send_info_message(
@@ -1144,10 +1148,10 @@ class MakeDataWidget(QWidget):
         """
 
         structures_list = []
-        for path  in paths:
+        for path in paths:
             try:
-                atoms  = ase_read(path,":")
-            except:
+                atoms = ase_read(path, ":", format=_make_data_structure_format(Path(path)))
+            except Exception:
                 MessageManager.send_warning_message(
                     self.tr("Load structure failed: {path}").format(path=path)
                 )

@@ -129,6 +129,16 @@ def test_smart_range_direction_classification_for_single_quadrant_and_pca_outlie
     assert sum_top["direction"] == "top"
 
 
+def test_smart_range_keeps_interleaved_force_components():
+    fx = np.linspace(-0.1, 0.1, vispy_canvas.VISPY_SMART_QUANTILE_SAMPLE_LIMIT)
+    force = np.column_stack((fx, fx + 3, fx - 3))
+    for values in (force.ravel(), force.T.ravel()):
+        _, _, summary = vispy_canvas.compute_smart_data_range(
+            values, values, parity_mode=True, include_summary=True
+        )
+        assert summary["outside_points"] == 0
+
+
 def test_smart_range_does_not_clip_clean_gaussian_uniform_or_discrete_clouds():
     rng = np.random.default_rng(99)
     for n in (50, 10_000, 200_000):
@@ -1215,7 +1225,7 @@ def test_overlays_changed_signal_and_spark_card_payloads_contract(restore_plot_p
                 cached_x, cached_y, _ = canvas._dataset_cache.arrays(ds)
                 assert payload["x"] is cached_x
                 assert payload["y"] is cached_y
-                assert payload["overlay_signature"] == (2, 1, 0, 1, 1)
+                assert payload["overlay_signature"] == ({0, 2}, {3}, set(), {1}, 1)
 
             # Energy current_pos has 1 point; switch Energy back to main so Force (6 points) is an inactive card
             e_cx, e_cy = payloads[0]["current_pos"]
@@ -1246,7 +1256,7 @@ def test_overlays_changed_signal_and_spark_card_payloads_contract(restore_plot_p
         assert grp_payloads[0]["dataset_index"] == 1
         assert grp_payloads[0]["loaded_pos"]().shape == (6, 2)
         assert grp_payloads[0]["selected_pos"]().shape == (6, 2)
-        assert grp_payloads[0]["overlay_signature"] == (1, 0, 1, 1, 1)
+        assert grp_payloads[0]["overlay_signature"] == ({2}, set(), {1}, {1}, 1)
 
         # Range mode change invalidates version_key
         v_full = grp_payloads[0]["version_key"]

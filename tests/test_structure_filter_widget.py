@@ -1477,6 +1477,40 @@ def test_filter_bar_rhythm_and_inline_add_button_polish(bar, qapp):
     assert "background: #2F3237" in dark_qss
 
 
+@pytest.mark.parametrize("upper", ["120", ""])
+def test_invalid_numeric_draft_blocks_partial_filter_until_fixed(bar, qapp, upper):
+    bar.set_spec(_spec(_condition("tag", FilterField.CONFIG_TYPE, "surface")))
+    bar.open_editor()
+    popup = bar._popup
+    popup.add_condition()
+    row = popup._rows[-1]
+    _choose(row.field_combo, "numeric")
+    editor = row.numeric_editor
+    _choose(editor.operator_combo, "between")
+    editor.value_edit.setText("200")
+    editor.max_value_edit.setText(upper)
+    applied, previews = [], []
+    bar.applyRequested.connect(applied.append)
+    bar.previewRequested.connect(lambda: previews.append(bar.spec))
+    bar.quick_filter_edit.setText("Fe")
+    bar.quick_filter_edit.returnPressed.emit()
+    popup.done_button.click()
+    assert popup.isVisible() and popup.error_label.text() == row._local_error
+    assert bar.quick_filter_edit.text() == "Fe"
+    popup.close()
+    qapp.processEvents()
+    bar.apply_button.click()
+    assert popup.isVisible() and popup._rows[-1] is row
+    assert editor.value_edit.text() == "200"
+    assert not applied and not previews
+    editor.max_value_edit.setText("300")
+    bar.quick_filter_edit.returnPressed.emit()
+    assert applied == ["replace"]
+    assert [c.text_values for c in bar.spec.conditions] == [
+        ("surface",), ("natoms >= 200 && natoms <= 300",), ("Fe",)
+    ]
+
+
 def test_closing_popup_prunes_blank_draft_rows_without_leaving_incomplete_chip(bar, qapp):
     # Case 1: Opening from empty bar and switching to Elements without typing leaves no ghost chip.
     entry = bar.chip_layout.itemAt(0).widget()

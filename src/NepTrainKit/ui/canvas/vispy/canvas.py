@@ -1600,7 +1600,9 @@ class ViewBoxWidget(scene.Widget):
             self.xaxis = scene.AxisWidget(
                 orientation='bottom',
                 axis_width=1,
-                tick_label_margin=7,
+                major_tick_length=5,
+                minor_tick_length=3,
+                tick_label_margin=6,
                 axis_color=palette.PLOT_AXIS,
                 text_color=palette.PLOT_AXIS,
             )
@@ -1610,11 +1612,13 @@ class ViewBoxWidget(scene.Widget):
             self.yaxis = scene.AxisWidget(
                 orientation='left',
                 axis_width=1,
+                major_tick_length=5,
+                minor_tick_length=3,
                 tick_label_margin=5,
                 axis_color=palette.PLOT_AXIS,
                 text_color=palette.PLOT_AXIS,
             )
-            self.yaxis.width_max = 42
+            self.yaxis.width_max = 44
             self.grid.add_widget(self.yaxis, row=1, col=0)
 
             self.xaxis.link_view(self._view)
@@ -1715,11 +1719,12 @@ class ViewBoxWidget(scene.Widget):
                 axis._axis_label_vis.face = _CJK_FONT_FACE
             axis.axis_label = label
         # Below/left of the tick labels instead of on top of them.
-        self.xaxis.axis.tick_label_margin = 7
-        self.xaxis.axis.axis_label_margin = 23
-        self.yaxis.axis.axis_label_margin = 44
-        x_height = (34 if x_label else 22) if full else 0
-        y_width = (58 if y_label else 42) if full else 0
+        self.xaxis.axis.tick_label_margin = 6
+        self.xaxis.axis.axis_label_margin = 22
+        self.yaxis.axis.tick_label_margin = 5
+        self.yaxis.axis.axis_label_margin = 40
+        x_height = (38 if x_label else 22) if full else 0
+        y_width = (64 if y_label else 44) if full else 0
         # VisPy asserts min <= max on every assignment: drop the minimum
         # first so switching from a labelled to an unlabelled plot works.
         self.xaxis.height_min = 0
@@ -2527,14 +2532,33 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             slot = self._plot_dataset_indices.index(idx)
             if slot == 0:
                 return False
-            return self._swap_plot_to_main(self.axes_list[slot])
+            if slot < len(self.axes_list):
+                return self._swap_plot_to_main(self.axes_list[slot])
+            self._plot_dataset_indices[0], self._plot_dataset_indices[slot] = (
+                self._plot_dataset_indices[slot],
+                self._plot_dataset_indices[0],
+            )
+        else:
+            self._plot_dataset_indices[0] = idx
 
-        # Dataset is not currently assigned to any thumbnail slot; load it directly on main plot.
+        # Dataset slot has no dedicated axes_list widget; render it directly on main plot.
         main_plot = self.axes_list[0]
-        self._plot_dataset_indices[0] = idx
         self.current_axes = main_plot
         self._render_plot(main_plot, datasets[idx], True)
-        self._refresh_plot_overlays(main_plot, datasets[idx])
+        if self._is_plot_rendered(main_plot):
+            main_plot.clear_overlays()
+        self._selected_by_plot.setdefault(main_plot, set()).clear()
+        self._show_by_plot.setdefault(main_plot, set()).clear()
+        self._loaded_by_plot.setdefault(main_plot, set()).clear()
+        self._reject_by_plot.setdefault(main_plot, set()).clear()
+        selected = sorted(getattr(self.nep_result_data, "select_index", set()) or [])
+        if selected:
+            self.update_scatter_color(selected, Brushes.Selected)
+        reject = sorted(getattr(self.nep_result_data, "reject_index", set()) or [])
+        if reject:
+            self.set_reject_highlight(reject, True)
+        if self._search_highlight_indices:
+            self.set_search_highlight(self._search_highlight_indices)
         self._refresh_current_axes_annotations()
         self._refresh_current_point_marker()
         if self.tool_bar is not None:
@@ -2657,14 +2681,31 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         return empty, empty
 
     def get_spark_card_payloads(self) -> list[dict]:
-        """Return zero-copy cached spark-card snapshots for all datasets in canonical order."""
+        """Return zero-copy cached spark-card snapshots for the N - 1 inactive datasets in live slot order."""
         if self.nep_result_data is None:
             return []
         datasets = getattr(self.nep_result_data, "datasets", None) or []
-        if not datasets:
+        n_datasets = len(datasets)
+        if n_datasets <= 1:
             return []
 
+        self._ensure_plot_dataset_indices()
         active_idx = self.get_active_dataset_index()
+        if active_idx is None or not (0 <= active_idx < n_datasets):
+            active_idx = int(self._plot_dataset_indices[0]) if self._plot_dataset_indices else 0
+
+        inactive_indices: list[int] = []
+        seen: set[int] = {int(active_idx)}
+        for idx in self._plot_dataset_indices[1:]:
+            idx_int = int(idx)
+            if 0 <= idx_int < n_datasets and idx_int not in seen:
+                inactive_indices.append(idx_int)
+                seen.add(idx_int)
+        for idx in range(n_datasets):
+            if idx not in seen:
+                inactive_indices.append(idx)
+                seen.add(idx)
+
         selected_ids, search_ids, loaded_ids, reject_ids = self._current_overlay_id_sets()
         struct_idx = int(self.structure_index) if self.structure_index is not None else -1
         overlay_signature = (
@@ -2684,7 +2725,8 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             )
 
         payloads: list[dict] = []
-        for idx, ds in enumerate(datasets):
+        for slot, idx in enumerate(inactive_indices, start=1):
+            ds = datasets[idx]
             parity = bool(
                 getattr(
                     ds,
@@ -2705,8 +2747,9 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             payloads.append(
                 {
                     "dataset_index": idx,
+                    "slot_index": slot,
                     "dataset": ds,
-                    "active": bool(idx == active_idx),
+                    "active": False,
                     "metrics": self.get_dataset_metrics(ds),
                     "x": x,
                     "y": y,
@@ -2759,8 +2802,15 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
 
     def _ensure_plot_dataset_indices(self):
         count = len(getattr(self.nep_result_data, "datasets", []) or [])
-        if len(self._plot_dataset_indices) != len(self.axes_list) or any(idx >= count for idx in self._plot_dataset_indices):
-            self._plot_dataset_indices = list(range(min(len(self.axes_list), count)))
+        if count <= 0:
+            self._plot_dataset_indices = []
+            return
+        if (
+            len(self._plot_dataset_indices) != count
+            or len(set(self._plot_dataset_indices)) != count
+            or any((idx < 0 or idx >= count) for idx in self._plot_dataset_indices)
+        ):
+            self._plot_dataset_indices = list(range(count))
 
     def _dataset_index_for_plot(self, plot):
         if plot not in self.axes_list:

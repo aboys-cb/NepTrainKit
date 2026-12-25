@@ -630,3 +630,117 @@ def test_reciprocal_sq_normalization_consistent_between_commensurate_afm_and_spi
     assert fm_ev is not None
     assert fm_ev.order_label == "fm"
     assert fm_ev.q_peak_strength == pytest.approx(0.0, abs=1.0e-7)
+
+
+def test_large_supercell_sro_and_q_peak_match_single_and_multi_thread(monkeypatch):
+    # 7x7x7 conventional B2 cell = 686 atoms (> 512 parallel threshold in _magnetism).
+    atoms = _bcc_afm_atoms(repeat=(7, 7, 7), b2=True)
+    # Tilt spins slightly into a canted state so chirality and q_peak are non-trivial.
+    spins = atoms.arrays["spin"].copy()
+    scaled = atoms.get_scaled_positions(wrap=True)
+    phase = 2.0 * np.pi * scaled[:, 1]
+    spins[:, 0] = (0.4 * np.cos(phase)).astype(np.float32)
+    spins[:, 1] = (0.4 * np.sin(phase)).astype(np.float32)
+
+    positions = np.ascontiguousarray(atoms.positions, dtype=np.float32)
+    cell = np.ascontiguousarray(atoms.cell.array, dtype=np.float32)
+    pbc = np.ones(3, dtype=bool)
+    numbers = np.ascontiguousarray(atoms.numbers, dtype=np.int16)
+
+    monkeypatch.setenv("OMP_NUM_THREADS", "1")
+    serial = _magnetism.analyze_shell_sro_and_magnetism(
+        positions, cell, pbc, spins, numbers, 2, 1.18, 3
+    )
+    monkeypatch.setenv("OMP_NUM_THREADS", "4")
+    parallel = _magnetism.analyze_shell_sro_and_magnetism(
+        positions, cell, pbc, spins, numbers, 2, 1.18, 3
+    )
+
+    assert serial["atom_count"] == parallel["atom_count"] == 686
+    assert serial["global_magnetism"][-2:] == parallel["global_magnetism"][-2:]
+    assert serial["global_magnetism"][11:14] == parallel["global_magnetism"][11:14]
+    for left, right in zip(serial["global_magnetism"][:11], parallel["global_magnetism"][:11]):
+        assert left == pytest.approx(right, rel=1.0e-12, abs=1.0e-12)
+    assert len(serial["chemical_sro"]) == len(parallel["chemical_sro"])
+    for left, right in zip(serial["chemical_sro"], parallel["chemical_sro"]):
+        assert left[:4] == right[:4]
+        assert left[5] == right[5]
+        for lv, rv in zip((left[4], left[6], left[7], left[8], left[9]), (right[4], right[6], right[7], right[8], right[9])):
+            assert lv == pytest.approx(rv, rel=1.0e-12, abs=1.0e-12)
+    assert len(serial["magnetic_sro"]) == len(parallel["magnetic_sro"])
+    for left, right in zip(serial["magnetic_sro"], parallel["magnetic_sro"]):
+        assert left[:4] == right[:4]
+        assert left[-1] == right[-1]
+        for lv, rv in zip(left[4:8], right[4:8]):
+            assert lv == pytest.approx(rv, rel=1.0e-12, abs=1.0e-12)
+
+
+def test_audit_float32_geometry_snapshot_matches_float64_across_all_kernels(monkeypatch):
+    _audit = pytest.importorskip("NepTrainKit._native._audit")
+    rng = np.random.default_rng(20261225)
+    frame_count = 32
+    atoms_per_frame = 24
+    positions_f32 = rng.uniform(0.0, 6.0, size=(frame_count * atoms_per_frame, 3)).astype(np.float32)
+    cells_f32 = np.broadcast_to(np.eye(3, dtype=np.float32) * 6.0, (frame_count, 3, 3)).copy()
+    cells_f32[1::2, 1, 0] = rng.uniform(-0.8, 0.8, size=frame_count // 2).astype(np.float32)
+    cells_f32[2::4, 2, 1] = rng.uniform(-0.5, 0.5, size=frame_count // 4).astype(np.float32)
+    pbc = np.ones((frame_count, 3), dtype=np.uint8)
+    pbc[3::8] = np.asarray([0, 0, 0], dtype=np.uint8)
+    offsets = np.arange(0, (frame_count + 1) * atoms_per_frame, atoms_per_frame, dtype=np.int64)
+    numbers = np.where(np.arange(frame_count * atoms_per_frame) % 2 == 0, 26, 24).astype(np.int16)
+
+    # GeometrySnapshot freezes positions and cells as read-only float32 arrays.
+    snapshot = GeometrySnapshot(
+        source_indices=np.arange(frame_count, dtype=np.int64),
+        positions=positions_f32,
+        atom_offsets=offsets,
+        cells=cells_f32,
+        pbc=pbc,
+        atomic_numbers=numbers,
+    )
+    assert snapshot.positions.dtype == np.float32 and not snapshot.positions.flags.writeable
+    assert snapshot.cells.dtype == np.float32 and not snapshot.cells.flags.writeable
+
+    positions_f64 = np.ascontiguousarray(snapshot.positions, dtype=np.float64)
+    cells_f64 = np.ascontiguousarray(snapshot.cells, dtype=np.float64)
+    atom_types = np.where(numbers == 26, 0, 1).astype(np.int32)
+    cutoffs = np.asarray(
+        [[[1.8, 1.9], [1.9, 1.7]], [[2.4, 2.5], [2.5, 2.3]]],
+        dtype=np.float64,
+    )
+    detail_mask = np.ones((2, 3), dtype=np.uint8)
+
+    monkeypatch.setenv("OMP_NUM_THREADS", "4")
+    np.testing.assert_array_equal(
+        _audit.short_distance_mask(snapshot.positions, snapshot.atom_offsets, snapshot.cells, snapshot.pbc, 1.0),
+        _audit.short_distance_mask(positions_f64, offsets, cells_f64, pbc, 1.0),
+    )
+    np.testing.assert_array_equal(
+        _audit.cell_status_mask(snapshot.cells, snapshot.pbc),
+        _audit.cell_status_mask(cells_f64, pbc),
+    )
+    pairs_f32 = _audit.cutoff_neighbor_pairs(
+        snapshot.positions, snapshot.atom_offsets, snapshot.cells, snapshot.pbc, 2.2
+    )
+    pairs_f64 = _audit.cutoff_neighbor_pairs(positions_f64, offsets, cells_f64, pbc, 2.2)
+    for left, right in zip(pairs_f32, pairs_f64):
+        np.testing.assert_array_equal(left, right)
+
+    chem_f32 = _audit.local_chemistry_summary(
+        snapshot.positions, snapshot.atom_offsets, snapshot.cells, snapshot.pbc,
+        atom_types, cutoffs, detail_mask,
+    )
+    chem_f64 = _audit.local_chemistry_summary(
+        positions_f64, offsets, cells_f64, pbc, atom_types, cutoffs, detail_mask,
+    )
+    for left, right in zip(chem_f32, chem_f64):
+        np.testing.assert_array_equal(left, right)
+
+    # Also verify 1-thread vs 4-thread parity on float32 GeometrySnapshot.
+    monkeypatch.setenv("OMP_NUM_THREADS", "1")
+    chem_f32_serial = _audit.local_chemistry_summary(
+        snapshot.positions, snapshot.atom_offsets, snapshot.cells, snapshot.pbc,
+        atom_types, cutoffs, detail_mask,
+    )
+    for left, right in zip(chem_f32_serial, chem_f32):
+        np.testing.assert_array_equal(left, right)

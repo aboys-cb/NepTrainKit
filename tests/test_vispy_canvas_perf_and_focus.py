@@ -282,8 +282,8 @@ def test_publication_frame_grid_dashed_diagonal_and_depth_test_states(restore_pl
     try:
         assert palette.PLOT_CARD_BG == palette.SURFACE
         assert canvas.bgcolor.hex.upper() == palette.SURFACE.upper()
-        assert canvas.grid.spacing == 12
-        assert canvas.grid.margin == 10
+        assert canvas.grid.spacing == 8
+        assert canvas.grid.margin == 6
         canvas.init_axes(2)
         main_plot = canvas.axes_list[0]
         thumb_plot = canvas.axes_list[1]
@@ -291,7 +291,7 @@ def test_publication_frame_grid_dashed_diagonal_and_depth_test_states(restore_pl
         # White inner view + 1px strong border
         assert main_plot.view.bgcolor.hex.upper() == palette.PLOT_BACKGROUND.upper()
         assert main_plot.view.border_color.hex.upper() == palette.PLOT_BORDER.upper()
-        assert main_plot.right_padding.width_max == 14
+        assert main_plot.right_padding.width_max == 6
 
         energy = NepPlotData(
             np.column_stack([np.linspace(-5, -4, 30), np.linspace(-5, -4, 30) + 0.002]),
@@ -342,7 +342,7 @@ def test_publication_frame_grid_dashed_diagonal_and_depth_test_states(restore_pl
         canvas.close()
 
 
-def test_single_click_thumbnail_switch_activate_by_index_dock_and_external_chrome(restore_plot_prefs):
+def test_single_click_subplot_pick_double_click_switch_dock_and_external_chrome(restore_plot_prefs):
     canvas = vispy_canvas.VispyCanvas()
     try:
         canvas.init_axes(3)
@@ -359,20 +359,32 @@ def test_single_click_thumbnail_switch_activate_by_index_dock_and_external_chrom
         assert canvas.get_active_dataset_index() == 0
         assert canvas.axes_list[2].title_label._text_visual.text == "Descriptor"
 
-        # Single left-click on inactive thumbnail switches immediately without double-click
+        # Single left-click on inactive subplot picks a structure WITHOUT swapping plots
+        picked_ids = []
+        canvas.structureIndexChanged.connect(picked_ids.append)
+        with patch.object(canvas, "_get_clicked_axes", return_value=canvas.axes_list[1]), patch.object(
+            canvas, "structure_at", return_value=7
+        ) as pick_spy:
+            result = canvas.on_mouse_press(SimpleNamespace(button=1, pos=(50, 50)))
+        assert result is False
+        pick_spy.assert_called_once_with((50, 50), canvas.axes_list[1])
+        assert picked_ids == [7]
+        assert canvas.get_active_dataset_index() == 0
+        assert canvas.get_axes_dataset(canvas.axes_list[0]) is energy
+
+        # Double-click (switch_view_box) on inactive subplot promotes it to the main plot
         with patch.object(canvas, "_get_clicked_axes", return_value=canvas.axes_list[1]):
-            switched = canvas.on_mouse_press(SimpleNamespace(button=1, pos=(50, 50)))
-        assert switched is True
+            canvas.switch_view_box(SimpleNamespace(pos=(50, 50)))
         assert canvas.get_active_dataset_index() == 1
         assert canvas.get_axes_dataset(canvas.axes_list[0]) is force
 
-        # Clicking the thumbnail title_label widget resolves to the ViewBoxWidget and switches
+        # Double-clicking the thumbnail title_label resolves to the ViewBoxWidget and swaps
         with patch.object(canvas, "visual_at", return_value=canvas.axes_list[2].title_label):
             assert canvas._get_clicked_axes((10, 10)) is canvas.axes_list[2]
-            assert canvas.on_mouse_press(SimpleNamespace(button=1, pos=(10, 10))) is True
+            canvas.switch_view_box(SimpleNamespace(pos=(10, 10)))
         assert canvas.get_active_dataset_index() == 2
         assert canvas.get_axes_dataset(canvas.axes_list[0]) is desc
-        # Switch back to energy for subsequent checks
+        # Switch back to force for subsequent checks
         assert canvas.activate_dataset_by_index(1) is True
 
         # Programmatic activation by dataset index
@@ -396,19 +408,23 @@ def test_single_click_thumbnail_switch_activate_by_index_dock_and_external_chrom
         # Activating already-active index is a no-op
         assert canvas.activate_dataset_by_index(2) is False
 
-        # External chrome hides main OpenGL title & floating RMSE while reserving 12px top breathing room
+        # External chrome hides main OpenGL title & floating RMSE with tight 8px top spacer and 4px grid margin
         canvas.activate_dataset_by_index(1)
         canvas.set_external_chrome_enabled(True)
+        assert canvas.grid.margin == 4
+        assert canvas.grid.spacing == 8
         assert canvas.axes_list[0].title_label.visible is False
         assert canvas.axes_list[0].title_label._text_visual.text == ""
-        assert canvas.axes_list[0].title_label.height_min == 12
-        assert canvas.axes_list[0].title_label.height_max == 12
+        assert canvas.axes_list[0].title_label.height_min == 8
+        assert canvas.axes_list[0].title_label.height_max == 8
         assert canvas.axes_list[0].text.visible is False
         assert canvas.axes_list[1].title_label.visible is True
         assert canvas.axes_list[1].title_label.height_min == 24
         assert canvas.axes_list[1].title_label.height_max == 24
 
         canvas.set_external_chrome_enabled(False)
+        assert canvas.grid.margin == 6
+        assert canvas.grid.spacing == 8
         assert canvas.axes_list[0].title_label.visible is True
         assert canvas.axes_list[0].title_label.height_min == 0
         assert canvas.axes_list[0].title_label.height_max == 30
@@ -861,16 +877,28 @@ def test_viewbox_external_chrome_reserves_top_spacer_and_right_padding_in_solver
         main_plot.size = (640, 420)
         main_plot.grid._update_child_widget_dim()
 
+        assert canvas.grid.margin == 4
+        assert canvas.grid.spacing == 8
         assert main_plot.title_label.visible is False
         assert main_plot.title_label._text_visual.text == ""
-        assert main_plot.title_label.height_min == 12
-        assert main_plot.title_label.height_max == 12
-        assert main_plot.title_label.size[1] == pytest.approx(12.0, abs=0.5)
-        assert main_plot.yaxis.pos[1] >= 12.0 - 1e-3
-        assert main_plot.view.pos[1] >= 12.0 - 1e-3
-        assert main_plot.right_padding.width_max == 14
-        assert main_plot.right_padding.size[0] == pytest.approx(14.0, abs=0.5)
-        assert main_plot.xaxis.size[1] == pytest.approx(46.0, abs=0.5)
+        assert main_plot.title_label.height_min == 8
+        assert main_plot.title_label.height_max == 8
+        assert main_plot.title_label.size[1] == pytest.approx(8.0, abs=0.5)
+        assert main_plot.yaxis.pos[1] >= 8.0 - 1e-3
+        assert main_plot.view.pos[1] >= 8.0 - 1e-3
+        assert main_plot.right_padding.width_max == 6
+        assert main_plot.right_padding.size[0] == pytest.approx(6.0, abs=0.5)
+        assert main_plot.xaxis.axis.tick_label_margin == 7
+        assert main_plot.xaxis.axis.axis_label_margin == 23
+        assert main_plot.yaxis.axis.axis_label_margin == 44
+        assert main_plot.xaxis.height_max == 34
+        assert main_plot.xaxis.size[1] == pytest.approx(34.0, abs=0.5)
+        assert main_plot.yaxis.width_max == 58
+        assert main_plot.yaxis.size[0] == pytest.approx(58.0, abs=0.5)
+
+        main_plot.set_axis_labels("", "")
+        assert main_plot.xaxis.height_max == 22
+        assert main_plot.yaxis.width_max == 42
 
         thumb_plot.size = (220, 140)
         thumb_plot.grid._update_child_widget_dim()
@@ -944,3 +972,319 @@ def test_format_smart_metric_value_and_canvas_metrics_auto_scale(restore_plot_pr
         assert canvas.axes_list[1].title_label._text_visual.text == "Energy  ·  3401.3 eV/atom"
     finally:
         canvas.close()
+
+
+# ---------------------------------------------------------------------------
+# 5. Wave 7: Dataset Picking Helper, main_only_mode, Overlays & Spark Payloads
+# ---------------------------------------------------------------------------
+
+
+def test_pick_structure_in_dataset_uses_spatial_bin_index_and_emits_signal(restore_plot_prefs):
+    rng = np.random.default_rng(2027)
+    n_core = 5000
+    ref_e = np.concatenate([rng.normal(-7.0, 0.5, n_core), [-500.0, np.nan]]).astype(np.float32)
+    pred_e = np.concatenate([ref_e[:n_core] + rng.normal(0.0, 0.05, n_core), [-499.0, 0.0]]).astype(
+        np.float32
+    )
+    energy = NepPlotData(np.column_stack([pred_e, ref_e]), title="energy")
+    # Remove structure 10 to ensure deleted points cannot be picked.
+    energy.remove([10])
+
+    # Multi-atom force dataset (2 atoms * 3 components = 6 points per structure)
+    force_ref = np.array(
+        [
+            [0.0, 1.0, 2.0],
+            [3.0, 4.0, 5.0],
+            [10.0, 11.0, 12.0],
+            [13.0, 14.0, 15.0],
+        ],
+        dtype=np.float32,
+    )
+    force_pred = force_ref + 0.1
+    force = NepPlotData(np.hstack([force_pred, force_ref]), group_list=[2, 2], title="force")
+
+    canvas = vispy_canvas.VispyCanvas()
+    try:
+        emitted = []
+        canvas.structureIndexChanged.connect(emitted.append)
+        canvas.init_axes(2)
+        canvas.set_nep_result_data(_make_result_data([energy, force]))
+        canvas.plot_nep_result()
+
+        # Pick the distant outlier (structure n_core) in dataset 0
+        got = canvas.pick_structure_in_dataset(0, -500.05, -498.95, 0.2, 0.2)
+        assert got == n_core
+        assert emitted == [n_core]
+        lookup = canvas._overlay_position_lookup(energy)
+        assert isinstance(lookup["spatial_index"], vispy_canvas.SpatialBinIndex)
+
+        # Pick nearest core point inside ellipse
+        target_sidx = 42
+        tx, ty = float(ref_e[target_sidx]), float(pred_e[target_sidx])
+        got_core = canvas.pick_structure_in_dataset(0, tx, ty, 0.0005, 0.0005)
+        assert got_core == target_sidx
+        assert emitted[-1] == target_sidx
+
+        # Removed structure 10 cannot be picked at its old coordinates
+        del_x, del_y = float(ref_e[10]), float(pred_e[10])
+        got_deleted = canvas.pick_structure_in_dataset(0, del_x, del_y, 1e-6, 1e-6)
+        assert got_deleted != 10
+
+        # Miss outside ellipse emits nothing and returns None
+        count_before = len(emitted)
+        assert canvas.pick_structure_in_dataset(0, 999.0, 999.0, 0.1, 0.1) is None
+        assert canvas.pick_structure_in_dataset(-1, tx, ty, 1.0, 1.0) is None
+        assert canvas.pick_structure_in_dataset(99, tx, ty, 1.0, 1.0) is None
+        assert canvas.pick_structure_in_dataset(0, float("nan"), 0.0, 1.0, 1.0) is None
+        assert len(emitted) == count_before
+
+        # Multi-atom force dataset maps component point back to structure index 1
+        got_force = canvas.pick_structure_in_dataset(1, 14.0, 14.1, 0.25, 0.25)
+        assert got_force == 1
+        assert emitted[-1] == 1
+    finally:
+        canvas.close()
+
+
+def test_main_only_mode_detaches_thumbnails_skips_uploads_and_restores_cleanly(restore_plot_prefs):
+    energy = NepPlotData(np.column_stack([np.linspace(0, 1, 16), np.linspace(0, 1, 16) + 0.01]), title="energy")
+    force = NepPlotData(np.column_stack([np.linspace(-2, 2, 16), np.linspace(-2, 2, 16) - 0.02]), title="force")
+    desc = NepPlotData(
+        np.column_stack([np.linspace(-1, 1, 16), np.linspace(1, -1, 16)]),
+        title="descriptor",
+        parity_mode=False,
+    )
+
+    canvas = vispy_canvas.VispyCanvas()
+    try:
+        assert canvas.main_only_mode is False
+        canvas.init_axes(3)
+        canvas.set_nep_result_data(_make_result_data([energy, force, desc]))
+        canvas.set_main_only_mode(True)
+
+        assert canvas.main_only_mode is True
+        assert canvas.grid.margin == 4
+        assert canvas.grid.spacing == 0
+        assert canvas.axes_list[0]._layout_attached is True
+        assert canvas.axes_list[0]._layout_position == (0, 0, 1, 1)
+        assert canvas.axes_list[0]._full_detail is True
+        for thumb in canvas.axes_list[1:]:
+            assert thumb._layout_attached is False
+            assert thumb._layout_position is None
+            assert thumb.visible is False
+        canvas.grid._recreate_solver()
+
+        canvas.plot_nep_result()
+        assert canvas.axes_list[0]._scatter is not None
+        assert canvas.axes_list[1]._preview_image is None
+        assert canvas.axes_list[2]._preview_image is None
+        assert canvas.axes_list[1].current_point is None
+
+        # Overlay updates & dataset activation must not upload visuals to detached thumbnails
+        with patch.object(
+            canvas.axes_list[1], "set_overlay_positions", side_effect=AssertionError("detached thumb upload")
+        ), patch.object(
+            canvas.axes_list[1], "set_overlay_image", side_effect=AssertionError("detached thumb image upload")
+        ), patch.object(
+            canvas.axes_list[1], "set_preview_image", side_effect=AssertionError("detached thumb preview upload")
+        ), patch.object(
+            canvas.axes_list[1], "set_current_point", side_effect=AssertionError("detached thumb current point")
+        ):
+            canvas.nep_result_data.select_index.update({1, 2})
+            canvas.update_scatter_color([1, 2], Brushes.Selected)
+            canvas.set_search_highlight([3])
+            canvas.set_reject_highlight([4], True)
+            canvas.plot_current_point(5)
+            assert canvas.activate_dataset_by_index(1) is True
+
+        assert canvas.get_active_dataset_index() == 1
+        assert canvas.get_axes_dataset(canvas.axes_list[0]) is force
+        assert canvas.axes_list[1]._preview_image is None
+        assert canvas.axes_list[0]._layout_position == (0, 0, 1, 1)
+
+        # Switching back to multi-axes mode reattaches thumbnails and renders previews/overlays
+        canvas.set_main_only_mode(False)
+        assert canvas.main_only_mode is False
+        assert canvas.grid.spacing == 8
+        assert canvas.axes_list[1]._layout_attached is True
+        assert canvas.axes_list[2]._layout_attached is True
+        assert canvas.axes_list[1]._preview_image is not None
+        assert canvas.axes_list[2]._preview_image is not None
+        assert canvas.axes_list[1].current_point is not None
+        canvas.grid._recreate_solver()
+
+        # Setting main_only_mode before init_axes also attaches only axes_list[0]
+        canvas.set_main_only_mode(True)
+        canvas.init_axes(3)
+        assert canvas.grid.margin == 4
+        assert canvas.grid.spacing == 0
+        assert canvas.axes_list[0]._layout_position == (0, 0, 1, 1)
+        assert canvas.axes_list[1]._layout_attached is False
+        assert canvas.axes_list[2]._layout_attached is False
+        canvas.grid._recreate_solver()
+    finally:
+        canvas.close()
+
+
+def test_overlays_changed_signal_and_spark_card_payloads_contract(restore_plot_prefs):
+    from NepTrainKit.ui.canvas.canvas_factory import ResultCanvasPlaceholder
+
+    energy = NepPlotData(np.column_stack([np.linspace(-5, -4, 12), np.linspace(-5, -4, 12) + 0.01]), title="energy")
+    force_rows = np.hstack(
+        [
+            np.arange(24, dtype=np.float32).reshape(8, 3) + 0.05,
+            np.arange(24, dtype=np.float32).reshape(8, 3),
+        ]
+    )
+    force = NepPlotData(force_rows, group_list=[2, 2, 2, 2], title="force")
+    desc = NepPlotData(
+        np.column_stack([np.linspace(-1, 1, 12), np.linspace(1, -1, 12)]),
+        title="descriptor",
+        parity_mode=False,
+    )
+
+    canvas = vispy_canvas.VispyCanvas()
+    try:
+        overlay_events = []
+        canvas.overlaysChanged.connect(lambda: overlay_events.append(1))
+        canvas.init_axes(3)
+        canvas.set_nep_result_data(_make_result_data([energy, force, desc]))
+        canvas.set_main_only_mode(True)
+
+        def _assert_emits(fn):
+            before = len(overlay_events)
+            fn()
+            assert len(overlay_events) > before
+
+        _assert_emits(canvas.plot_nep_result)
+        _assert_emits(lambda: canvas.plot_current_point(1))
+        canvas.nep_result_data.select_index = {0, 2}
+        _assert_emits(lambda: canvas.update_scatter_color([0, 2], Brushes.Selected))
+        _assert_emits(canvas.rebuild_selection_display)
+        _assert_emits(lambda: canvas.set_search_highlight([3]))
+        _assert_emits(canvas.clear_search_highlight)
+        _assert_emits(lambda: canvas.set_search_highlight([3]))
+        canvas.nep_result_data.reject_index = {1}
+        _assert_emits(lambda: canvas.set_reject_highlight([1], True))
+        _assert_emits(lambda: canvas.set_range_mode("full", persist=False))
+        _assert_emits(lambda: canvas.activate_dataset_by_index(1))
+
+        # Check spark card payloads in canonical order 0..N-1 after swapping dataset 1 to main
+        with patch.object(
+            canvas,
+            "_overlay_positions_for_indices",
+            wraps=canvas._overlay_positions_for_indices,
+        ) as overlay_spy:
+            payloads = canvas.get_spark_card_payloads()
+            # Lazy callables must NOT compute overlay positions during snapshot construction
+            assert overlay_spy.call_count == 0
+
+            assert [p["dataset_index"] for p in payloads] == [0, 1, 2]
+            assert [p["dataset"] for p in payloads] == [energy, force, desc]
+            assert [p["active"] for p in payloads] == [False, True, False]
+
+            expected_keys = {
+                "dataset_index",
+                "dataset",
+                "active",
+                "metrics",
+                "x",
+                "y",
+                "active_indices",
+                "x_range",
+                "y_range",
+                "parity_mode",
+                "version_key",
+                "selected_pos",
+                "search_pos",
+                "loaded_pos",
+                "reject_pos",
+                "current_pos",
+                "overlay_signature",
+            }
+            for payload, ds in zip(payloads, (energy, force, desc)):
+                assert set(payload.keys()) == expected_keys
+                cached_x, cached_y, _ = canvas._dataset_cache.arrays(ds)
+                assert payload["x"] is cached_x
+                assert payload["y"] is cached_y
+                assert payload["overlay_signature"] == (2, 1, 0, 1, 1)
+
+            # Energy current_pos has 1 point; Force current_pos has 2 atoms * 3 components = 6 points
+            e_cx, e_cy = payloads[0]["current_pos"]
+            assert e_cx.shape == (1,) and e_cy.shape == (1,)
+            f_cx, f_cy = payloads[1]["current_pos"]
+            assert f_cx.shape == (6,) and f_cy.shape == (6,)
+
+            # Invoking lazy callables returns accurate overlay coordinates
+            sel_e = payloads[0]["selected_pos"]()
+            assert sel_e.shape == (2, 2)
+            assert overlay_spy.call_count == 1
+            search_e = payloads[0]["search_pos"]()
+            assert search_e.shape == (1, 2)
+            reject_e = payloads[0]["reject_pos"]()
+            assert reject_e.shape == (1, 2)
+            loaded_e = payloads[0]["loaded_pos"]()
+            assert loaded_e.shape == (0, 2)
+
+        # apply_overlay_groups emits overlaysChanged and populates loaded_pos & selected_pos
+        _assert_emits(lambda: canvas.apply_overlay_groups([1], [2]))
+        grp_payloads = canvas.get_spark_card_payloads()
+        assert grp_payloads[0]["loaded_pos"]().shape == (1, 2)
+        assert grp_payloads[0]["selected_pos"]().shape == (1, 2)
+        assert grp_payloads[0]["overlay_signature"] == (1, 0, 1, 1, 1)
+
+        # Range mode change invalidates version_key
+        v_full = grp_payloads[0]["version_key"]
+        canvas.set_range_mode("smart", persist=False)
+        v_smart = canvas.get_spark_card_payloads()[0]["version_key"]
+        assert v_smart != v_full
+    finally:
+        canvas.close()
+
+    # ResultCanvasPlaceholder stub parity
+    placeholder = ResultCanvasPlaceholder()
+    try:
+        ph_events = []
+        placeholder.overlaysChanged.connect(lambda: ph_events.append(1))
+        assert placeholder.main_only_mode is False
+        placeholder.set_main_only_mode(True)
+        assert placeholder.main_only_mode is True
+        assert placeholder.get_spark_card_payloads() == []
+        assert placeholder.pick_structure_in_dataset(0, 0.0, 0.0, 1.0, 1.0) is None
+        placeholder.plot_nep_result()
+        assert len(ph_events) >= 1
+    finally:
+        placeholder.close()
+
+
+def test_preview_circular_disc_footprint_and_scaled_thumbnail_multiatom_current_point(restore_plot_prefs):
+    fp = vispy_canvas._PREVIEW_DISC_FOOTPRINT
+    assert fp.shape == (5, 5)
+    assert fp.dtype == np.bool_
+    # Corners are excluded (circular disc, not rectangle) while center and cardinal radius-2 are True
+    assert not fp[0, 0] and not fp[0, 4] and not fp[4, 0] and not fp[4, 4]
+    assert fp[2, 2] and fp[0, 2] and fp[4, 2] and fp[2, 0] and fp[2, 4]
+    np.testing.assert_array_equal(fp, fp.T)
+    assert vispy_canvas.VISPY_PREVIEW_WIDTH == 256
+    assert vispy_canvas.VISPY_PREVIEW_HEIGHT == 192
+
+    # Single-pixel impulse dilates to the exact circular footprint
+    impulse = np.zeros((11, 11), dtype=np.int32)
+    impulse[5, 5] = 1
+    dilated = vispy_canvas.DatasetGpuCache.preview_alpha(impulse, 1.0)
+    np.testing.assert_array_equal(dilated[3:8, 3:8] > 0, fp)
+
+    # Multi-atom current_point marker scales down on thumbnails vs full-detail main plots
+    marker_size = Config.getint("widget", "vispy_marker_size", 6) or 6
+    main_plot = vispy_canvas.ViewBoxWidget("force", full_detail=True)
+    thumb_plot = vispy_canvas.ViewBoxWidget("force", full_detail=False)
+    xs = np.array([0.0, 1.0, 2.0], dtype=np.float32)
+    ys = np.array([0.1, 1.1, 2.1], dtype=np.float32)
+    main_plot.set_current_point(xs, ys)
+    thumb_plot.set_current_point(xs, ys)
+
+    main_size = float(main_plot.current_point._data["a_size"][0])
+    thumb_size = float(thumb_plot.current_point._data["a_size"][0])
+    assert main_size == pytest.approx(float(marker_size + 1), abs=1e-4)
+    assert thumb_size == pytest.approx(max(2.5, marker_size * 0.45), abs=1e-4)
+    assert thumb_size < main_size

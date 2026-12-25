@@ -1,0 +1,155 @@
+{
+  "library_schema": 1,
+  "id": "builtin-point-defects-vacancy",
+  "name": "Point defects (vacancy scan)",
+  "kind": "template",
+  "template_version": 1,
+  "category": "Defect",
+  "description": "Expand a periodic host cell, pool uniform and species-targeted vacancy defects in parallel, apply atomic perturbations, and filter short contacts.",
+  "input_requirement": "Load a periodic crystal structure. Update the targeted vacancy element rule and defect counts to match your host chemistry before running.",
+  "created_at": "2026-12-25T00:00:00+00:00",
+  "updated_at": "2026-12-25T00:00:00+00:00",
+  "workflow": {
+    "software_version": "3.0.1.dev29",
+    "workflow_schema": 2,
+    "cards": [
+      {
+        "class": "SuperCellCard",
+        "check_state": true,
+        "metadata": {
+          "card_name": "Super Cell",
+          "card_version": "",
+          "contributors": [
+            "NepTrainKit"
+          ]
+        },
+        "params": {
+          "mode": "max_atoms",
+          "output_mode": "single",
+          "target_policy": "at_least",
+          "super_scale": [
+            2,
+            2,
+            2
+          ],
+          "target_cell": [
+            12.0,
+            12.0,
+            12.0
+          ],
+          "max_atoms": 64,
+          "fixed_axis_flags": [
+            false,
+            false,
+            false
+          ],
+          "fixed_axis_scale": [
+            1,
+            1,
+            1
+          ]
+        }
+      },
+      {
+        "class": "CardGroup",
+        "check_state": true,
+        "metadata": {
+          "card_name": "Branch Merge",
+          "card_version": "",
+          "contributors": [
+            "NepTrainKit"
+          ]
+        },
+        "card_list": [
+          {
+            "class": "VacancyDefectCard",
+            "check_state": true,
+            "metadata": {
+              "card_name": "Vacancy Defect Generation",
+              "card_version": "",
+              "contributors": [
+                "NepTrainKit"
+              ]
+            },
+            "params": {
+              "engine_type": 1,
+              "num_condition": 1,
+              "use_num": true,
+              "concentration_condition": 0.02,
+              "count_mode": "fixed",
+              "max_structures": 10,
+              "use_seed": true,
+              "seed": 42
+            }
+          },
+          {
+            "class": "RandomVacancyCard",
+            "check_state": true,
+            "metadata": {
+              "card_name": "Targeted Vacancy",
+              "card_version": "",
+              "contributors": [
+                "NepTrainKit"
+              ]
+            },
+            "params": {
+              "rules": [
+                {
+                  "element": "Fe",
+                  "count": [
+                    1,
+                    2
+                  ]
+                }
+              ],
+              "max_structures": 10,
+              "use_seed": true,
+              "seed": 42
+            }
+          }
+        ],
+        "filter_card": null
+      },
+      {
+        "class": "PerturbCard",
+        "check_state": true,
+        "metadata": {
+          "card_name": "Atomic Perturb",
+          "card_version": "",
+          "contributors": [
+            "NepTrainKit"
+          ]
+        },
+        "params": {
+          "engine_type": 0,
+          "max_distance": 0.15,
+          "max_num": 5,
+          "identify_organic": false,
+          "use_element_scaling": false,
+          "element_scalings": {},
+          "use_seed": true,
+          "seed": 42
+        }
+      },
+      {
+        "class": "GeometryFilterCard",
+        "check_state": true,
+        "metadata": {
+          "card_name": "Geometry Filter",
+          "card_version": "",
+          "contributors": [
+            "NepTrainKit"
+          ]
+        },
+        "params": {
+          "min_pair_distance": 1.4,
+          "min_volume_per_atom": 0.0,
+          "max_volume_per_atom": 0.0,
+          "min_density": 0.0,
+          "max_density": 0.0,
+          "require_finite_cell": true
+        }
+      }
+    ]
+  }
+}

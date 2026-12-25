@@ -1,0 +1,101 @@
+{
+  "library_schema": 1,
+  "id": "builtin-surface-slab-adsorbate",
+  "name": "Surface slab perturbation",
+  "kind": "template",
+  "template_version": 1,
+  "category": "Defect",
+  "description": "Cleave low-index surface slabs across multiple thicknesses, apply bounded atomic perturbations, and remove unphysical close contacts.",
+  "input_requirement": "Load a periodic bulk crystal structure. Review the Miller indices, slab thicknesses, vacuum spacing, and perturbation amplitude before running.",
+  "created_at": "2026-12-25T00:00:00+00:00",
+  "updated_at": "2026-12-25T00:00:00+00:00",
+  "workflow": {
+    "software_version": "3.0.1.dev29",
+    "workflow_schema": 2,
+    "cards": [
+      {
+        "class": "RandomSlabCard",
+        "check_state": true,
+        "metadata": {
+          "card_name": "Surface Slab Scan",
+          "card_version": "",
+          "contributors": [
+            "NepTrainKit"
+          ]
+        },
+        "params": {
+          "hkl_list": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              1,
+              0
+            ],
+            [
+              1,
+              1,
+              1
+            ]
+          ],
+          "layer_range": [
+            4,
+            6,
+            1
+          ],
+          "vacuum_range": [
+            12.0,
+            12.0,
+            1.0
+          ],
+          "normal_pbc": true,
+          "max_outputs": 20,
+          "max_generated_atoms": 50000
+        }
+      },
+      {
+        "class": "PerturbCard",
+        "check_state": true,
+        "metadata": {
+          "card_name": "Atomic Perturb",
+          "card_version": "",
+          "contributors": [
+            "NepTrainKit"
+          ]
+        },
+        "params": {
+          "engine_type": 0,
+          "max_distance": 0.15,
+          "max_num": 8,
+          "identify_organic": false,
+          "use_element_scaling": false,
+          "element_scalings": {},
+          "use_seed": true,
+          "seed": 42
+        }
+      },
+      {
+        "class": "GeometryFilterCard",
+        "check_state": true,
+        "metadata": {
+          "card_name": "Geometry Filter",
+          "card_version": "",
+          "contributors": [
+            "NepTrainKit"
+          ]
+        },
+        "params": {
+          "min_pair_distance": 1.4,
+          "min_volume_per_atom": 0.0,
+          "max_volume_per_atom": 0.0,
+          "min_density": 0.0,
+          "max_density": 0.0,
+          "require_finite_cell": true
+        }
+      }
+    ]
+  }
+}

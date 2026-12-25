@@ -1,0 +1,206 @@
+{
+  "library_schema": 1,
+  "id": "builtin-magnetic-orders-spin-perturb",
+  "name": "Magnetic orders + spin perturb",
+  "kind": "template",
+  "template_version": 1,
+  "category": "Magnetism",
+  "description": "Build a supercell, label alternating A/B layers, branch into FM and AFM magnetic orders with explicit merge, and generate noncollinear spin perturbations.",
+  "input_requirement": "Load a periodic magnetic crystal structure (e.g. bcc Fe). Review the supercell size, per-element moment map, and spin rotation angles before running.",
+  "created_at": "2026-12-25T00:00:00+00:00",
+  "updated_at": "2026-12-25T00:00:00+00:00",
+  "workflow": {
+    "software_version": "3.0.1.dev29",
+    "workflow_schema": 2,
+    "cards": [
+      {
+        "class": "SuperCellCard",
+        "check_state": true,
+        "metadata": {
+          "card_name": "Super Cell",
+          "card_version": "",
+          "contributors": [
+            "NepTrainKit"
+          ]
+        },
+        "params": {
+          "mode": "scale",
+          "output_mode": "single",
+          "target_policy": "at_least",
+          "super_scale": [
+            2,
+            2,
+            2
+          ],
+          "target_cell": [
+            10.0,
+            10.0,
+            10.0
+          ],
+          "max_atoms": 64,
+          "fixed_axis_flags": [
+            false,
+            false,
+            false
+          ],
+          "fixed_axis_scale": [
+            1,
+            1,
+            1
+          ]
+        }
+      },
+      {
+        "class": "GroupLabelCard",
+        "check_state": true,
+        "metadata": {
+          "card_name": "Layer Groups",
+          "card_version": "",
+          "contributors": [
+            "NepTrainKit"
+          ]
+        },
+        "params": {
+          "miller_index": "001",
+          "layer_tolerance": 0.05,
+          "group_a": "A",
+          "group_b": "B",
+          "overwrite": true
+        }
+      },
+      {
+        "class": "WorkflowFork",
+        "check_state": true,
+        "metadata": {
+          "card_name": "Branch Fork",
+          "card_version": "",
+          "contributors": [
+            "NepTrainKit"
+          ]
+        },
+        "merge": true,
+        "branches": [
+          {
+            "id": "A",
+            "name": "FM",
+            "enabled": true,
+            "cards": [
+              {
+                "class": "MagneticOrderCard",
+                "check_state": true,
+                "metadata": {
+                  "card_name": "Magnetic Order",
+                  "card_version": "",
+                  "contributors": [
+                    "NepTrainKit"
+                  ]
+                },
+                "params": {
+                  "format": "noncollinear",
+                  "axis": [
+                    0.0,
+                    0.0,
+                    1.0
+                  ],
+                  "magmom_map": "Fe:2.2,Co:1.7,Ni:0.6,Mn:2.5,Cr:1.0",
+                  "use_element_dirs": false,
+                  "default_moment": 0.0,
+                  "apply_elements": "",
+                  "gen_fm": true,
+                  "gen_afm": false,
+                  "afm_mode": "group_ab",
+                  "afm_kvec": "111",
+                  "afm_group_a": "A",
+                  "afm_group_b": "B",
+                  "afm_zero_unknown": true,
+                  "gen_pm": false,
+                  "pm_count": 10,
+                  "pm_direction": "sphere",
+                  "pm_cone_angle": 30.0,
+                  "pm_balanced": true,
+                  "use_seed": true,
+                  "seed": 42,
+                  "max_outputs": 10
+                }
+              }
+            ]
+          },
+          {
+            "id": "B",
+            "name": "AFM",
+            "enabled": true,
+            "cards": [
+              {
+                "class": "MagneticOrderCard",
+                "check_state": true,
+                "metadata": {
+                  "card_name": "Magnetic Order",
+                  "card_version": "",
+                  "contributors": [
+                    "NepTrainKit"
+                  ]
+                },
+                "params": {
+                  "format": "noncollinear",
+                  "axis": [
+                    0.0,
+                    0.0,
+                    1.0
+                  ],
+                  "magmom_map": "Fe:2.2,Co:1.7,Ni:0.6,Mn:2.5,Cr:1.0",
+                  "use_element_dirs": false,
+                  "default_moment": 0.0,
+                  "apply_elements": "",
+                  "gen_fm": false,
+                  "gen_afm": true,
+                  "afm_mode": "group_ab",
+                  "afm_kvec": "111",
+                  "afm_group_a": "A",
+                  "afm_group_b": "B",
+                  "afm_zero_unknown": true,
+                  "gen_pm": false,
+                  "pm_count": 10,
+                  "pm_direction": "sphere",
+                  "pm_cone_angle": 30.0,
+                  "pm_balanced": true,
+                  "use_seed": true,
+                  "seed": 42,
+                  "max_outputs": 10
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "class": "MagneticMomentRotationCard",
+        "check_state": true,
+        "metadata": {
+          "card_name": "Spin Perturb",
+          "card_version": "",
+          "contributors": [
+            "NepTrainKit"
+          ]
+        },
+        "params": {
+          "elements": "",
+          "max_angle": 25.0,
+          "num_structures": 12,
+          "lift_scalar": true,
+          "axis": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "disturb_magnitude": true,
+          "magnitude_factor": [
+            0.85,
+            1.15
+          ],
+          "use_seed": true,
+          "seed": 42
+        }
+      }
+    ]
+  }
+}

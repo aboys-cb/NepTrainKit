@@ -7,36 +7,26 @@ scorecard assembly/comparison lives in :mod:`.scorecard`.
 
 from __future__ import annotations
 
-import json
-import time
-import uuid
+from contextlib import contextmanager
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+import json
 from pathlib import Path
+import threading
+import time
+import uuid
 
 from sqlalchemy import func, select
 
-from NepTrainKit.core.dataset.models import (
-    BenchmarkRun,
-    BenchmarkSet,
-    BenchmarkSuite,
-    BenchmarkSuiteGroup,
-    BenchmarkSuiteSet,
-    ModelVersion,
-)
+from NepTrainKit.core.dataset.models import BenchmarkRun, BenchmarkSet, BenchmarkSuite, BenchmarkSuiteGroup, BenchmarkSuiteSet, ModelVersion
+from NepTrainKit.core.types import get_configured_nep_backend, parse_nep_backend
 
 from . import model_registry as _registry
 from . import scorecard as _scorecard
 from .adapters import ModelAdapter, get_model_adapter, package_version, validate_offline_prediction
 from .grouping import eos_frame_groups
 from .library import FileRef, Library, get_library, sha256_bytes
-from .model_registry import (
-    INBOX_PROJECT,
-    ModelDraft,
-    ModelRemovedDuringValidation,
-    find_model_files,
-    parse_model_header,
-)
+from .model_registry import INBOX_PROJECT, ModelDraft, ModelRemovedDuringValidation, find_model_files, parse_model_header
 from .protocols import FIXED_GEOMETRY, ModelCapabilities, detect_protocol, get_protocol, protocol_for_set, read_frames
 from .protocols.base import unlabelled_copies
 from .scorecard import DEFAULT_TOLERANCE, compare
@@ -75,22 +65,16 @@ _nep_predictor = _default_nep_predictor
 
 class _OfflineLiveInferenceGuard:
     """Invoke the adapter's offline error only when cached predictions are absent."""
-
     def __init__(self, adapter: ModelAdapter, model_path: Path, backend: str):
-        self._adapter = adapter
-        self._model_path = model_path
-        self._backend = backend
-
+        self._adapter, self._model_path, self._backend = adapter, model_path, backend
     def predict(self, structures):
         return self._adapter.create_predictor(self._model_path, self._backend)
 
 
 class _StaticPredictionProvider:
     """Supply validated offline prediction arrays to :class:`CachedPrediction`."""
-
     def __init__(self, prediction):
         self._prediction = prediction
-
     def predict(self, structures):
         return self._prediction
 
@@ -99,19 +83,18 @@ class _StaticPredictionProvider:
 class ValidationService:
     library: Library | None = None
     predictor_factory: Callable[[Path, str], object] | None = None
-    backend: str = "auto"
+    backend: str | None = "auto"
 
     def __post_init__(self):
         self.library = self.library or get_library()
         self.db = self.library.database
         self.predictor_factory = self.predictor_factory or _nep_predictor
-        self._temporary_suites = {}
-        self._temporary_sets = {}
-        self._temporary_data = {}
-        self._temporary_runs = {}
-        self._temporary_results = {}
-        self._accuracy_view_cache = {}
-        self._plot_series_cache = {}
+        if self.backend is None:
+            self.backend = get_configured_nep_backend().value
+        self._temporary_suites, self._temporary_sets, self._temporary_data = {}, {}, {}
+        self._temporary_runs, self._temporary_results = {}, {}
+        self._accuracy_view_cache, self._plot_series_cache = {}, {}
+        self._predictor_session_local, self._model_capabilities_cache = threading.local(), {}
 
     # -- models ---------------------------------------------------------------
     def capture_model(
@@ -720,52 +703,97 @@ class ValidationService:
             return self.predictor_factory(model_path, self.backend)
         return adapter.create_predictor(model_path, self.backend)
 
+    @contextmanager
+    def predictor_session(self):
+        """Reuse live predictors per model within one batch evaluation."""
+        if getattr(self._predictor_session_local, "cache", None) is not None:
+            yield
+            return
+        cache = self._predictor_session_local.cache = {}
+        try:
+            yield
+        finally:
+            self._predictor_session_local.cache = None
+            for predictor in cache.values():
+                if callable(getattr(predictor, "close", None)):
+                    predictor.close()
+
     def _reuse_cached_run(self, model: dict, cached: dict | None, environment: dict, *, cache_directory, force: bool = False):
-        if (
-            cache_directory is None
-            and not force
-            and cached
-            and cached["status"] == "succeeded"
-            and _finite_metrics(cached["metrics"])
-            and cached["environment"] == environment
-        ):
+        if (cache_directory is None and not force and cached and cached["status"] == "succeeded"
+                and _finite_metrics(cached["metrics"]) and cached["environment"] == environment):
             with self.db.session() as session:
                 _run_model(session, model["id"], model["content_hash"])
                 return cached
         return None
 
-    def _predict(
-        self, model: dict, model_path: Path, benchmark: dict, protocol, *,
-        adapter: ModelAdapter, environment: dict, cached: dict | None, force: bool,
-        cache_directory: str | Path | None, frames,
-    ):
+    def _lightweight_cached_run(self, model, model_path, protocol, adapter, environment, cached, *, cache_directory, force):
+        """Match a cached run without allocating a native NepCalculator."""
+        if (force or cache_directory is not None or not cached or cached["status"] != "succeeded"
+                or self.predictor_factory is not _default_nep_predictor or adapter.model_type.upper() != "NEP"):
+            return None
+        try:
+            requested, cached_env = parse_nep_backend(self.backend).value, cached.get("environment") or {}
+            if requested == "cpu":
+                resolved = "cpu"
+            else:
+                from NepTrainKit.core.adapter_api import backend_status
+                cuda_ok = bool(backend_status("cuda").available)
+                resolved = ("cuda" if cuda_ok else None) if requested == "cuda" else ("cpu" if not cuda_ok else ("cuda" if cached_env.get("backend") == "cuda" else None))
+            if resolved is None:
+                return None
+            probe = dict(environment, backend=resolved)
+            if protocol.kind == "diagnostic":
+                if any(cached_env.get(key) != value for key, value in probe.items()):
+                    return None
+                cap_key = (model["content_hash"], str(environment.get("nep_adapters", "")))
+                if cap_key not in self._model_capabilities_cache:
+                    from NepTrainKit.core.adapter_api import inspect_model
+                    self._model_capabilities_cache[cap_key] = sorted(getattr(inspect_model(model_path), "capability_names", ()))
+                probe["model_capabilities"] = self._model_capabilities_cache[cap_key]
+        except Exception:
+            return None
+        return self._reuse_cached_run(model, cached, probe, cache_directory=cache_directory, force=force)
+
+    def _predict(self, model: dict, model_path: Path, benchmark: dict, protocol, *,
+                 adapter: ModelAdapter, environment: dict, cached: dict | None, force: bool,
+                 cache_directory: str | Path | None, frames):
         if not adapter.supports_live_inference:
             reused = self._reuse_cached_run(model, cached, environment, cache_directory=cache_directory, force=force)
             if reused is not None:
                 return reused, None, frames
             if force:
                 adapter.create_predictor(model_path, self.backend)
-            if frames is None:
-                frames = self.set_frames(benchmark["id"])
+            frames = self.set_frames(benchmark["id"]) if frames is None else frames
             shared = self._prediction_cache(environment, _OfflineLiveInferenceGuard(adapter, model_path, self.backend), refresh=False)
             evaluation = protocol.evaluate(shared, frames)
             if shared.source:
                 evaluation.details["prediction_source"] = shared.source
             return None, evaluation, frames
 
-        predictor = None
-        try:
-            predictor = self._create_predictor(model, model_path, adapter)
-            environment["backend"] = str(getattr(predictor, "backend", self.backend))
-            if protocol.kind == "diagnostic":
-                environment["model_capabilities"] = sorted(
-                    getattr(getattr(predictor, "model_info", None), "capability_names", ())
-                )
-            reused = self._reuse_cached_run(model, cached, environment, cache_directory=cache_directory)
+        session_cache = getattr(self._predictor_session_local, "cache", None)
+        cache_key = (model["content_hash"], str(self.backend), adapter.model_type.upper(), id(self.predictor_factory))
+        predictor = session_cache.get(cache_key) if session_cache is not None else None
+        if predictor is None:
+            reused = self._lightweight_cached_run(model, model_path, protocol, adapter, environment, cached, cache_directory=cache_directory, force=force)
             if reused is not None:
                 return reused, None, frames
-            if frames is None:
-                frames = self.set_frames(benchmark["id"])
+        owns_predictor = session_cache is None
+        try:
+            if predictor is None:
+                predictor = self._create_predictor(model, model_path, adapter)
+                if session_cache is not None:
+                    if len(session_cache) >= 4:
+                        evicted = session_cache.pop(next(iter(session_cache)))
+                        if callable(getattr(evicted, "close", None)):
+                            evicted.close()
+                    session_cache[cache_key] = predictor
+            environment["backend"] = str(getattr(predictor, "backend", self.backend))
+            if protocol.kind == "diagnostic":
+                environment["model_capabilities"] = sorted(getattr(getattr(predictor, "model_info", None), "capability_names", ()))
+            reused = self._reuse_cached_run(model, cached, environment, cache_directory=cache_directory, force=force)
+            if reused is not None:
+                return reused, None, frames
+            frames = self.set_frames(benchmark["id"]) if frames is None else frames
             if protocol.kind == "diagnostic":
                 evaluation = protocol.evaluate(predictor, frames)
             else:
@@ -774,10 +802,15 @@ class ValidationService:
                 if shared.source:
                     evaluation.details["prediction_source"] = shared.source
             return None, evaluation, frames
+        except Exception as exc:
+            from .protocols.diagnostic import UnsupportedDiagnostic
+            if session_cache is not None and predictor is not None and not isinstance(exc, UnsupportedDiagnostic):
+                session_cache.pop(cache_key, None)
+                owns_predictor = True
+            raise
         finally:
-            close = getattr(predictor, "close", None)
-            if callable(close):
-                close()
+            if owns_predictor and callable(getattr(predictor, "close", None)):
+                predictor.close()
 
     def _open_evaluation_inputs(self, model: dict, benchmark: dict, set_id: str) -> Path:
         if not model["content_hash"]:
@@ -978,10 +1011,11 @@ class ValidationService:
             model_hash = _run_model(session, model_id, expected_model_hash).content_hash
         sets = self.suite_sets(suite_id)
         runs = []
-        for index, benchmark in enumerate(sets):
-            if progress is not None:
-                progress(index, len(sets), benchmark)
-            runs.append(self.evaluate(model_id, benchmark["id"], force=force, expected_model_hash=model_hash))
+        with self.predictor_session():
+            for index, benchmark in enumerate(sets):
+                if progress is not None:
+                    progress(index, len(sets), benchmark)
+                runs.append(self.evaluate(model_id, benchmark["id"], force=force, expected_model_hash=model_hash))
         return runs
 
     def _prediction_cache(self, environment, predictor=None, *, refresh=False):

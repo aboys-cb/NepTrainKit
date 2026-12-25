@@ -11,10 +11,16 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+from ase.data import atomic_numbers as _ase_atomic_numbers
 
 from NepTrainKit.core.audit.magnetic_inventory import _spin_array, analyze_structure_magnetism
 from NepTrainKit.core.geometry_cache import structure_cell_array, structure_pbc_flags
 from NepTrainKit.core.sro_sampling import _pair_counts_from_species, _warren_cowley_alpha_value, detect_neighbor_shells
+
+try:
+    from NepTrainKit._native import _magnetism as _native_magnetism
+except ImportError:
+    _native_magnetism = None
 
 _SCALE_EPS = 1.0e-12
 
@@ -90,6 +96,109 @@ def _finite_or_zero(value: Any) -> float:
     return val if np.isfinite(val) else 0.0
 
 
+def _chemical_sro_feature_row_native(
+    structure: Any,
+    symbols: np.ndarray,
+    unique_symbols: list[str],
+    native_fn: Any,
+) -> dict[str, np.ndarray] | None:
+    """Fast C++ 1st/2nd-shell chemical SRO extraction for periodic structures."""
+    try:
+        pbc = np.asarray(structure_pbc_flags(structure), dtype=bool).reshape(3)
+    except ValueError:
+        return None
+    if not np.all(pbc):
+        return None
+
+    cell_f64 = np.asarray(structure_cell_array(structure, dtype=np.float64), dtype=np.float64).reshape(3, 3)
+    if not np.isfinite(cell_f64).all() or abs(float(np.linalg.det(cell_f64))) <= 1.0e-8:
+        return None
+
+    positions = np.ascontiguousarray(structure.positions, dtype=np.float32)
+    n_atoms = len(symbols)
+    if positions.shape != (n_atoms, 3) or not np.isfinite(positions).all():
+        return None
+
+    try:
+        sym_to_z = {sym: int(_ase_atomic_numbers[sym]) for sym in unique_symbols}
+    except KeyError:
+        return None
+
+    atomic_numbers_view = getattr(structure, "atomic_numbers_view", None)
+    if callable(atomic_numbers_view):
+        z_arr = np.ascontiguousarray(atomic_numbers_view(np.int16), dtype=np.int16).reshape(-1)
+    elif hasattr(structure, "numbers"):
+        z_arr = np.ascontiguousarray(structure.numbers, dtype=np.int16).reshape(-1)
+    else:
+        z_arr = np.asarray([sym_to_z[str(s)] for s in symbols], dtype=np.int16)
+    if z_arr.shape != (n_atoms,):
+        return None
+
+    try:
+        payload = native_fn(
+            positions,
+            np.ascontiguousarray(cell_f64, dtype=np.float32),
+            np.ascontiguousarray(pbc, dtype=bool),
+            None,
+            z_arr,
+            2,
+            1.18,
+            1,
+        )
+    except (RuntimeError, ValueError):
+        return None
+
+    chem_rows = payload.get("chemical_sro") or ()
+    if not chem_rows:
+        return None
+
+    lookup = {
+        (int(entry[0]), int(entry[1]), int(entry[2])): entry
+        for entry in chem_rows
+    }
+
+    def _pair_shell_stats(shell: int, z_a: int, z_b: int) -> tuple[float, float, float]:
+        row_ab = lookup.get((shell, z_a, z_b))
+        row_ba = lookup.get((shell, z_b, z_a))
+        p_ba = float(row_ab[6]) if row_ab is not None else 0.0
+        p_ab = float(row_ba[6]) if row_ba is not None else 0.0
+        terms: list[float] = []
+        if row_ab is not None and float(row_ab[7]) > 1.0e-12:
+            terms.append(float(row_ab[8]))
+        if row_ba is not None and float(row_ba[7]) > 1.0e-12:
+            terms.append(float(row_ba[8]))
+        alpha = float(sum(terms) / len(terms)) if terms else 0.0
+        return alpha, p_ba, p_ab
+
+    row: dict[str, np.ndarray] = {}
+    n_species = len(unique_symbols)
+    for a_id, sym_a in enumerate(unique_symbols):
+        z_a = sym_to_z[sym_a]
+        for b_id in range(a_id + 1, n_species):
+            sym_b = unique_symbols[b_id]
+            z_b = sym_to_z[sym_b]
+            alpha1, p_b_given_a1, p_a_given_b1 = _pair_shell_stats(1, z_a, z_b)
+            alpha2, p_b_given_a2, p_a_given_b2 = _pair_shell_stats(2, z_a, z_b)
+            row[f"input_chemical_sro:{sym_a}-{sym_b}"] = np.asarray(
+                (
+                    alpha1,
+                    p_b_given_a1,
+                    p_a_given_b1,
+                    p_b_given_a1,
+                    p_b_given_a1,
+                    p_b_given_a1,
+                    p_a_given_b1,
+                    p_a_given_b1,
+                    p_a_given_b1,
+                    alpha2,
+                    p_b_given_a2,
+                    p_a_given_b2,
+                ),
+                dtype=np.float64,
+            )
+    return row
+
+
 def _chemical_sro_feature_row(
     structure: Any,
     symbols: np.ndarray,
@@ -98,6 +207,16 @@ def _chemical_sro_feature_row(
     """Model-free 1st/2nd shell chemical composition and Warren-Cowley SRO."""
     if len(unique_symbols) < 2 or len(symbols) < 2:
         return {}
+    native_fn = getattr(_native_magnetism, "analyze_shell_sro_and_magnetism", None)
+    if callable(native_fn):
+        native_row = _chemical_sro_feature_row_native(
+            structure,
+            symbols,
+            unique_symbols,
+            native_fn,
+        )
+        if native_row is not None:
+            return native_row
     shells = detect_neighbor_shells(structure, max_shells=2)
     if not shells:
         return {}

@@ -470,3 +470,34 @@ def test_reexports_preserved_on_service_module():
     assert service_module.find_model_files is model_registry.find_model_files
     assert service_module.compare is scorecard.compare
     assert service_module.DEFAULT_TOLERANCE == scorecard.DEFAULT_TOLERANCE
+
+
+def test_validation_service_backend_default_none_and_controller_sync(tmp_path: Path, monkeypatch):
+    from PySide6.QtWidgets import QApplication, QWidget
+    from NepTrainKit.config import Config
+    from NepTrainKit.core.validation import library as library_module
+    from NepTrainKit.ui.views.validation_controller import ValidationController
+    from NepTrainKit.ui.views.validation_state import ValidationWorkspaceState
+
+    prev_backend = Config.get("nep", "backend")
+    try:
+        Config.set("nep", "backend", "cpu")
+        lib = Library(tmp_path / "backend-lib")
+        assert ValidationService(lib).backend == "auto"
+        assert ValidationService(lib, backend=None).backend == "cpu"
+
+        monkeypatch.setattr(library_module, "get_library", lambda: lib)
+        QApplication.instance() or QApplication([])
+        host = QWidget()
+        controller = ValidationController(host, ValidationWorkspaceState())
+        svc = controller.service()
+        assert svc.backend == "cpu"
+
+        Config.set("nep", "backend", "auto")
+        assert controller.service() is svc
+        assert svc.backend == "auto"
+    finally:
+        if prev_backend is None:
+            Config.delete("nep", "backend")
+        else:
+            Config.set("nep", "backend", prev_backend)

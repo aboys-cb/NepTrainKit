@@ -307,29 +307,68 @@ class StructureGeometryCache:
             for source_index, value in records.items():
                 bucket[int(source_index)] = value
 
+    @staticmethod
+    def _structure_atomic_numbers(
+        structure: Any,
+        type_map_z_cache: dict[tuple[str, ...], np.ndarray],
+    ) -> np.ndarray:
+        ap = getattr(structure, "atomic_properties", None)
+        if isinstance(ap, Mapping) and "species" not in ap and "species_id" in ap:
+            fields = getattr(structure, "additional_fields", None)
+            tmap = fields.get("type_map") if isinstance(fields, Mapping) else None
+            if tmap is not None:
+                raw_sid = ap["species_id"]
+                sid = (
+                    raw_sid.ravel()
+                    if isinstance(raw_sid, np.ndarray) and raw_sid.dtype.kind in ("i", "u")
+                    else np.asarray(raw_sid, dtype=np.int32).ravel()
+                )
+                if sid.size == 0:
+                    return np.empty(0, dtype=np.int16)
+                if (
+                    len(tmap) > 0
+                    and (sid.dtype.kind == "u" or int(sid.min()) >= 0)
+                    and int(sid.max()) < len(tmap)
+                ):
+                    key = tuple(str(symbol) for symbol in tmap)
+                    z_map = type_map_z_cache.get(key)
+                    if z_map is None:
+                        z_map = np.asarray(
+                            [atomic_numbers.get(symbol, -1) for symbol in key],
+                            dtype=np.int16,
+                        )
+                        type_map_z_cache[key] = z_map
+                    frame_numbers = z_map[sid]
+                    if np.any(frame_numbers < 0):
+                        raise ValueError("A structure contains an unknown element.")
+                    return np.ascontiguousarray(frame_numbers, dtype=np.int16)
+        symbols = tuple(str(symbol) for symbol in structure.elements)
+        try:
+            return np.asarray(
+                [atomic_numbers[symbol] for symbol in symbols], dtype=np.int16
+            )
+        except KeyError as exc:
+            raise ValueError("A structure contains an unknown element.") from exc
+
     def _build_all(self) -> GeometrySnapshot:
         positions: list[np.ndarray] = []
         cells: list[np.ndarray] = []
         pbc: list[np.ndarray] = []
         numbers: list[np.ndarray] = []
         atom_counts = np.empty(len(self._structures), dtype=np.int64)
+        type_map_z_cache: dict[tuple[str, ...], np.ndarray] = {}
         for row, structure in enumerate(self._structures):
-            symbols = tuple(str(symbol) for symbol in structure.elements)
+            frame_numbers = self._structure_atomic_numbers(structure, type_map_z_cache)
             frame_positions = np.ascontiguousarray(structure.positions, dtype=np.float32)
             frame_cell = structure_cell_array(structure, dtype=np.float32)
-            if frame_positions.shape != (len(symbols), 3) or frame_cell.shape != (3, 3):
+            atom_count = int(frame_numbers.shape[0])
+            if frame_positions.shape != (atom_count, 3) or frame_cell.shape != (3, 3):
                 raise ValueError("A structure has invalid positions or cell data.")
-            try:
-                frame_numbers = np.asarray(
-                    [atomic_numbers[symbol] for symbol in symbols], dtype=np.int16
-                )
-            except KeyError as exc:
-                raise ValueError("A structure contains an unknown element.") from exc
             positions.append(frame_positions)
             cells.append(frame_cell)
             pbc.append(structure_pbc_flags(structure))
             numbers.append(frame_numbers)
-            atom_counts[row] = len(symbols)
+            atom_counts[row] = atom_count
         atom_offsets = np.empty(len(self._structures) + 1, dtype=np.int64)
         atom_offsets[0] = 0
         np.cumsum(atom_counts, out=atom_offsets[1:])

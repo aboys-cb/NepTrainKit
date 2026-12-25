@@ -876,3 +876,345 @@ def test_main_window_close_and_handoff_guards_unsaved_changes():
         )
     box_cls.assert_called_once()
     run_mock.assert_called_once()
+
+
+def test_select_structure_indices_uses_single_replace_and_jumps_3d_viewer():
+    from NepTrainKit.ui.views.show_nep import actions as show_nep_actions
+
+    apply_calls = []
+    select_calls = []
+    shown = []
+    spin_values = []
+
+    class FakeSpinBox:
+        def __init__(self, initial=0):
+            self._value = initial
+
+        def value(self):
+            return self._value
+
+        def setValue(self, val):
+            self._value = val
+            spin_values.append(val)
+
+    data = SimpleNamespace(select_index={0, 1})
+
+    def fake_apply(indices, mode):
+        apply_calls.append((list(indices), mode))
+        data.select_index = set(indices)
+
+    canvas = SimpleNamespace(
+        apply_selection_result=fake_apply,
+        select_index=lambda idxs, rev=False: select_calls.append((list(idxs), rev)),
+    )
+    filter_bar = SimpleNamespace(set_selection_count=Mock())
+    viewer = SimpleNamespace(
+        nep_result_data=data,
+        graph_widget=SimpleNamespace(canvas=canvas),
+        structure_filter_bar=filter_bar,
+        struct_index_spinbox=FakeSpinBox(0),
+        show_current_structure=lambda idx: shown.append(idx),
+        _refresh_export_actions=Mock(),
+    )
+
+    # Jumping from frame 0 to [5, 2, 5] replaces selection in one call and updates spinbox to 2.
+    show_nep_actions.select_structure_indices(viewer, [5, 2, 5, -1])
+    assert apply_calls == [([2, 5], "replace")]
+    assert select_calls == []
+    assert spin_values == [2]
+    assert shown == []
+    filter_bar.set_selection_count.assert_called_with(2)
+    viewer._refresh_export_actions.assert_called_once()
+
+    # Selecting a subset starting at the already-active frame 2 refreshes the 3D view directly.
+    show_nep_actions.select_structure_indices(viewer, [2, 7])
+    assert apply_calls[-1] == ([2, 7], "replace")
+    assert spin_values == [2]
+    assert shown == [2]
+
+
+def test_distribution_selection_uses_single_apply_and_emits_structure_index():
+    from NepTrainKit.ui.views.nep import NepResultPlotWidget
+
+    apply_calls = []
+    emitted_indices = []
+    data = SimpleNamespace(select_index={1, 3})
+
+    def fake_apply(indices, mode):
+        apply_calls.append((list(indices), mode))
+        if mode == "add":
+            data.select_index |= set(indices)
+        else:
+            data.select_index = set(indices)
+
+    widget = NepResultPlotWidget.__new__(NepResultPlotWidget)
+    widget.canvas = SimpleNamespace(apply_selection_result=fake_apply)
+    widget.structureIndexChanged = SimpleNamespace(emit=emitted_indices.append)
+
+    with patch("NepTrainKit.ui.views.nep.MessageManager.send_info_message"):
+        NepResultPlotWidget._apply_distribution_selection(widget, data, [4, 2, 4], "replace")
+        NepResultPlotWidget._apply_distribution_selection(widget, data, [1, 4], "intersect")
+        NepResultPlotWidget._apply_distribution_selection(widget, data, [7], "add")
+
+    assert apply_calls == [
+        ([2, 4], "replace"),
+        ([4], "replace"),
+        ([7], "add"),
+    ]
+    assert emitted_indices == [2, 4, 7]
+
+
+def test_show_nep_send_selected_structures_to_make_dataset_and_toolbar_sync():
+    from NepTrainKit.ui.views.show_nep import actions as show_nep_actions
+    from NepTrainKit.ui.views.toolbar import NepDisplayGraphicsToolBar
+
+    app = QApplication.instance() or QApplication([])
+    toolbar = NepDisplayGraphicsToolBar()
+    assert "send_to_make_dataset" in toolbar._actions
+    action_order = [
+        key for key, act in toolbar._actions.items() if act in toolbar.actions()
+    ]
+    assert action_order.index("send_to_make_dataset") == action_order.index("export_descriptor") + 1
+    toolbar.close()
+
+    structures = [
+        ase_atoms_to_structure(Atoms("Fe", positions=[[0, 0, 0]])),
+        ase_atoms_to_structure(Atoms("Ni", positions=[[1, 0, 0]])),
+        ase_atoms_to_structure(Atoms("Co", positions=[[2, 0, 0]])),
+    ]
+    data = SimpleNamespace(
+        load_flag=True,
+        select_index={0, 2},
+        data_xyz_path=Path("FeNiCo.xyz"),
+        structure=SimpleNamespace(
+            all_data=structures,
+            now_data=np.array(structures, dtype=object),
+            now_indices=np.array([0, 1, 2], dtype=np.int64),
+        ),
+    )
+    parent = SimpleNamespace(open_seed_structures_in_make_dataset=Mock())
+    viewer = SimpleNamespace(
+        _parent=parent,
+        nep_result_data=data,
+        _dataset_ready=lambda: True,
+        tr=lambda s: s,
+    )
+
+    show_nep_actions.send_selected_structures_to_make_dataset(viewer)
+    parent.open_seed_structures_in_make_dataset.assert_called_once()
+    sent_structs = parent.open_seed_structures_in_make_dataset.call_args.args[0]
+    sent_title = parent.open_seed_structures_in_make_dataset.call_args.kwargs["title"]
+    assert [s.elements.tolist() for s in sent_structs] == [["Fe"], ["Co"]]
+    assert "FeNiCo" in sent_title and "2" in sent_title
+
+    # Toolbar enabled state tracks active selection count.
+    data.structure.remove_data = np.array([], dtype=object)
+    send_enabled = []
+    viewer._is_busy = lambda: False
+    viewer.graph_toolbar = SimpleNamespace(
+        set_training_set_check_enabled=Mock(),
+        set_send_to_make_dataset_enabled=send_enabled.append,
+    )
+    viewer.export_selected_action = Mock()
+    viewer.export_removed_action = Mock()
+    viewer.export_current_action = Mock()
+    viewer.export_all_action = Mock()
+    viewer.open_file_action = Mock()
+    viewer.open_ward_labels_action = Mock()
+    viewer.open_folder_action = Mock()
+    show_nep_actions.refresh_export_actions(viewer)
+    assert send_enabled == [True]
+
+    data.select_index = set()
+    show_nep_actions.refresh_export_actions(viewer)
+    assert send_enabled == [True, False]
+    app.processEvents()
+
+
+def test_main_window_cross_page_active_learning_bridge_methods(tmp_path):
+    import NepTrainKit.main as main_module
+
+    # 1. open_structures_in_show_nep accepts mixed Structure and ase.Atoms
+    win = main_module.NepTrainKitMainWindow.__new__(main_module.NepTrainKitMainWindow)
+    win.isVisible = lambda: False
+    win._make_dataset_handoff_thread = None
+    win._make_dataset_handoff_token = None
+    win.show_nep_interface = SimpleNamespace(nep_result_data=None, check_nep_result=Mock())
+    win.switchTo = Mock()
+    win.tr = lambda s: s
+
+    callbacks = {}
+
+    def fake_run_in_thread(_parent, func, *args, on_finished=None, on_error=None, **kwargs):
+        callbacks["func"] = func
+        callbacks["finished"] = on_finished
+        return SimpleNamespace(isRunning=lambda: False)
+
+    struct_item = ase_atoms_to_structure(Atoms("Fe", positions=[[0.0, 0.0, 0.0]]))
+    atoms_item = Atoms("O", positions=[[1.0, 0.0, 0.0]])
+    with patch.object(main_module, "run_in_thread", side_effect=fake_run_in_thread):
+        main_module.NepTrainKitMainWindow.open_structures_in_show_nep(
+            win, [struct_item, atoms_item], source_name="Validation outliers"
+        )
+    converted = callbacks["func"]()
+    callbacks["finished"](converted)
+    assert len(converted) == 2
+    assert converted[0] is not struct_item
+    assert [c.elements.tolist() for c in converted] == [["Fe"], ["O"]]
+    win.show_nep_interface.check_nep_result.assert_called_once_with(
+        structures=converted,
+        cache_outputs=False,
+        source_name="Validation outliers",
+    )
+
+    # 2a. open_seed_structures_in_make_dataset prefers workspace.open_seed_structures
+    ws_win = main_module.NepTrainKitMainWindow.__new__(main_module.NepTrainKitMainWindow)
+    ws_win.switchTo = Mock()
+    ws_win.tr = lambda s: s
+    ws_win.make_data_workspace = SimpleNamespace(open_seed_structures=Mock(return_value="tab-editor"))
+    workflow_doc = {"cards": [{"class": "SuperCellCard", "params": {}}]}
+    with patch.object(main_module.MessageManager, "send_success_message"):
+        result_editor = main_module.NepTrainKitMainWindow.open_seed_structures_in_make_dataset(
+            ws_win, [struct_item, atoms_item], title="Audit seeds", workflow=workflow_doc
+        )
+    assert result_editor == "tab-editor"
+    ws_win.make_data_workspace.open_seed_structures.assert_called_once()
+    seed_atoms = ws_win.make_data_workspace.open_seed_structures.call_args.args[0]
+    assert all(isinstance(a, Atoms) for a in seed_atoms)
+    assert ws_win.make_data_workspace.open_seed_structures.call_args.kwargs == {
+        "title": "Audit seeds",
+        "workflow": workflow_doc,
+    }
+    ws_win.switchTo.assert_called_once_with(ws_win.make_data_workspace)
+
+    # 2b. Fallback when workspace lacks open_seed_structures loads into make_data_interface + imports workflow
+    fb_win = main_module.NepTrainKitMainWindow.__new__(main_module.NepTrainKitMainWindow)
+    fb_win.switchTo = Mock()
+    fb_win.tr = lambda s: s
+    fb_editor = SimpleNamespace(
+        dataset=[],
+        _invalidate_workflow_results=Mock(),
+        _refresh_sampling_context=Mock(),
+        _refresh_input_count_previews=Mock(),
+        dataset_info_label=SimpleNamespace(setText=Mock()),
+        import_ai_workflow_document=Mock(return_value=True),
+    )
+    fb_win.make_data_workspace = SimpleNamespace(
+        stack=SimpleNamespace(indexOf=lambda w: 0 if w is fb_editor else -1, setCurrentIndex=Mock()),
+        tabs=SimpleNamespace(setCurrentIndex=Mock()),
+    )
+    fb_win.make_data_interface = fb_editor
+    with patch.object(main_module.MessageManager, "send_success_message"):
+        main_module.NepTrainKitMainWindow.open_seed_structures_in_make_dataset(
+            fb_win, [struct_item], title="Fallback seed", workflow=workflow_doc
+        )
+    assert len(fb_editor.dataset) == 1 and isinstance(fb_editor.dataset[0], Atoms)
+    fb_editor._invalidate_workflow_results.assert_called_once()
+    fb_editor.import_ai_workflow_document.assert_called_once_with(workflow_doc, replace=False)
+    fb_win.switchTo.assert_called_once_with(fb_win.make_data_workspace)
+
+    # 3. open_model_in_show_nep handles dataset_path, active dataset reload, and empty viewer
+    model_file = tmp_path / "nep.txt"
+    model_file.write_text("nep4 1 Fe\n", encoding="utf-8")
+    ds_file = tmp_path / "train.xyz"
+    ds_file.write_text("1\n\nFe 0 0 0\n", encoding="utf-8")
+
+    m_win = main_module.NepTrainKitMainWindow.__new__(main_module.NepTrainKitMainWindow)
+    m_win.switchTo = Mock()
+    m_win.tr = lambda s: s
+    combo_mock = SimpleNamespace(
+        blockSignals=Mock(return_value=False),
+        setCurrentIndex=Mock(),
+    )
+    viewer = SimpleNamespace(
+        nep_result_data=None,
+        _next_nep_file=None,
+        _available_nep_files=[None, object(), model_file.resolve()],
+        nep_model_combo=combo_mock,
+        set_work_path=Mock(),
+        _reload_with_nep_file=Mock(),
+        _update_nep_model_combo=Mock(),
+        open_file=Mock(),
+    )
+    m_win.show_nep_interface = viewer
+
+    # 3a. With explicit existing dataset_path
+    main_module.NepTrainKitMainWindow.open_model_in_show_nep(m_win, str(model_file), str(ds_file))
+    assert viewer._next_nep_file == model_file.resolve()
+    viewer.set_work_path.assert_called_once_with(str(ds_file))
+    m_win.switchTo.assert_called_with(viewer)
+
+    # 3b. With active dataset loaded and a ModelItem-like object as 2nd arg -> _reload_with_nep_file
+    model_item = SimpleNamespace(name="FeNi-v2")
+    viewer.nep_result_data = SimpleNamespace(load_flag=True, data_xyz_path=ds_file)
+    viewer.set_work_path.reset_mock()
+    main_module.NepTrainKitMainWindow.open_model_in_show_nep(m_win, str(model_file), model_item)
+    viewer.set_work_path.assert_not_called()
+    viewer._reload_with_nep_file.assert_called_once_with(str(ds_file), model_file.resolve())
+
+    # 3c. With no active dataset and a ModelItem-like 2nd arg -> non-blocking combo selection + info toast
+    viewer.nep_result_data = None
+    viewer._next_nep_file = None
+    with patch.object(main_module.MessageManager, "send_info_message") as info_mock:
+        main_module.NepTrainKitMainWindow.open_model_in_show_nep(m_win, str(model_file), model_item)
+    assert viewer._next_nep_file == model_file.resolve()
+    viewer._update_nep_model_combo.assert_called_once()
+    combo_mock.setCurrentIndex.assert_called_once_with(2)
+    viewer.open_file.assert_not_called()
+    info_mock.assert_called_once_with(
+        "Selected potential FeNi-v2 in Dataset Display. Open a dataset to evaluate with it."
+    )
+
+    # 4. Optional signal adapter methods unpack dict payloads and forward cleanly
+    adapter_win = main_module.NepTrainKitMainWindow.__new__(main_module.NepTrainKitMainWindow)
+    adapter_win.open_structures_in_show_nep = Mock()
+    adapter_win.open_seed_structures_in_make_dataset = Mock()
+    adapter_win.open_model_in_show_nep = Mock()
+    main_module.NepTrainKitMainWindow._handle_inspect_structures_request(
+        adapter_win, {"structures": [atoms_item], "source_name": "From validation"}
+    )
+    main_module.NepTrainKitMainWindow._handle_send_to_make_dataset_request(
+        adapter_win, {"structures": [atoms_item], "title": "Seed", "workflow": workflow_doc}
+    )
+    main_module.NepTrainKitMainWindow._handle_open_model_in_show_nep_request(
+        adapter_win, {"model_path": str(model_file), "dataset_path": str(ds_file)}
+    )
+    adapter_win.open_structures_in_show_nep.assert_called_once_with([atoms_item], source_name="From validation")
+    adapter_win.open_seed_structures_in_make_dataset.assert_called_once_with(
+        [atoms_item], title="Seed", workflow=workflow_doc
+    )
+    adapter_win.open_model_in_show_nep.assert_called_once_with(str(model_file), dataset_path=str(ds_file))
+
+    # 5. _connect_page_handoff_signals skips signals already self-handled on the page
+    self_handled_page = SimpleNamespace(
+        inspectStructuresRequested=SimpleNamespace(connect=Mock()),
+        sendToMakeDatasetRequested=SimpleNamespace(connect=Mock()),
+        openModelInShowNepRequested=SimpleNamespace(connect=Mock()),
+        _handle_inspect_structures_requested=lambda *_a: None,
+        _handle_send_to_make_dataset_requested=lambda *_a: None,
+        _handle_open_model_in_show_nep=lambda *_a: None,
+    )
+    external_page = SimpleNamespace(
+        inspectStructuresRequested=SimpleNamespace(connect=Mock()),
+        sendToMakeDatasetRequested=SimpleNamespace(connect=Mock()),
+        openModelInShowNepRequested=SimpleNamespace(connect=Mock()),
+    )
+    wire_win = main_module.NepTrainKitMainWindow.__new__(main_module.NepTrainKitMainWindow)
+    wire_win._handle_inspect_structures_request = Mock()
+    wire_win._handle_send_to_make_dataset_request = Mock()
+    wire_win._handle_open_model_in_show_nep_request = Mock()
+    main_module.NepTrainKitMainWindow._connect_page_handoff_signals(
+        wire_win, self_handled_page, external_page
+    )
+    self_handled_page.inspectStructuresRequested.connect.assert_not_called()
+    self_handled_page.sendToMakeDatasetRequested.connect.assert_not_called()
+    self_handled_page.openModelInShowNepRequested.connect.assert_not_called()
+    external_page.inspectStructuresRequested.connect.assert_called_once_with(
+        wire_win._handle_inspect_structures_request
+    )
+    external_page.sendToMakeDatasetRequested.connect.assert_called_once_with(
+        wire_win._handle_send_to_make_dataset_request
+    )
+    external_page.openModelInShowNepRequested.connect.assert_called_once_with(
+        wire_win._handle_open_model_in_show_nep_request
+    )

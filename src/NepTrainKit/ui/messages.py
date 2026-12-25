@@ -368,12 +368,33 @@ def _translate_complete_message(text):
     return None
 
 
+def _concise_runtime_error_detail(raw: str, max_length: int = 240) -> str:
+    """Extract a concise single-line failure reason while logging full details."""
+    lines = [line.strip() for line in str(raw or "").splitlines() if line.strip()]
+    if not lines:
+        return ""
+    if len(lines) > 1 and lines[0].startswith("Traceback ("):
+        concise = lines[-1]
+    else:
+        concise = " ".join(lines)
+    concise = re.sub(r"\s+", " ", concise).strip()
+    if len(concise) > max_length:
+        return concise[: max_length - 1].rstrip() + "…"
+    return concise
+
+
 def translate_runtime_error(error) -> str:
-    """Localize a failure reason, retaining unrecognized diagnostics in the log."""
+    """Localize a failure reason while keeping unrecognized diagnostics visible."""
     raw = str(error)
     translated = translate_runtime_message(error)
     if _zh_runtime_messages_enabled() and translated == raw and not re.search(r"[\u4e00-\u9fff]", raw):
         logger.warning("Runtime diagnostic: {}", raw)
+        concise = _concise_runtime_error_detail(raw)
+        if concise:
+            prefix = _tr("Operation failed")
+            if prefix == "Operation failed":
+                prefix = "操作失败"
+            return f"{prefix}：{concise}"
         return _tr("The operation failed. Details were written to the log.")
     return translated
 

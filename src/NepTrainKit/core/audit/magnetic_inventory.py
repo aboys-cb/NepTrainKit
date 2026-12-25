@@ -10,7 +10,7 @@ import hashlib
 import importlib
 import struct
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from ase.data import chemical_symbols
@@ -18,6 +18,7 @@ import numpy as np
 
 from NepTrainKit.core.geometry_cache import (
     GeometrySnapshot,
+    StructureGeometryCache,
     structure_cell_array,
     structure_pbc_flags,
 )
@@ -430,33 +431,59 @@ def _summarize_element_pairs(
     return tuple(summaries)
 
 
-def _analyze_composition_point(
-    native: Any,
+def _resolve_geometry_cache(cache_owner: Any | None) -> StructureGeometryCache | None:
+    if cache_owner is None:
+        return None
+    if isinstance(cache_owner, StructureGeometryCache) or (
+        callable(getattr(cache_owner, "get_structure_evidence", None))
+        and callable(getattr(cache_owner, "put_structure_evidence", None))
+    ):
+        return cache_owner
+    geom_cache = getattr(cache_owner, "_geometry_cache", None)
+    if geom_cache is not None and (
+        callable(getattr(geom_cache, "get_structure_evidence", None))
+        and callable(getattr(geom_cache, "put_structure_evidence", None))
+    ):
+        return geom_cache
+    return None
+
+
+def _frame_spin_digest(spins: np.ndarray | None) -> str:
+    if spins is None:
+        return ""
+    normalized = np.where(spins == 0.0, np.float32(0.0), spins)
+    return hashlib.blake2b(
+        memoryview(np.ascontiguousarray(normalized, dtype="<f4")),
+        digest_size=16,
+    ).hexdigest()
+
+
+def compute_frame_spin_digests(
     geometry: GeometrySnapshot,
-    source_rows: dict[int, int],
     structures: Sequence[Any],
+) -> dict[int, str]:
+    """Return per-``source_index`` canonical spin digests for ``geometry``."""
+    digests: dict[int, str] = {}
+    offsets = geometry.atom_offsets
+    structure_count = len(structures)
+    for row, raw_index in enumerate(geometry.source_indices):
+        source_index = int(raw_index)
+        atom_count = int(offsets[row + 1] - offsets[row])
+        if source_index < 0 or source_index >= structure_count:
+            digests[source_index] = ""
+            continue
+        spins = _spin_array(structures[source_index], atom_count)
+        digests[source_index] = _frame_spin_digest(spins)
+    return digests
+
+
+def _aggregate_composition_magnetic(
     point: CompositionPoint,
+    evidence: Sequence[StructureMagneticEvidence],
+    missing: int,
 ) -> CompositionMagneticEvidence:
-    evidence: list[StructureMagneticEvidence] = []
-    missing = 0
-    labels: Counter[str] = Counter()
-    confidence: Counter[str] = Counter()
-    for source_index in point.structure_indices:
-        row = source_rows.get(int(source_index))
-        if row is None or source_index < 0 or source_index >= len(structures):
-            missing += 1
-            continue
-        positions, cell, pbc, atomic_numbers = _frame_geometry(geometry, row)
-        spins = _spin_array(structures[source_index], len(positions))
-        if spins is None:
-            missing += 1
-            continue
-        current = _analyze_structure(
-            native, source_index, positions, cell, pbc, spins, atomic_numbers
-        )
-        evidence.append(current)
-        labels[current.order_label] += 1
-        confidence[current.confidence_state] += 1
+    labels: Counter[str] = Counter(item.order_label for item in evidence)
+    confidence: Counter[str] = Counter(item.confidence_state for item in evidence)
     analyzed = len(evidence)
     mean = lambda name: (
         float(np.mean([getattr(item, name) for item in evidence])) if evidence else 0.0
@@ -490,6 +517,71 @@ def _analyze_composition_point(
     )
 
 
+def _analyze_composition_point(
+    native_getter: Callable[[], Any],
+    geometry: GeometrySnapshot,
+    source_rows: dict[int, int],
+    structures: Sequence[Any],
+    point: CompositionPoint,
+    *,
+    mem_records: Mapping[int, StructureMagneticEvidence] | None = None,
+    mem_digests: Mapping[int, str] | None = None,
+    disk_records: Mapping[int, StructureMagneticEvidence] | None = None,
+    store_records: dict[int, StructureMagneticEvidence] | None = None,
+    store_digests: dict[int, str] | None = None,
+) -> tuple[CompositionMagneticEvidence, int, int]:
+    evidence: list[StructureMagneticEvidence] = []
+    missing = 0
+    reused_count = 0
+    computed_count = 0
+    for source_index in point.structure_indices:
+        src = int(source_index)
+        row = source_rows.get(src)
+        if row is None or src < 0 or src >= len(structures):
+            missing += 1
+            continue
+        positions, cell, pbc, atomic_numbers = _frame_geometry(geometry, row)
+        spins = _spin_array(structures[src], len(positions))
+        if spins is None:
+            missing += 1
+            continue
+        digest = _frame_spin_digest(spins)
+        cached = (
+            mem_records.get(src)
+            if mem_records is not None
+            and mem_digests is not None
+            and mem_digests.get(src) == digest
+            else None
+        )
+        if cached is not None:
+            evidence.append(cached)
+            reused_count += 1
+            continue
+        disk_cached = disk_records.get(src) if disk_records is not None else None
+        if disk_cached is not None:
+            evidence.append(disk_cached)
+            reused_count += 1
+            if store_records is not None:
+                store_records[src] = disk_cached
+            if store_digests is not None:
+                store_digests[src] = digest
+            continue
+        current = _analyze_structure(
+            native_getter(), src, positions, cell, pbc, spins, atomic_numbers
+        )
+        evidence.append(current)
+        computed_count += 1
+        if store_records is not None:
+            store_records[src] = current
+        if store_digests is not None:
+            store_digests[src] = digest
+    return (
+        _aggregate_composition_magnetic(point, evidence, missing),
+        reused_count,
+        computed_count,
+    )
+
+
 def _spin_content_fingerprint(
     geometry: GeometrySnapshot,
     structures: Sequence[Any],
@@ -520,24 +612,48 @@ def _build_uncached(
     inventory: DatasetInventory,
     structures: Sequence[Any],
     progress: Callable[[int, int], None] | None,
-) -> MagneticInventory:
-    native = _native_module()
+    *,
+    mem_records: Mapping[int, StructureMagneticEvidence] | None = None,
+    mem_digests: Mapping[int, str] | None = None,
+    disk_records: Mapping[int, StructureMagneticEvidence] | None = None,
+    store_records: dict[int, StructureMagneticEvidence] | None = None,
+    store_digests: dict[int, str] | None = None,
+) -> tuple[MagneticInventory, int, int]:
+    native_box: list[Any] = []
+
+    def native_getter() -> Any:
+        if not native_box:
+            native_box.append(_native_module())
+        return native_box[0]
+
     source_rows = {
         int(source_index): row
         for row, source_index in enumerate(geometry.source_indices)
     }
     completed = 0
     points: list[CompositionMagneticEvidence] = []
+    total_reused = 0
+    total_computed = 0
     for point in inventory.composition_points:
-        points.append(
-            _analyze_composition_point(
-                native, geometry, source_rows, structures, point
-            )
+        point_evidence, reused, computed = _analyze_composition_point(
+            native_getter,
+            geometry,
+            source_rows,
+            structures,
+            point,
+            mem_records=mem_records,
+            mem_digests=mem_digests,
+            disk_records=disk_records,
+            store_records=store_records,
+            store_digests=store_digests,
         )
+        points.append(point_evidence)
+        total_reused += reused
+        total_computed += computed
         completed += point.structure_count
         if progress is not None:
             progress(completed, inventory.structure_count)
-    return MagneticInventory(
+    result = MagneticInventory(
         schema_version=MAGNETIC_SCHEMA_VERSION,
         method_id=MAGNETIC_METHOD_ID,
         analysis_strategy=MAGNETIC_ANALYSIS_STRATEGY,
@@ -546,6 +662,7 @@ def _build_uncached(
         missing_spin_count=sum(point.missing_spin_count for point in points),
         composition_points=tuple(points),
     )
+    return result, total_reused, total_computed
 
 
 def build_magnetic_inventory(
@@ -555,26 +672,78 @@ def build_magnetic_inventory(
     *,
     cache_owner: Any | None = None,
     progress: Callable[[int, int], None] | None = None,
+    cached_structures: Mapping[int, StructureMagneticEvidence] | None = None,
 ) -> tuple[MagneticInventory, bool]:
     """Analyze every in-scope structure carrying a valid ``spin:R:3`` field."""
-    cache_key = (
+    version_key = (
         MAGNETIC_SCHEMA_VERSION,
         MAGNETIC_METHOD_ID,
         MAGNETIC_ANALYSIS_STRATEGY,
+    )
+    cache_key = (
+        *version_key,
         tuple(int(index) for index in geometry.source_indices),
         _spin_content_fingerprint(geometry, structures),
     )
-    build = lambda: _build_uncached(geometry, inventory, structures, progress)
+    geom_cache = _resolve_geometry_cache(cache_owner)
+    reused_all_box = [False]
+
+    def build() -> MagneticInventory:
+        mem_records = (
+            geom_cache.get_structure_evidence(
+                "training-set-audit-magnetism",
+                version_key,
+                geometry.source_indices,
+            )
+            if geom_cache is not None
+            else {}
+        )
+        mem_digests = (
+            geom_cache.get_structure_evidence(
+                "training-set-audit-magnetism:spin-digests",
+                version_key,
+                geometry.source_indices,
+            )
+            if geom_cache is not None
+            else {}
+        )
+        store_records: dict[int, StructureMagneticEvidence] = {}
+        store_digests: dict[int, str] = {}
+        built, reused_count, computed_count = _build_uncached(
+            geometry,
+            inventory,
+            structures,
+            progress,
+            mem_records=mem_records,
+            mem_digests=mem_digests,
+            disk_records=cached_structures,
+            store_records=store_records,
+            store_digests=store_digests,
+        )
+        if geom_cache is not None and store_records:
+            geom_cache.put_structure_evidence(
+                "training-set-audit-magnetism",
+                version_key,
+                store_records,
+            )
+            geom_cache.put_structure_evidence(
+                "training-set-audit-magnetism:spin-digests",
+                version_key,
+                store_digests,
+            )
+        reused_all_box[0] = computed_count == 0 and reused_count > 0
+        return built
+
     cached_analysis = getattr(cache_owner, "cached_geometry_analysis", None)
     if callable(cached_analysis):
-        result, cache_hit = cached_analysis(
+        result, scope_hit = cached_analysis(
             "training-set-audit-magnetism", cache_key, build
         )
     else:
-        result, cache_hit = build(), False
-    if cache_hit and progress is not None:
+        result, scope_hit = build(), False
+    if scope_hit and progress is not None:
         progress(result.source_structure_count, result.source_structure_count)
-    return result, cache_hit
+    return result, bool(scope_hit or reused_all_box[0])
 
 
 def summarize_magnetic_inventory(

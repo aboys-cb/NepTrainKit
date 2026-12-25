@@ -510,3 +510,79 @@ def test_build_expression_completer_cache_pure_python_and_truncation():
 
     # Empty dataset yields empty completer cache
     assert build_expression_completer_cache([]) == {}
+
+
+def test_index_builtin_evaluates_frame_indices_and_active_subset():
+    dataset = _build_pure_python_dataset()
+    assert evaluate_dataset_expression(dataset, "index == 0") == [0]
+    assert evaluate_dataset_expression(dataset, "1 <= index <= 2") == [1, 2]
+    assert evaluate_dataset_expression(dataset, "index >= 2 && natoms == 3") == [2]
+
+    # Active subset restricts evaluated frame indices while keeping source index values
+    dataset.structure.now_indices = np.array([1, 3], dtype=np.int64)
+    assert evaluate_dataset_expression(dataset, "index >= 1") == [1, 3]
+    assert evaluate_dataset_expression(dataset, "index == 2") == []
+
+    # Plain structure list also supports index
+    assert evaluate_dataset_expression(dataset.structure.all_data, "index == 1 || index == 3") == [1, 3]
+
+
+def test_plot_coordinate_x_y_single_and_multi_point_context():
+    from NepTrainKit.core.query_expr import (
+        PlotQueryContext,
+        active_plot_context,
+        expression_uses_plot_coordinates,
+    )
+
+    dataset = _build_pure_python_dataset()
+
+    assert expression_uses_plot_coordinates("x > 1 && y < 2") is True
+    assert expression_uses_plot_coordinates("natoms > 2") is False
+
+    # Missing plot context raises a clear ValueError
+    with pytest.raises(ValueError, match=r"Active plot coordinates \('x', 'y'\) require an active plot context\."):
+        evaluate_dataset_expression(dataset, "x > 0")
+
+    # 1. Single-point-per-structure plot (e.g. energy or descriptor scatter)
+    single_ctx = PlotQueryContext(
+        x=np.array([-1.0, -5.0, -6.0, 2.0], dtype=np.float64),
+        y=np.array([-0.9, -4.5, -5.9, 2.5], dtype=np.float64),
+        structure_index=np.array([0, 1, 2, 3], dtype=np.int64),
+        plot_key=("energy", 4),
+    )
+    with active_plot_context(single_ctx):
+        assert evaluate_dataset_expression(dataset, "x <= -5 && y < -4") == [1, 2]
+        assert evaluate_dataset_expression(dataset, "y - x > 0.4") == [1, 3]
+        assert evaluate_dataset_expression(dataset, "x > 0 || natoms == 3") == [2, 3]
+
+    # 2. Multi-point-per-structure plot (e.g. force components): a structure matches if ANY point satisfies
+    multi_ctx = PlotQueryContext(
+        x=np.array([0.1, 0.2, 5.0, 0.1, 0.1, 9.0], dtype=np.float64),
+        y=np.array([0.1, 0.2, 5.5, 0.1, 0.2, 1.0], dtype=np.float64),
+        structure_index=np.array([0, 0, 1, 1, 2, 3], dtype=np.int64),
+        plot_key=("force", 6),
+    )
+    evaluator = DatasetExpressionEvaluator(dataset, plot_context=multi_ctx)
+    assert evaluator.evaluate("x >= 5 && y >= 5") == [1]
+    assert evaluator.evaluate("x >= 5 && y < 2") == [3]
+    assert evaluator.evaluate("x >= 5") == [1, 3]
+    assert evaluator.evaluate("all(y < 1.0)") == [0, 2]
+    assert evaluator.evaluate("any(x > 4 && y > 5)") == [1]
+
+    # NaN coordinates must never match `!=`
+    nan_ctx = PlotQueryContext(
+        x=np.array([np.nan, 1.0], dtype=np.float64),
+        y=np.array([0.0, 1.0], dtype=np.float64),
+        structure_index=np.array([0, 1], dtype=np.int64),
+        plot_key=("nan-test", 2),
+    )
+    assert evaluate_dataset_expression(dataset, "x != 2", plot_context=nan_ctx) == [1]
+
+    # Completer cache includes index always, and x/y when plot_context is provided
+    cache_no_plot = build_expression_completer_cache(dataset)
+    assert cache_no_plot["index"] == 4
+    assert "x" not in cache_no_plot and "y" not in cache_no_plot
+
+    cache_with_plot = build_expression_completer_cache(dataset, plot_context=single_ctx)
+    assert cache_with_plot["x"] == 4
+    assert cache_with_plot["y"] == 4

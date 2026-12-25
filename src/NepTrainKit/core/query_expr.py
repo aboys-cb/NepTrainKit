@@ -10,9 +10,11 @@ query expressions without any Qt/PySide6 dependencies. It can operate on full
 from __future__ import annotations
 
 import ast
+from contextlib import contextmanager
 import re
+import threading
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, is_dataclass, replace
 from typing import Any
 
@@ -27,10 +29,13 @@ __all__ = [
     "ALWAYS_AVAILABLE_BUILTIN_TOKENS",
     "BUILTIN_TOKENS",
     "ELEMENT_PREFIXES",
+    "PLOT_COORDINATE_TOKENS",
     "VALUE_VIEWS",
     "DatasetExpressionEvaluator",
     "ParsedQueryExpression",
+    "PlotQueryContext",
     "QueryFieldSpec",
+    "active_plot_context",
     "active_structure_indices",
     "apply_expression_reduction",
     "atomic_expression_values",
@@ -49,6 +54,8 @@ __all__ = [
     "expression_component_aliases",
     "expression_component_values",
     "expression_reference_chains",
+    "expression_uses_plot_coordinates",
+    "get_active_plot_context",
     "is_allowed_expression_node",
     "is_expression_predicate",
     "normalise_element_symbol",
@@ -61,6 +68,7 @@ __all__ = [
 ]
 
 BUILTIN_TOKENS: tuple[str, ...] = (
+    "index",
     "natoms",
     "n_atoms",
     "volume",
@@ -81,8 +89,11 @@ BUILTIN_TOKENS: tuple[str, ...] = (
 
 BUILTIN_TOKEN_SET: frozenset[str] = frozenset(BUILTIN_TOKENS)
 
+PLOT_COORDINATE_TOKENS: frozenset[str] = frozenset({"x", "y"})
+
 ALWAYS_AVAILABLE_BUILTIN_TOKENS: frozenset[str] = frozenset(
     {
+        "index",
         "natoms",
         "n_atoms",
         "volume",
@@ -146,6 +157,91 @@ _ALLOWED_AST_NODES = (
     ast.UAdd,
     ast.USub,
 )
+
+
+@dataclass(frozen=True)
+class PlotQueryContext:
+    """Immutable snapshot of active-plot scatter coordinates aligned to structure indices."""
+
+    x: npt.NDArray[np.float64]
+    y: npt.NDArray[np.float64]
+    structure_index: npt.NDArray[np.int64]
+    plot_key: Any = None
+
+
+_PLOT_CONTEXT_LOCAL = threading.local()
+
+
+def get_active_plot_context() -> Any:
+    """Return the thread-local active plot context, or ``None`` when unset."""
+    stack = getattr(_PLOT_CONTEXT_LOCAL, "stack", None)
+    if stack:
+        return stack[-1]
+    return None
+
+
+@contextmanager
+def active_plot_context(plot_context: Any) -> Iterator[None]:
+    """Bind ``plot_context`` on the current thread for expression evaluation."""
+    stack = getattr(_PLOT_CONTEXT_LOCAL, "stack", None)
+    if stack is None:
+        stack = []
+        _PLOT_CONTEXT_LOCAL.stack = stack
+    stack.append(plot_context)
+    try:
+        yield
+    finally:
+        stack.pop()
+
+
+def expression_uses_plot_coordinates(expr: str) -> bool:
+    """Return True when ``expr`` references active-plot ``x`` or ``y`` coordinates."""
+    try:
+        parsed = parse_expression(expr)
+    except ValueError:
+        return False
+    return any(
+        chain and chain[0].lower() in PLOT_COORDINATE_TOKENS
+        for chain in parsed.references
+    )
+
+
+def _normalize_plot_context(
+    plot_context: Any,
+    active_indices: npt.NDArray[np.int64],
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.int64]]:
+    """Extract 1-D ``(x, y, structure_index)`` arrays filtered to ``active_indices``."""
+    if isinstance(plot_context, Mapping):
+        raw_x = plot_context.get("x")
+        raw_y = plot_context.get("y")
+        raw_sids = plot_context.get("structure_index")
+    else:
+        raw_x = getattr(plot_context, "x", None)
+        raw_y = getattr(plot_context, "y", None)
+        raw_sids = getattr(plot_context, "structure_index", None)
+    if raw_x is None or raw_y is None:
+        raise ValueError("Active plot context must provide 'x' and 'y' coordinate arrays.")
+    x_arr = np.asarray(raw_x, dtype=np.float64).reshape(-1)
+    y_arr = np.asarray(raw_y, dtype=np.float64).reshape(-1)
+    if raw_sids is None:
+        if x_arr.size == active_indices.size:
+            sids = active_indices.copy()
+        else:
+            sids = np.arange(min(x_arr.size, y_arr.size), dtype=np.int64)
+    else:
+        sids = np.asarray(raw_sids, dtype=np.int64).reshape(-1)
+    limit = min(x_arr.size, y_arr.size, sids.size)
+    if limit <= 0:
+        return (
+            np.empty(0, dtype=np.float64),
+            np.empty(0, dtype=np.float64),
+            np.empty(0, dtype=np.int64),
+        )
+    x_arr = x_arr[:limit]
+    y_arr = y_arr[:limit]
+    sids = sids[:limit]
+    in_scope = np.isin(sids, active_indices)
+    return x_arr[in_scope], y_arr[in_scope], sids[in_scope]
 
 
 @dataclass(frozen=True)
@@ -396,7 +492,11 @@ def parse_expression(expr: str) -> ParsedQueryExpression:
     dynamic_field_needed = any(
         chain
         and (
-            (chain[0].lower() not in BUILTIN_TOKEN_SET and chain[0].lower() not in ELEMENT_PREFIXES)
+            (
+                chain[0].lower() not in BUILTIN_TOKEN_SET
+                and chain[0].lower() not in ELEMENT_PREFIXES
+                and chain[0].lower() not in PLOT_COORDINATE_TOKENS
+            )
             or (chain[0].lower() in BUILTIN_TOKEN_SET and len(chain) > 1)
         )
         for chain in references
@@ -664,6 +764,8 @@ def build_expression_builtin_values(
         return np.asarray(values, dtype=np.float64)
 
     builtin_values: dict[str, npt.NDArray[Any]] = {}
+    if "index" in requested_builtins:
+        builtin_values["index"] = active_indices.astype(np.float64)
     if "natoms" in requested_builtins:
         builtin_values["natoms"] = natoms
     if "n_atoms" in requested_builtins:
@@ -773,7 +875,12 @@ def build_expression_builtin_values(
     return builtin_values, {"count": count_values, "frac": frac_values, "has": has_values}
 
 
-def build_expression_completer_cache(dataset: Any, max_items: int = 50000) -> dict[str, int]:
+def build_expression_completer_cache(
+    dataset: Any,
+    max_items: int = 50000,
+    *,
+    plot_context: Any = None,
+) -> dict[str, int]:
     """Build expression-completion candidate tokens and structure counts."""
     active_indices = active_structure_indices(dataset, None)
     if active_indices.size == 0:
@@ -854,6 +961,14 @@ def build_expression_completer_cache(dataset: Any, max_items: int = 50000) -> di
         add_candidate(f"atomic.{alias}.norm", value_count)
 
     add_candidate("atomic.element", active_count)
+    effective_plot = (
+        plot_context
+        if plot_context is not None
+        else get_active_plot_context() or getattr(dataset, "_active_plot_context", None)
+    )
+    if effective_plot is not None:
+        add_candidate("x", active_count)
+        add_candidate("y", active_count)
     return dict(truncate_counter(cache, max_items)[0])
 
 
@@ -1064,6 +1179,18 @@ def resolve_expression_reference(
         return atomic_expression_values(
             dataset, prop_name, spec, component_token, active_indices, atomwise=atomwise
         )
+    if base in PLOT_COORDINATE_TOKENS:
+        if len(parts) > 1:
+            raise ValueError(
+                f"Plot coordinate '{parts[0]}' does not support attribute '{parts[1]}'."
+            )
+        if base in builtin_values:
+            value = builtin_values[base]
+            if atomwise and isinstance(value, dict):
+                return value
+            if not atomwise and not isinstance(value, dict):
+                return value
+        raise ValueError("Active plot coordinates ('x', 'y') require an active plot context.")
     if base in builtin_values:
         if len(parts) == 1:
             return builtin_values[base]
@@ -1157,6 +1284,8 @@ def eval_expression_quantifier(
     sources = {
         ("atomic", expression_alias(chain[1]))
         if chain[0].lower() == "atomic"
+        else ("plot", "xy")
+        if chain[0].lower() in PLOT_COORDINATE_TOKENS
         else ("dataset", id(fields[chain[0].lower()][1]))
         for chain in atomic_refs
     }
@@ -1330,6 +1459,10 @@ def eval_expression_ast(
                 current = left == right
             elif isinstance(op, ast.NotEq):
                 current = left != right
+                if isinstance(left, np.ndarray) and np.issubdtype(left.dtype, np.floating):
+                    current = np.logical_and(current, np.isfinite(left))
+                if isinstance(right, np.ndarray) and np.issubdtype(right.dtype, np.floating):
+                    current = np.logical_and(current, np.isfinite(right))
             elif isinstance(op, ast.Gt):
                 current = left > right
             elif isinstance(op, ast.GtE):
@@ -1346,7 +1479,192 @@ def eval_expression_ast(
     raise ValueError("Unsupported expression syntax.")
 
 
-def evaluate_dataset_expression(dataset: Any, expr: str) -> list[int]:
+def _eval_multipoint_plot_ast(
+    dataset: Any,
+    node: ast.AST,
+    builtin_values: Mapping[str, npt.NDArray[Any]],
+    element_values: Mapping[str, Mapping[str, npt.NDArray[Any]]],
+    dataset_fields: Mapping[str, tuple[Any, Any]],
+    atomic_fields: Mapping[str, tuple[Any, str]],
+    active_indices: npt.NDArray[np.int64],
+    point_x: npt.NDArray[np.float64],
+    point_y: npt.NDArray[np.float64],
+    point_to_pos: npt.NDArray[np.int64],
+    quantifier_builtins: Mapping[str, Any],
+) -> Any:
+    """Evaluate an expression at active-plot point granularity, broadcasting structure scalars."""
+    chain = expression_ast_chain(node)
+    if chain is not None:
+        base = chain[0].lower()
+        if base in PLOT_COORDINATE_TOKENS:
+            if len(chain) > 1:
+                raise ValueError(
+                    f"Plot coordinate '{chain[0]}' does not support attribute '{chain[1]}'."
+                )
+            return point_x if base == "x" else point_y
+        values = resolve_expression_reference(
+            dataset,
+            chain,
+            builtin_values,
+            element_values,
+            dataset_fields,
+            atomic_fields,
+            active_indices,
+        )
+        return np.asarray(values)[point_to_pos]
+    if isinstance(node, ast.Call):
+        struct_mask = eval_expression_quantifier(
+            dataset,
+            node,
+            quantifier_builtins,
+            element_values,
+            dataset_fields,
+            atomic_fields,
+            active_indices,
+        )
+        return np.asarray(struct_mask, dtype=bool)[point_to_pos]
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.BoolOp):
+        values = [
+            _eval_multipoint_plot_ast(
+                dataset,
+                v,
+                builtin_values,
+                element_values,
+                dataset_fields,
+                atomic_fields,
+                active_indices,
+                point_x,
+                point_y,
+                point_to_pos,
+                quantifier_builtins,
+            )
+            for v in node.values
+        ]
+        if isinstance(node.op, ast.And):
+            result = np.asarray(values[0], dtype=bool)
+            for value in values[1:]:
+                result = np.logical_and(result, np.asarray(value, dtype=bool))
+            return result
+        result = np.asarray(values[0], dtype=bool)
+        for value in values[1:]:
+            result = np.logical_or(result, np.asarray(value, dtype=bool))
+        return result
+    if isinstance(node, ast.UnaryOp):
+        operand = _eval_multipoint_plot_ast(
+            dataset,
+            node.operand,
+            builtin_values,
+            element_values,
+            dataset_fields,
+            atomic_fields,
+            active_indices,
+            point_x,
+            point_y,
+            point_to_pos,
+            quantifier_builtins,
+        )
+        if isinstance(node.op, ast.Not):
+            return np.logical_not(np.asarray(operand, dtype=bool))
+        if isinstance(node.op, ast.UAdd):
+            return +operand
+        if isinstance(node.op, ast.USub):
+            return -operand
+    if isinstance(node, ast.BinOp):
+        left = _eval_multipoint_plot_ast(
+            dataset,
+            node.left,
+            builtin_values,
+            element_values,
+            dataset_fields,
+            atomic_fields,
+            active_indices,
+            point_x,
+            point_y,
+            point_to_pos,
+            quantifier_builtins,
+        )
+        right = _eval_multipoint_plot_ast(
+            dataset,
+            node.right,
+            builtin_values,
+            element_values,
+            dataset_fields,
+            atomic_fields,
+            active_indices,
+            point_x,
+            point_y,
+            point_to_pos,
+            quantifier_builtins,
+        )
+        if isinstance(node.op, ast.Add):
+            return left + right
+        if isinstance(node.op, ast.Sub):
+            return left - right
+        if isinstance(node.op, ast.Mult):
+            return left * right
+        if isinstance(node.op, ast.Div):
+            return left / right
+    if isinstance(node, ast.Compare):
+        left = _eval_multipoint_plot_ast(
+            dataset,
+            node.left,
+            builtin_values,
+            element_values,
+            dataset_fields,
+            atomic_fields,
+            active_indices,
+            point_x,
+            point_y,
+            point_to_pos,
+            quantifier_builtins,
+        )
+        result = None
+        for op, comparator in zip(node.ops, node.comparators):
+            right = _eval_multipoint_plot_ast(
+                dataset,
+                comparator,
+                builtin_values,
+                element_values,
+                dataset_fields,
+                atomic_fields,
+                active_indices,
+                point_x,
+                point_y,
+                point_to_pos,
+                quantifier_builtins,
+            )
+            if isinstance(op, ast.Eq):
+                current = left == right
+            elif isinstance(op, ast.NotEq):
+                current = left != right
+                if isinstance(left, np.ndarray) and np.issubdtype(left.dtype, np.floating):
+                    current = np.logical_and(current, np.isfinite(left))
+                if isinstance(right, np.ndarray) and np.issubdtype(right.dtype, np.floating):
+                    current = np.logical_and(current, np.isfinite(right))
+            elif isinstance(op, ast.Gt):
+                current = left > right
+            elif isinstance(op, ast.GtE):
+                current = left >= right
+            elif isinstance(op, ast.Lt):
+                current = left < right
+            elif isinstance(op, ast.LtE):
+                current = left <= right
+            else:
+                raise ValueError("Unsupported comparison operator.")
+            result = current if result is None else np.logical_and(result, current)
+            left = right
+        return result
+    raise ValueError("Unsupported expression syntax.")
+
+
+def evaluate_dataset_expression(
+    dataset: Any,
+    expr: str,
+    *,
+    plot_context: Any = None,
+) -> list[int]:
     """Evaluate a query expression against ``dataset`` and return matching structure indices."""
     parsed = parse_expression(expr)
     active_indices = active_structure_indices(dataset, None)
@@ -1359,6 +1677,94 @@ def evaluate_dataset_expression(dataset: Any, expr: str) -> list[int]:
         dataset_fields, atomic_fields = _discover_dataset_fields(dataset, active_indices)
     else:
         dataset_fields, atomic_fields = {}, {}
+
+    plot_refs = [
+        chain
+        for chain in parsed.references
+        if chain and chain[0].lower() in PLOT_COORDINATE_TOKENS
+    ]
+    if plot_refs:
+        for chain in plot_refs:
+            if len(chain) > 1:
+                raise ValueError(
+                    f"Plot coordinate '{chain[0]}' does not support attribute '{chain[1]}'."
+                )
+        effective_plot = (
+            plot_context
+            if plot_context is not None
+            else get_active_plot_context() or getattr(dataset, "_active_plot_context", None)
+        )
+        if effective_plot is None:
+            raise ValueError(
+                "Active plot coordinates ('x', 'y') require an active plot context."
+            )
+        px, py, psids = _normalize_plot_context(effective_plot, active_indices)
+        sid_to_pos = {int(sid): pos for pos, sid in enumerate(active_indices.tolist())}
+        unique_psids = np.unique(psids) if psids.size else np.empty(0, dtype=np.int64)
+        is_multipoint = unique_psids.size < psids.size
+        if not is_multipoint:
+            x_struct = np.full(active_indices.shape[0], np.nan, dtype=np.float64)
+            y_struct = np.full(active_indices.shape[0], np.nan, dtype=np.float64)
+            for sid_raw, xv, yv in zip(psids.tolist(), px.tolist(), py.tolist()):
+                pos = sid_to_pos.get(int(sid_raw))
+                if pos is not None:
+                    x_struct[pos] = xv
+                    y_struct[pos] = yv
+            builtin_values["x"] = x_struct
+            builtin_values["y"] = y_struct
+        else:
+            x_by_sid: dict[int, list[float]] = {}
+            y_by_sid: dict[int, list[float]] = {}
+            for sid_raw, xv, yv in zip(psids.tolist(), px.tolist(), py.tolist()):
+                sid = int(sid_raw)
+                x_by_sid.setdefault(sid, []).append(float(xv))
+                y_by_sid.setdefault(sid, []).append(float(yv))
+            quantifier_builtins = dict(builtin_values)
+            quantifier_builtins["x"] = {
+                sid: np.asarray(vals, dtype=np.float64) for sid, vals in x_by_sid.items()
+            }
+            quantifier_builtins["y"] = {
+                sid: np.asarray(vals, dtype=np.float64) for sid, vals in y_by_sid.items()
+            }
+            # Include one NaN placeholder per active structure with no plot points so
+            # OR branches on structure-level fields (e.g. x > 5 || natoms > 100) stay valid.
+            point_pos = np.asarray(
+                [sid_to_pos[int(sid)] for sid in psids.tolist()], dtype=np.int64
+            )
+            missing_pos = np.asarray(
+                [pos for pos, sid in enumerate(active_indices.tolist()) if int(sid) not in x_by_sid],
+                dtype=np.int64,
+            )
+            if missing_pos.size:
+                pad = np.full(missing_pos.size, np.nan, dtype=np.float64)
+                eval_x = np.concatenate([px, pad])
+                eval_y = np.concatenate([py, pad])
+                eval_pos = np.concatenate([point_pos, missing_pos])
+            else:
+                eval_x, eval_y, eval_pos = px, py, point_pos
+            point_result = _eval_multipoint_plot_ast(
+                dataset,
+                parsed.body,
+                builtin_values,
+                element_values,
+                dataset_fields,
+                atomic_fields,
+                active_indices,
+                eval_x,
+                eval_y,
+                eval_pos,
+                quantifier_builtins,
+            )
+            point_mask = np.asarray(point_result, dtype=bool)
+            if point_mask.ndim == 0:
+                point_mask = np.full(eval_pos.shape[0], bool(point_mask.item()), dtype=bool)
+            else:
+                point_mask = point_mask.reshape(-1)
+            struct_mask = np.zeros(active_indices.shape[0], dtype=bool)
+            if eval_pos.size:
+                np.logical_or.at(struct_mask, eval_pos, point_mask)
+            return active_indices[struct_mask].astype(int).tolist()
+
     result = eval_expression_ast(
         dataset,
         parsed.body,
@@ -1381,14 +1787,23 @@ def evaluate_dataset_expression(dataset: Any, expr: str) -> list[int]:
 class DatasetExpressionEvaluator:
     """Bound evaluator for running multiple query expressions against one dataset."""
 
-    def __init__(self, dataset: Any) -> None:
+    def __init__(self, dataset: Any, *, plot_context: Any = None) -> None:
         """Bind an evaluator instance to ``dataset``."""
         self.dataset = dataset
+        self.plot_context = plot_context
 
-    def evaluate(self, expr: str) -> list[int]:
+    def evaluate(self, expr: str, *, plot_context: Any = None) -> list[int]:
         """Evaluate ``expr`` against the bound dataset and return matching structure indices."""
-        return evaluate_dataset_expression(self.dataset, expr)
+        return evaluate_dataset_expression(
+            self.dataset,
+            expr,
+            plot_context=plot_context if plot_context is not None else self.plot_context,
+        )
 
     def build_completer_cache(self, max_items: int = 50000) -> dict[str, int]:
         """Return expression completion candidates for the bound dataset."""
-        return build_expression_completer_cache(self.dataset, max_items=max_items)
+        return build_expression_completer_cache(
+            self.dataset,
+            max_items=max_items,
+            plot_context=self.plot_context,
+        )

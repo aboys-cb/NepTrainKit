@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from PySide6.QtCore import QCoreApplication, Qt
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -498,14 +499,39 @@ def build_review_tab(owner: Any) -> None:
         (_tr("Known duplicate"), "duplicate"),
     ):
         owner.review_state_selector.addItem(label, userData=value)
+    translate = resolve_tr(owner)
     owner.apply_review_state_button = PushButton(
         _tr("Set state"), owner.review_banner
     )
     owner.apply_review_state_button.clicked.connect(owner._apply_review_state)
+    owner.select_excluded_review_button = PrimaryPushButton(
+        translate("Select excluded/isolated structures in Dataset Display"),
+        owner.review_banner,
+    )
+    owner.select_excluded_review_button.setEnabled(False)
+    owner.select_excluded_review_button.clicked.connect(
+        owner._emit_excluded_review_structures
+    )
     review_actions.addWidget(owner.review_state_selector)
     review_actions.addWidget(owner.apply_review_state_button)
+    review_actions.addWidget(owner.select_excluded_review_button)
     review_banner_layout.addLayout(review_actions)
     review_layout.addWidget(owner.review_banner)
+    owner.send_to_make_dataset_button = PushButton(
+        QIcon(":/images/src/images/make.svg"),
+        translate("Send topic structures to Make Dataset"),
+        owner.evidence_panel,
+    )
+    owner.send_to_make_dataset_button.setEnabled(False)
+    owner.send_to_make_dataset_button.clicked.connect(
+        owner._emit_topic_to_make_dataset
+    )
+    evidence_layout = owner.evidence_panel.layout()
+    if evidence_layout is not None and hasattr(evidence_layout, "itemAtPosition"):
+        action_item = evidence_layout.itemAtPosition(3, 0)
+        actions_box = action_item.layout() if action_item is not None else None
+        if actions_box is not None:
+            actions_box.addWidget(owner.send_to_make_dataset_button)
     review_layout.addWidget(owner.findings_panel, stretch=3)
     review_layout.addWidget(owner.evidence_panel, stretch=2)
     owner.page_tabs.addTab(review_tab, _tr("Review queue"))
@@ -645,8 +671,25 @@ def build_target_tab(owner: Any) -> None:
     owner.model_panel.setObjectName("auditModelPanel")
     model_layout = QVBoxLayout(owner.model_panel)
     model_layout.setContentsMargins(14, 12, 14, 12)
+    model_layout.setSpacing(8)
+    model_header = QHBoxLayout()
+    model_header.setContentsMargins(0, 0, 0, 0)
     model_title = QLabel(_tr("Model comparison"), owner.model_panel)
     model_title.setObjectName("panelTitle")
+    translate = resolve_tr(owner)
+    owner.model_group_selector = ComboBox(owner.model_panel)
+    owner.model_group_selector.setObjectName("auditModelGroupSelector")
+    owner.model_group_selector.addItem(translate("By Config_type"), userData="config_type")
+    owner.model_group_selector.addItem(translate("By Composition"), userData="composition")
+    owner.model_group_selector.currentIndexChanged.connect(
+        owner._update_model_scope_summary
+    )
+    owner.model_group_selector.hide()
+    model_header.addWidget(model_title)
+    model_header.addStretch(1)
+    model_header.addWidget(owner.model_group_selector)
+    model_layout.addLayout(model_header)
+
     owner.model_empty_label = QLabel(
         _tr(
             "No prediction or error result is attached. Open Show NEP and calculate results, "
@@ -656,8 +699,41 @@ def build_target_tab(owner: Any) -> None:
     )
     owner.model_empty_label.setObjectName("panelHint")
     owner.model_empty_label.setWordWrap(True)
-    model_layout.addWidget(model_title)
     model_layout.addWidget(owner.model_empty_label)
-    model_layout.addStretch(1)
-    target_layout.addWidget(owner.model_panel, stretch=1)
+
+    owner.model_error_table = TableWidget(owner.model_panel)
+    owner.model_error_table.setObjectName("auditModelErrorTable")
+    owner.model_error_table.setColumnCount(5)
+    owner.model_error_table.setHorizontalHeaderLabels(
+        [
+            translate("Group"),
+            _tr("Structures"),
+            translate("E MAE / RMSE\n(meV/atom)"),
+            translate("F MAE / RMSE\n(meV/Å)"),
+            translate("V MAE / RMSE\n(meV/atom)"),
+        ]
+    )
+    owner.model_error_table.verticalHeader().setVisible(False)
+    owner.model_error_table.setEditTriggers(
+        QAbstractItemView.EditTrigger.NoEditTriggers
+    )
+    owner.model_error_table.setSelectionBehavior(
+        QAbstractItemView.SelectionBehavior.SelectRows
+    )
+    owner.model_error_table.setSelectionMode(
+        QAbstractItemView.SelectionMode.SingleSelection
+    )
+    owner.model_error_table.setAlternatingRowColors(True)
+    model_error_header = owner.model_error_table.horizontalHeader()
+    model_error_header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+    for col in (1, 2, 3, 4):
+        model_error_header.setSectionResizeMode(
+            col, QHeaderView.ResizeMode.ResizeToContents
+        )
+    owner.model_error_table.cellDoubleClicked.connect(
+        owner._on_model_error_row_activated
+    )
+    owner.model_error_table.hide()
+    model_layout.addWidget(owner.model_error_table, stretch=1)
+    target_layout.addWidget(owner.model_panel, stretch=2)
     owner.page_tabs.addTab(target_tab, _tr("Target & model"))

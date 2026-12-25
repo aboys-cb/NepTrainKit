@@ -80,6 +80,7 @@ class NepDisplayGraphicsToolBar(KitToolBarBase):
     latticeRangeSignal = Signal()
     dftd3Signal = Signal()
     trainingSetCheckSignal = Signal()
+    sendToMakeDatasetSignal = Signal()
     forceBalanceSignal = Signal()
     wardSelectionSignal = Signal()
 
@@ -202,6 +203,12 @@ class NepDisplayGraphicsToolBar(KitToolBarBase):
             self.exportSignal,
             action_key="export_descriptor",
         )
+        self.addButton(
+            self.tr("Send selected structures to Make Dataset"),
+            QIcon(":/images/src/images/make.svg"),
+            self.sendToMakeDatasetSignal,
+            action_key="send_to_make_dataset",
+        )
 
         # Energy corrections.
         self.addSeparator()
@@ -221,6 +228,12 @@ class NepDisplayGraphicsToolBar(KitToolBarBase):
     def set_training_set_check_enabled(self, enabled: bool) -> None:
         """Enable the dataset-wide Training Set Audit entry."""
         action = self._actions.get("training_set_check")
+        if action is not None:
+            action.setEnabled(bool(enabled))
+
+    def set_send_to_make_dataset_enabled(self, enabled: bool) -> None:
+        """Enable sending selected structures to Make Dataset."""
+        action = self._actions.get("send_to_make_dataset")
         if action is not None:
             action.setEnabled(bool(enabled))
 

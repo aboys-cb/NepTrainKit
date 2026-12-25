@@ -49,6 +49,41 @@ def _monospace_font() -> QFont:
     return font
 
 
+def _discover_session_audit_run(parent: Any) -> Any:
+    """Walk parent/window owners to find the current session's latest AuditResult."""
+    visited: set[int] = set()
+    queue: list[Any] = [parent]
+    while queue:
+        current = queue.pop(0)
+        if current is None or id(current) in visited:
+            continue
+        visited.add(id(current))
+        audited = getattr(current, "_audited_result", None)
+        if audited is not None:
+            return audited
+        for attr in ("_parent", "_menu_owner"):
+            owner = getattr(current, attr, None)
+            if owner is not None and id(owner) not in visited:
+                queue.append(owner)
+        parent_fn = getattr(current, "parentWidget", None)
+        if callable(parent_fn):
+            try:
+                owner = parent_fn()
+            except RuntimeError:
+                owner = None
+            if owner is not None and id(owner) not in visited:
+                queue.append(owner)
+        window_fn = getattr(current, "window", None)
+        if callable(window_fn):
+            try:
+                win = window_fn()
+            except RuntimeError:
+                win = None
+            if win is not None and id(win) not in visited:
+                queue.append(win)
+    return None
+
+
 class AIPromptPackDialog(QDialog):
     """Modal dialog for AI L1 prompt generation and validated workflow import.
 
@@ -75,7 +110,15 @@ class AIPromptPackDialog(QDialog):
         initial_tab: int = 0,
     ) -> None:
         super().__init__(parent)
-        self._audit_run = audit_run
+        self._explicit_audit_run = audit_run
+        self._session_audit_run = (
+            _discover_session_audit_run(parent)
+            if audit_run is None and audit_summary is None
+            else None
+        )
+        self._audit_run = (
+            audit_run if audit_run is not None else self._session_audit_run
+        )
         self._audit_summary = copy.deepcopy(audit_summary) if audit_summary is not None else None
         self._allow_direct_import = bool(allow_direct_import)
         self._default_replace = bool(default_replace)
@@ -145,6 +188,22 @@ class AIPromptPackDialog(QDialog):
         self.privacy_badge_label.setObjectName("aiPrivacyBadgeText")
         self.privacy_badge_label.setWordWrap(True)
         badge_layout.addWidget(self.privacy_badge_label, 1)
+        self.attach_session_audit_checkbox = CheckBox(
+            self.tr("Attach current Training Set Audit summary"),
+            self.privacy_badge_frame,
+        )
+        self.attach_session_audit_checkbox.setChecked(
+            self._session_audit_run is not None
+        )
+        self.attach_session_audit_checkbox.setVisible(
+            self._explicit_audit_run is None
+            and self._audit_summary is None
+            and self._session_audit_run is not None
+        )
+        self.attach_session_audit_checkbox.toggled.connect(
+            self._on_attach_session_audit_toggled
+        )
+        badge_layout.addWidget(self.attach_session_audit_checkbox)
         layout.addWidget(self.privacy_badge_frame)
 
         form_grid = QGridLayout()
@@ -406,6 +465,11 @@ class AIPromptPackDialog(QDialog):
 
     def selected_focus_groups(self) -> list[str]:
         return [key for key, box in self.focus_checkboxes.items() if box.isChecked()]
+
+    def _on_attach_session_audit_toggled(self, checked: bool) -> None:
+        if self._explicit_audit_run is None and self._audit_summary is None:
+            self._audit_run = self._session_audit_run if checked else None
+        self.refresh_prompt_pack()
 
     def refresh_prompt_pack(self, *_args) -> AIPromptPack:
         budget_val = int(self.budget_spin.value())

@@ -888,17 +888,22 @@ def test_viewbox_external_chrome_reserves_top_spacer_and_right_padding_in_solver
         assert main_plot.view.pos[1] >= 8.0 - 1e-3
         assert main_plot.right_padding.width_max == 6
         assert main_plot.right_padding.size[0] == pytest.approx(6.0, abs=0.5)
-        assert main_plot.xaxis.axis.tick_label_margin == 7
-        assert main_plot.xaxis.axis.axis_label_margin == 23
-        assert main_plot.yaxis.axis.axis_label_margin == 44
-        assert main_plot.xaxis.height_max == 34
-        assert main_plot.xaxis.size[1] == pytest.approx(34.0, abs=0.5)
-        assert main_plot.yaxis.width_max == 58
-        assert main_plot.yaxis.size[0] == pytest.approx(58.0, abs=0.5)
+        assert main_plot.xaxis.axis.major_tick_length == 5
+        assert main_plot.xaxis.axis.minor_tick_length == 3
+        assert main_plot.yaxis.axis.major_tick_length == 5
+        assert main_plot.yaxis.axis.minor_tick_length == 3
+        assert main_plot.xaxis.axis.tick_label_margin == 6
+        assert main_plot.xaxis.axis.axis_label_margin == 22
+        assert main_plot.yaxis.axis.tick_label_margin == 5
+        assert main_plot.yaxis.axis.axis_label_margin == 40
+        assert main_plot.xaxis.height_max == 38
+        assert main_plot.xaxis.size[1] == pytest.approx(38.0, abs=0.5)
+        assert main_plot.yaxis.width_max == 64
+        assert main_plot.yaxis.size[0] == pytest.approx(64.0, abs=0.5)
 
         main_plot.set_axis_labels("", "")
         assert main_plot.xaxis.height_max == 22
-        assert main_plot.yaxis.width_max == 42
+        assert main_plot.yaxis.width_max == 44
 
         thumb_plot.size = (220, 140)
         thumb_plot.grid._update_child_widget_dim()
@@ -1169,7 +1174,7 @@ def test_overlays_changed_signal_and_spark_card_payloads_contract(restore_plot_p
         _assert_emits(lambda: canvas.set_range_mode("full", persist=False))
         _assert_emits(lambda: canvas.activate_dataset_by_index(1))
 
-        # Check spark card payloads in canonical order 0..N-1 after swapping dataset 1 to main
+        # Check spark card payloads return the N - 1 inactive datasets in live _plot_dataset_indices[1:] order
         with patch.object(
             canvas,
             "_overlay_positions_for_indices",
@@ -1179,12 +1184,15 @@ def test_overlays_changed_signal_and_spark_card_payloads_contract(restore_plot_p
             # Lazy callables must NOT compute overlay positions during snapshot construction
             assert overlay_spy.call_count == 0
 
-            assert [p["dataset_index"] for p in payloads] == [0, 1, 2]
-            assert [p["dataset"] for p in payloads] == [energy, force, desc]
-            assert [p["active"] for p in payloads] == [False, True, False]
+            assert canvas._plot_dataset_indices == [1, 0, 2]
+            assert [p["dataset_index"] for p in payloads] == [0, 2]
+            assert [p["slot_index"] for p in payloads] == [1, 2]
+            assert [p["dataset"] for p in payloads] == [energy, desc]
+            assert [p["active"] for p in payloads] == [False, False]
 
             expected_keys = {
                 "dataset_index",
+                "slot_index",
                 "dataset",
                 "active",
                 "metrics",
@@ -1202,18 +1210,16 @@ def test_overlays_changed_signal_and_spark_card_payloads_contract(restore_plot_p
                 "current_pos",
                 "overlay_signature",
             }
-            for payload, ds in zip(payloads, (energy, force, desc)):
+            for payload, ds in zip(payloads, (energy, desc)):
                 assert set(payload.keys()) == expected_keys
                 cached_x, cached_y, _ = canvas._dataset_cache.arrays(ds)
                 assert payload["x"] is cached_x
                 assert payload["y"] is cached_y
                 assert payload["overlay_signature"] == (2, 1, 0, 1, 1)
 
-            # Energy current_pos has 1 point; Force current_pos has 2 atoms * 3 components = 6 points
+            # Energy current_pos has 1 point; switch Energy back to main so Force (6 points) is an inactive card
             e_cx, e_cy = payloads[0]["current_pos"]
             assert e_cx.shape == (1,) and e_cy.shape == (1,)
-            f_cx, f_cy = payloads[1]["current_pos"]
-            assert f_cx.shape == (6,) and f_cy.shape == (6,)
 
             # Invoking lazy callables returns accurate overlay coordinates
             sel_e = payloads[0]["selected_pos"]()
@@ -1226,11 +1232,20 @@ def test_overlays_changed_signal_and_spark_card_payloads_contract(restore_plot_p
             loaded_e = payloads[0]["loaded_pos"]()
             assert loaded_e.shape == (0, 2)
 
+        # Swap Energy (0) back into slot 0 -> Force (1) rotates into slot 1 with 6 current_pos coordinates
+        assert canvas.activate_dataset_by_index(0) is True
+        force_payload = canvas.get_spark_card_payloads()[0]
+        assert force_payload["dataset_index"] == 1
+        assert force_payload["slot_index"] == 1
+        f_cx, f_cy = force_payload["current_pos"]
+        assert f_cx.shape == (6,) and f_cy.shape == (6,)
+
         # apply_overlay_groups emits overlaysChanged and populates loaded_pos & selected_pos
         _assert_emits(lambda: canvas.apply_overlay_groups([1], [2]))
         grp_payloads = canvas.get_spark_card_payloads()
-        assert grp_payloads[0]["loaded_pos"]().shape == (1, 2)
-        assert grp_payloads[0]["selected_pos"]().shape == (1, 2)
+        assert grp_payloads[0]["dataset_index"] == 1
+        assert grp_payloads[0]["loaded_pos"]().shape == (6, 2)
+        assert grp_payloads[0]["selected_pos"]().shape == (6, 2)
         assert grp_payloads[0]["overlay_signature"] == (1, 0, 1, 1, 1)
 
         # Range mode change invalidates version_key
@@ -1288,3 +1303,126 @@ def test_preview_circular_disc_footprint_and_scaled_thumbnail_multiatom_current_
     assert main_size == pytest.approx(float(marker_size + 1), abs=1e-4)
     assert thumb_size == pytest.approx(max(2.5, marker_size * 0.45), abs=1e-4)
     assert thumb_size < main_size
+
+
+# ---------------------------------------------------------------------------
+# 6. Wave 8: Y-Axis Chinese Label Clearance & N - 1 Rotating Spark Payloads
+# ---------------------------------------------------------------------------
+
+
+def test_yaxis_cjk_label_clearance_and_crisp_ticks(restore_plot_prefs):
+    canvas = vispy_canvas.VispyCanvas(size=(640, 420))
+    try:
+        canvas.init_axes(1)
+        canvas.set_external_chrome_enabled(True)
+        plot = canvas.axes_list[0]
+        plot.set_axis_labels("参考应力 (GPa)", "预测应力 (GPa)")
+        plot.size = (640, 420)
+        plot.grid._update_child_widget_dim()
+        plot.yaxis._update_axis()
+        plot.xaxis._update_axis()
+
+        assert plot.yaxis.axis.major_tick_length == 5
+        assert plot.yaxis.axis.minor_tick_length == 3
+        assert plot.xaxis.axis.major_tick_length == 5
+        assert plot.xaxis.axis.minor_tick_length == 3
+        assert plot.yaxis.axis.tick_label_margin == 5
+        assert plot.yaxis.axis.axis_label_margin == 40
+        assert plot.yaxis.width_max == 64
+        assert plot.xaxis.axis.tick_label_margin == 6
+        assert plot.xaxis.axis.axis_label_margin == 22
+        assert plot.xaxis.height_max == 38
+        assert plot.yaxis.axis._axis_label_vis.face == vispy_canvas._CJK_FONT_FACE
+
+        _y_ticks, _y_labels, y_tick_label_pos, _y_anchors, y_axis_label_pos = (
+            plot.yaxis.axis.ticker.get_update()
+        )
+        # 64 - (5 + 40) = 19 px inside AxisWidget left edge (x = 0), well above 18 px
+        assert float(y_axis_label_pos[0]) >= 18.0
+        assert float(y_axis_label_pos[0]) == pytest.approx(19.0, abs=0.5)
+        # Tick labels anchor right at 64 - (5 + 5) = 54 px, clear of rotated CJK label
+        assert float(y_tick_label_pos[0][0]) == pytest.approx(54.0, abs=0.5)
+
+        _x_ticks, _x_labels, _x_tick_label_pos, _x_anchors, x_axis_label_pos = (
+            plot.xaxis.axis.ticker.get_update()
+        )
+        # 5 + 22 = 27 px below bottom spine inside 38 px height (11 px bottom clearance)
+        assert float(x_axis_label_pos[1]) == pytest.approx(27.0, abs=0.5)
+        assert float(plot.xaxis.size[1]) - float(x_axis_label_pos[1]) >= 10.0
+    finally:
+        canvas.close()
+
+
+def test_spark_card_payloads_rotate_n_minus_1_inactive_subplots_in_place(restore_plot_prefs):
+    datasets = [
+        NepPlotData(np.column_stack([np.linspace(0, 1, 10), np.linspace(0, 1, 10)]), title="energy"),
+        NepPlotData(np.column_stack([np.linspace(-2, 2, 10), np.linspace(-2, 2, 10)]), title="force"),
+        NepPlotData(np.column_stack([np.linspace(-3, 3, 10), np.linspace(-3, 3, 10)]), title="virial"),
+        NepPlotData(np.column_stack([np.linspace(-4, 4, 10), np.linspace(-4, 4, 10)]), title="stress"),
+        NepPlotData(
+            np.column_stack([np.linspace(-1, 1, 10), np.linspace(1, -1, 10)]),
+            title="descriptor",
+            parity_mode=False,
+        ),
+    ]
+
+    canvas = vispy_canvas.VispyCanvas()
+    try:
+        # Single dataset produces no inactive spark cards.
+        canvas.init_axes(1)
+        canvas.set_nep_result_data(_make_result_data([datasets[0]]))
+        canvas.plot_nep_result()
+        assert canvas.get_spark_card_payloads() == []
+
+        # Five datasets in main_only_mode: 1 active main + 4 inactive cards in _plot_dataset_indices[1:] order.
+        canvas.set_main_only_mode(True)
+        canvas.init_axes(5)
+        canvas.set_nep_result_data(_make_result_data(datasets))
+        canvas.plot_nep_result()
+
+        assert canvas._plot_dataset_indices == [0, 1, 2, 3, 4]
+        p0 = canvas.get_spark_card_payloads()
+        assert len(p0) == 4
+        assert [p["dataset_index"] for p in p0] == [1, 2, 3, 4]
+        assert [p["slot_index"] for p in p0] == [1, 2, 3, 4]
+        assert all(p["active"] is False for p in p0)
+
+        # Activate Force (dataset 1 at slot 1): Energy (0) swaps into slot 1.
+        assert canvas.activate_dataset_by_index(1) is True
+        assert canvas.get_active_dataset_index() == 1
+        assert canvas._plot_dataset_indices == [1, 0, 2, 3, 4]
+        p1 = canvas.get_spark_card_payloads()
+        assert [p["dataset_index"] for p in p1] == [0, 2, 3, 4]
+        assert [p["slot_index"] for p in p1] == [1, 2, 3, 4]
+        assert all(p["active"] is False for p in p1)
+
+        # Activate Stress (dataset 3 at slot 3): Force (1) swaps into slot 3.
+        assert canvas.activate_dataset_by_index(3) is True
+        assert canvas.get_active_dataset_index() == 3
+        assert canvas._plot_dataset_indices == [3, 0, 2, 1, 4]
+        p2 = canvas.get_spark_card_payloads()
+        assert [p["dataset_index"] for p in p2] == [0, 2, 1, 4]
+        assert [p["slot_index"] for p in p2] == [1, 2, 3, 4]
+
+        # Activate Descriptor (dataset 4 at slot 4): Stress (3) swaps into slot 4.
+        assert canvas.activate_dataset_by_index(4) is True
+        assert canvas.get_active_dataset_index() == 4
+        assert canvas._plot_dataset_indices == [4, 0, 2, 1, 3]
+        p3 = canvas.get_spark_card_payloads()
+        assert [p["dataset_index"] for p in p3] == [0, 2, 1, 3]
+        assert [p["slot_index"] for p in p3] == [1, 2, 3, 4]
+
+        # Full permutation and exact in-place slot swap also hold when len(axes_list) < len(datasets).
+        canvas.init_axes(1)
+        canvas.set_nep_result_data(_make_result_data(datasets))
+        canvas.plot_nep_result()
+        assert canvas._plot_dataset_indices == [0, 1, 2, 3, 4]
+        assert [p["dataset_index"] for p in canvas.get_spark_card_payloads()] == [1, 2, 3, 4]
+        assert canvas.activate_dataset_by_index(2) is True
+        assert canvas.get_active_dataset_index() == 2
+        assert canvas._plot_dataset_indices == [2, 1, 0, 3, 4]
+        p_short_axes = canvas.get_spark_card_payloads()
+        assert [p["dataset_index"] for p in p_short_axes] == [1, 0, 3, 4]
+        assert [p["slot_index"] for p in p_short_axes] == [1, 2, 3, 4]
+    finally:
+        canvas.close()

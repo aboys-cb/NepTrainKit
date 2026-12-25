@@ -7,13 +7,14 @@ import traceback
 
 from loguru import logger
 import numpy as np
-from PySide6.QtCore import QEvent, QThread, QTimer, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import QEvent, QSize, QThread, QTimer, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QInputDialog,
+    QLayout,
     QSizePolicy,
     QSplitter,
     QVBoxLayout,
@@ -39,6 +40,7 @@ from qfluentwidgets import (
     ToolTipPosition,
     TransparentDropDownToolButton,
     TransparentToolButton,
+    setFont,
 )
 
 from NepTrainKit import palette
@@ -115,6 +117,28 @@ from NepTrainKit.ui.widgets import (
 
 # Room for the label's own margins when eliding the dataset name.
 _PATH_LABEL_PADDING = 12
+StatusPillStrip = _actions.StatusPillStrip
+
+
+class _ElidingHyperlinkLabel(HyperlinkLabel):
+    """HyperlinkLabel that reports full-text sizeHint while shrinking cleanly to elide."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._full_text = ""
+
+    def set_full_text(self, full_text: str) -> None:
+        self._full_text = full_text
+        self.updateGeometry()
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, self.height() or 28)
+
+    def sizeHint(self) -> QSize:
+        if not self._full_text:
+            return QSize(0, 28)
+        width = self.fontMetrics().horizontalAdvance(self._full_text) + _PATH_LABEL_PADDING + 2
+        return QSize(width, 28)
 
 
 def _menu_actions_snapshot(menu) -> list:
@@ -440,13 +464,13 @@ class ShowNepWidget(QWidget):
         self.struct_widget_layout.addWidget(self.struct_info_widget, 2, 0, 1, 1)
 
         self.struct_widget_layout.setRowStretch(1, 1)
-        self.struct_widget_layout.setSpacing(6)
-        self.struct_widget_layout.setContentsMargins(4, 6, 8, 6)
+        self.struct_widget_layout.setSpacing(8)
+        self.struct_widget_layout.setContentsMargins(6, 8, 10, 8)
 
         self.plot_widget = QWidget(self)
         self.plot_widget_layout = QGridLayout(self.plot_widget)
-        self.plot_widget_layout.setSpacing(6)
-        self.plot_widget_layout.setContentsMargins(8, 6, 4, 6)
+        self.plot_widget_layout.setSpacing(8)
+        self.plot_widget_layout.setContentsMargins(10, 8, 6, 8)
         self.graph_widget = NepResultPlotWidget(self.plot_widget)
         self.graph_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
@@ -492,34 +516,50 @@ class ShowNepWidget(QWidget):
         # Center: Frame/Selection Counters, Right: Current-Frame Navigator).
         self.status_bar = QFrame(self)
         self.status_bar.setObjectName("unifiedWorkspaceStatusBar")
-        self.status_bar.setFixedHeight(38)
+        self.status_bar.setFixedHeight(40)
         self._apply_status_bar_style()
         self.status_bar_layout = QHBoxLayout(self.status_bar)
-        self.status_bar_layout.setContentsMargins(8, 3, 8, 3)
-        self.status_bar_layout.setSpacing(8)
+        self.status_bar_layout.setContentsMargins(16, 4, 16, 4)
+        self.status_bar_layout.setSpacing(10)
 
         # Left Zone: Dataset source path, potential switcher, and validation status chip.
         self.path_container = QWidget(self.status_bar)
+        self.path_container.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self.path_container_layout = QHBoxLayout(self.path_container)
         self.path_container_layout.setContentsMargins(0, 0, 0, 0)
-        self.path_container_layout.setSpacing(6)
+        self.path_container_layout.setSpacing(0)
+        self.path_container_layout.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
 
-        self.path_label = HyperlinkLabel(self.path_container)
+        self.path_label = _ElidingHyperlinkLabel(self.path_container)
+        setFont(self.path_label, 12)
         self.path_label.setFixedHeight(28)
-        # The file name gives way first: it is elided, up to its full width.
-        self.path_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        # The file name gives way first: it shrinks and elides when space is tight.
+        self.path_label.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self.path_label.installEventFilter(self)
+        self.path_label.hide()
+
+        self._path_model_sep_box = QWidget(self.path_container)
+        self._path_model_sep_box.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        path_sep_layout = QHBoxLayout(self._path_model_sep_box)
+        path_sep_layout.setContentsMargins(5, 0, 5, 0)
+        path_sep_layout.setSpacing(0)
+        path_sep_line = QFrame(self._path_model_sep_box)
+        path_sep_line.setFrameShape(QFrame.Shape.NoFrame)
+        path_sep_line.setFixedSize(1, 14)
+        path_sep_line.setStyleSheet(f"background-color: {palette.BORDER}; border: none;")
+        path_sep_layout.addWidget(path_sep_line, 0, Qt.AlignmentFlag.AlignCenter)
+        self._path_model_sep_box.hide()
 
         self.nep_model_combo = ComboBox(self.path_container)
         self.nep_model_combo.setAccessibleName(self.tr("Potential"))
         self.nep_model_combo.setPlaceholderText(self.tr("View data only"))
-        self.nep_model_combo.setFixedWidth(168)
-        self.nep_model_combo.setFixedHeight(30)
+        self.nep_model_combo.setFixedWidth(164)
+        self.nep_model_combo.setFixedHeight(28)
         self.nep_model_combo.installEventFilter(ToolTipFilter(self.nep_model_combo, 300, ToolTipPosition.TOP))
         self.nep_model_combo.pressed.connect(self._update_nep_model_combo)
         self.nep_model_combo.currentIndexChanged.connect(self._on_nep_model_changed)
         self.default_model_button = TransparentToolButton(FluentIcon.PIN, self.path_container)
-        self.default_model_button.setFixedSize(30, 30)
+        self.default_model_button.setFixedSize(28, 28)
         self.default_model_button.installEventFilter(
             ToolTipFilter(self.default_model_button, 300, ToolTipPosition.TOP)
         )
@@ -528,7 +568,7 @@ class ShowNepWidget(QWidget):
 
         # Always visible but compact: an icon with a status badge beside the model switcher.
         self.validation_button = TransparentDropDownToolButton(FluentIcon.CERTIFICATE, self.path_container)
-        self.validation_button.setFixedHeight(30)
+        self.validation_button.setFixedHeight(28)
         self.validation_button.installEventFilter(ToolTipFilter(self.validation_button, 300, ToolTipPosition.TOP))
         self.validation_menu = RoundMenu(parent=self.path_container)
         self.validation_status_action = Action(FluentIcon.CERTIFICATE, "", self.validation_menu)
@@ -547,9 +587,11 @@ class ShowNepWidget(QWidget):
         self.validation_button.setMenu(self.validation_menu)
 
         self._validation_badge_slot = QWidget(self.path_container)
+        self._validation_badge_slot.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         badge_slot_layout = QHBoxLayout(self._validation_badge_slot)
         badge_slot_layout.setContentsMargins(0, 0, 0, 0)
-        badge_slot_layout.setSpacing(4)
+        badge_slot_layout.setSpacing(2)
+        badge_slot_layout.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
         self.validation_count_badge = InfoBadge.error("0", parent=self._validation_badge_slot)
         self.validation_count_badge.hide()
         self.validation_dot_badge = DotInfoBadge.info(parent=self._validation_badge_slot)
@@ -564,10 +606,7 @@ class ShowNepWidget(QWidget):
             0,
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
         )
-        badge_slot_layout.addStretch(1)
-        self._validation_badge_slot.setFixedWidth(
-            max(32, self.validation_count_badge.fontMetrics().horizontalAdvance("888") + 16)
-        )
+        self._validation_badge_slot.hide()
         self._validation_model_id = None
         self._validation_draft = None
         self._validation_hash = None
@@ -578,39 +617,35 @@ class ShowNepWidget(QWidget):
         self.refresh_validation_chip()
 
         self.path_container_layout.addWidget(self.path_label, 1)
-        self.path_container_layout.addStretch()
-        self.path_container_layout.addWidget(self.nep_model_combo)
-        self.path_container_layout.addWidget(self.default_model_button)
-        self.path_container_layout.addWidget(self.validation_button)
-        self.path_container_layout.addWidget(self._validation_badge_slot)
+        self.path_container_layout.addWidget(self._path_model_sep_box, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.path_container_layout.addWidget(self.nep_model_combo, 0)
+        self.path_container_layout.addSpacing(4)
+        self.path_container_layout.addWidget(self.default_model_button, 0)
+        self.path_container_layout.addSpacing(2)
+        self.path_container_layout.addWidget(self.validation_button, 0)
+        self.path_container_layout.addWidget(self._validation_badge_slot, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        # Center Zone: Unified frame, selection, removal, and bad-frame counters.
+        # Center Zone: Real QSS counter pills + hidden compatibility label.
+        self.dataset_pills_strip = StatusPillStrip(self.status_bar, spacing=6)
         self.dataset_info_label = BodyLabel(self.status_bar)
         self.dataset_info_label.setFixedHeight(28)
         self.dataset_info_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.dataset_info_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.dataset_info_label.setTextFormat(Qt.TextFormat.RichText)
         self.dataset_info_label.setStyleSheet(f"color: {palette.TEXT_SECONDARY}; font-size: 12px;")
-        sample_counts = self.tr(
-            "Total {orig} | Active {now} | Sel {selected} | Rm {removed} | Bad {rejected}"
-        ).format(orig=8888, now=8888, selected=888, removed=88, rejected=888)
-        self.dataset_info_label.setText(sample_counts)
-        self.dataset_info_label.setMinimumWidth(
-            self.dataset_info_label.sizeHint().width() + 8
-        )
-        self.dataset_info_label.clear()
+        self.dataset_info_label.hide()
 
         # Right Zone: Unified current-frame navigator and playback controls.
         self.struct_index_widget = QWidget(self.status_bar)
         self.struct_index_widget.setObjectName("structureNavigatorBar")
         self.struct_index_widget_layout = QHBoxLayout(self.struct_index_widget)
         self.struct_index_widget_layout.setContentsMargins(0, 0, 0, 0)
-        self.struct_index_widget_layout.setSpacing(5)
+        self.struct_index_widget_layout.setSpacing(6)
         self.struct_index_label = CaptionLabel(self.struct_index_widget)
         self.struct_index_label.setText(self.tr("Original index"))
 
         self.struct_index_spinbox = SpinBox(self.struct_index_widget)
-        self.struct_index_spinbox.setFixedWidth(96)
+        self.struct_index_spinbox.setFixedWidth(84)
         self.struct_index_spinbox.setFixedHeight(28)
         self.struct_index_spinbox.setAlignment(Qt.AlignCenter)
         self.struct_index_spinbox.setAccessibleName(self.tr("Original structure index"))
@@ -649,13 +684,18 @@ class ShowNepWidget(QWidget):
 
         self._status_sep_left = self._create_status_separator(self.status_bar)
         self._status_sep_right = self._create_status_separator(self.status_bar)
-        self.status_bar_layout.addWidget(self.path_container, 1)
-        self.status_bar_layout.addWidget(self._status_sep_left)
-        self.status_bar_layout.addWidget(self.dataset_info_label, 0)
-        self.status_bar_layout.addWidget(self._status_sep_right)
+        self._status_sep_left.hide()
+        self._status_sep_right.hide()
+        self.status_bar_layout.addWidget(self.path_container, 0)
+        self.status_bar_layout.addStretch(1)
+        self.status_bar_layout.addWidget(self._status_sep_left, 0)
+        self.status_bar_layout.addWidget(self.dataset_pills_strip, 0)
+        self.status_bar_layout.addWidget(self._status_sep_right, 0)
+        self.status_bar_layout.addStretch(1)
         self.status_bar_layout.addWidget(self.struct_index_widget, 0)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self.splitter.setHandleWidth(4)
         self.splitter.addWidget(self.plot_widget)
         self.splitter.addWidget(self.struct_widget)
         for pane in (self.plot_widget, self.struct_widget):
@@ -773,15 +813,56 @@ class ShowNepWidget(QWidget):
             "current_frame": current_frame,
         }
 
+    def _sync_status_counter_separators(self) -> None:
+        """Show the vertical counter dividers only when counter pills are populated."""
+        pills = getattr(self, "dataset_pills_strip", None)
+        has_pills = bool(pills is not None and pills.has_pills())
+        for sep_name in ("_status_sep_left", "_status_sep_right"):
+            sep = getattr(self, sep_name, None)
+            if sep is not None:
+                sep.setVisible(has_pills)
+
+    def _sync_validation_badge_slot(self) -> None:
+        """Collapse the validation badge slot to zero width when no badge is active."""
+        slot = getattr(self, "_validation_badge_slot", None)
+        if slot is None:
+            return
+        count_badge = getattr(self, "validation_count_badge", None)
+        dot_badge = getattr(self, "validation_dot_badge", None)
+        has_badge = bool(
+            (count_badge is not None and not count_badge.isHidden())
+            or (dot_badge is not None and not dot_badge.isHidden())
+        )
+        slot.setVisible(has_badge)
+        if has_badge:
+            slot.adjustSize()
+        path_container = getattr(self, "path_container", None)
+        if path_container is not None:
+            layout = path_container.layout()
+            if layout is not None:
+                layout.invalidate()
+            path_container.updateGeometry()
+        status_layout = getattr(self, "status_bar_layout", None)
+        if status_layout is not None:
+            status_layout.invalidate()
+            status_layout.activate()
+
     def _set_path_label_text(self, template: str, **values: str) -> None:
         """Show the translated label, eliding only the dataset name when the footer is narrow."""
         self._path_label_template = (template, values)
         full = template.format(**values)
         self.path_label.setToolTip(full)
+        if hasattr(self.path_label, "set_full_text"):
+            self.path_label.set_full_text(full)
         # Slack beyond the eliding margin so a name that fits is never shortened by rounding.
         self.path_label.setMaximumWidth(
             self.path_label.fontMetrics().horizontalAdvance(full) + 2 * _PATH_LABEL_PADDING
         )
+        has_text = bool(full.strip())
+        self.path_label.setVisible(has_text)
+        sep_box = getattr(self, "_path_model_sep_box", None)
+        if sep_box is not None:
+            sep_box.setVisible(has_text)
         self._elide_path_label()
         summary_signal = getattr(self, "statusSummaryChanged", None)
         if summary_signal is not None:
@@ -1025,10 +1106,12 @@ class ShowNepWidget(QWidget):
     def refresh_validation_chip(self) -> None:
         """Update the validation badge, tooltip and the menu's status line."""
         _validation_bridge.refresh_validation_chip(self)
+        ShowNepWidget._sync_validation_badge_slot(self)
         self._validation_chip_state_signature = _validation_chip_signature(self)
 
     def _show_validation_badge(self, badge: int | str | None) -> None:
         _validation_bridge.show_validation_badge(self, badge)
+        ShowNepWidget._sync_validation_badge_slot(self)
 
     def open_validation_scorecard(self) -> None:
         """Open the scorecard for the model currently shown in the viewer."""

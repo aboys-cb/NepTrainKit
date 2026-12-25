@@ -10,7 +10,8 @@ from typing import Any
 
 from loguru import logger
 import numpy as np
-from PySide6.QtCore import QCoreApplication, QTimer
+from PySide6.QtCore import QCoreApplication, QTimer, Qt
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QWidget
 from qfluentwidgets import FluentIcon, MessageBox
 
 from NepTrainKit import palette
@@ -77,6 +78,90 @@ _ORIG_QTIMER = QTimer
 
 def _tr(text: str) -> str:
     return QCoreApplication.translate("ShowNepWidget", text)
+
+
+class StatusPillStrip(QWidget):
+    """Horizontal strip of real QSS-styled ``QLabel`` counter pills."""
+
+    def __init__(self, parent: QWidget | None = None, *, spacing: int = 6) -> None:
+        super().__init__(parent)
+        self.setObjectName("statusPillStrip")
+        self.setStyleSheet("QWidget#statusPillStrip { background: transparent; border: none; }")
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self._layout = QHBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(spacing)
+        self._labels: list[QLabel] = []
+        self._styles: list[tuple[str, str, str] | None] = []
+        self._active_count = 0
+
+    def _ensure_label(self, index: int) -> QLabel:
+        while len(self._labels) <= index:
+            label = QLabel(self)
+            label.setObjectName("statusPillBadge")
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            label.hide()
+            self._layout.addWidget(label, 0, Qt.AlignmentFlag.AlignVCenter)
+            self._labels.append(label)
+            self._styles.append(None)
+        return self._labels[index]
+
+    def set_pills(
+        self,
+        items: list[tuple[str, str, str, str]] | tuple[tuple[str, str, str, str], ...],
+    ) -> None:
+        """Render ``(text, fg, bg, border)`` entries as rounded ``QLabel`` pills."""
+        tooltip = self.toolTip()
+        self._active_count = len(items)
+        for index, (text, fg, bg, border) in enumerate(items):
+            label = self._ensure_label(index)
+            if label.text() != text:
+                label.setText(text)
+            style_key = (fg, bg, border)
+            if self._styles[index] != style_key:
+                self._styles[index] = style_key
+                label.setStyleSheet(
+                    "QLabel#statusPillBadge {"
+                    f"background-color: {bg};"
+                    f"color: {fg};"
+                    f"border: 1px solid {border};"
+                    "border-radius: 5px;"
+                    "padding: 2px 8px;"
+                    "font-size: 11.5px;"
+                    "font-weight: 600;"
+                    "}"
+                )
+            if label.toolTip() != tooltip:
+                label.setToolTip(tooltip)
+            if label.isHidden():
+                label.show()
+        for index in range(len(items), len(self._labels)):
+            label = self._labels[index]
+            if not label.isHidden():
+                label.hide()
+            if label.text():
+                label.clear()
+        self._layout.invalidate()
+        self.updateGeometry()
+
+    def clear(self) -> None:
+        """Hide all active pills."""
+        self.set_pills(())
+
+    def setToolTip(self, tooltip: str) -> None:
+        super().setToolTip(tooltip)
+        for label in self._labels:
+            label.setToolTip(tooltip)
+
+    def pill_labels(self) -> list[QLabel]:
+        """Return currently active pill ``QLabel`` widgets."""
+        return list(self._labels[:self._active_count])
+
+    def has_pills(self) -> bool:
+        """Return True when at least one pill is populated."""
+        return self._active_count > 0
 
 
 # ---------------------------------------------------------------------------
@@ -1397,56 +1482,74 @@ def update_dataset_info(viewer: Any) -> None:
         rej = len(viewer._active_reject_indices())
     except Exception:
         rej = 0
-    now = viewer.nep_result_data.structure.now_data.shape[0]
-    selected = len(viewer.nep_result_data.select_index)
+    now = int(viewer.nep_result_data.structure.now_data.shape[0])
+    selected = int(len(viewer.nep_result_data.select_index))
     counts = dict(
-        orig=viewer.nep_result_data.atoms_num_list.shape[0],
+        orig=int(viewer.nep_result_data.atoms_num_list.shape[0]),
         now=now,
-        removed=viewer.nep_result_data.structure.remove_data.shape[0],
+        removed=int(viewer.nep_result_data.structure.remove_data.shape[0]),
         selected=selected,
         unselected=now - selected,
-        rejected=rej,
+        rejected=int(rej),
     )
+    formatted_counts = {key: f"{value:,}" for key, value in counts.items()}
     # Short labels keep large counts on one line; the tooltip spells
     # everything out, including the derived unselected count.
     info = _tr(
         "Total {orig} | Active {now} | Sel {selected} | Rm {removed} | Bad {rejected}"
-    ).format(**counts)
+    ).format(**formatted_counts)
     parts = [part.strip() for part in info.split("|")]
     if len(parts) == 5:
-        badge_styles = (
-            (palette.TEXT_PRIMARY, palette.SURFACE_SUBTLE),
-            (palette.ACCENT_PRESSED, palette.ACCENT_SOFT),
+        pill_styles = (
+            (palette.TEXT_PRIMARY, palette.SURFACE_SUBTLE, palette.BORDER_SUBTLE),
+            (palette.ACCENT_PRESSED, palette.ACCENT_SOFT, palette.ACCENT_BORDER),
             (
-                "#C2410C" if counts["selected"] > 0 else palette.TEXT_SECONDARY,
-                "#FFF4E6" if counts["selected"] > 0 else palette.SURFACE_SUBTLE,
+                ("#C2410C", "#FFF4E6", "#FED7AA")
+                if counts["selected"] > 0
+                else (palette.TEXT_SECONDARY, palette.SURFACE_SUBTLE, palette.BORDER_SUBTLE)
             ),
             (
-                palette.WARNING if counts["removed"] > 0 else palette.TEXT_SECONDARY,
-                palette.WARNING_SOFT if counts["removed"] > 0 else palette.SURFACE_SUBTLE,
+                (palette.WARNING, palette.WARNING_SOFT, palette.WARNING_BORDER)
+                if counts["removed"] > 0
+                else (palette.TEXT_SECONDARY, palette.SURFACE_SUBTLE, palette.BORDER_SUBTLE)
             ),
             (
-                palette.DANGER if counts["rejected"] > 0 else palette.TEXT_SECONDARY,
-                palette.DANGER_SOFT if counts["rejected"] > 0 else palette.SURFACE_SUBTLE,
+                (palette.DANGER, palette.DANGER_SOFT, palette.DANGER_BORDER)
+                if counts["rejected"] > 0
+                else (palette.TEXT_SECONDARY, palette.SURFACE_SUBTLE, palette.BORDER_SUBTLE)
             ),
         )
+        pill_items = [
+            (part, fg, bg, border)
+            for part, (fg, bg, border) in zip(parts, pill_styles)
+        ]
         styled_parts = [
             f"<span style='background-color:{bg}; color:{fg}; "
-            f"font-weight:600; padding:2px 6px; border-radius:4px;'>{part}</span>"
-            for part, (fg, bg) in zip(parts, badge_styles)
+            f"font-weight:600; padding:2px 8px; border-radius:5px;'>{part}</span>"
+            for part, fg, bg, _border in pill_items
         ]
         viewer.dataset_info_label.setText(" &nbsp;".join(styled_parts))
     else:
+        pill_items = [
+            (info, palette.TEXT_PRIMARY, palette.SURFACE_SUBTLE, palette.BORDER_SUBTLE)
+        ]
         viewer.dataset_info_label.setText(info)
     info_tooltip = _tr(
         "Original structures: {orig}\nCurrently shown: {now}\n"
         "Removed: {removed}\nSelected: {selected}\n"
         "Unselected: {unselected}\nMarked bad: {rejected}"
-    ).format(**counts)
+    ).format(**formatted_counts)
     provenance_lines = _provenance_tooltip_lines(viewer.nep_result_data)
     if provenance_lines:
         info_tooltip = f"{info_tooltip}\n{provenance_lines}"
     viewer.dataset_info_label.setToolTip(info_tooltip)
+    pills_strip = getattr(viewer, "dataset_pills_strip", None)
+    if pills_strip is not None:
+        pills_strip.set_pills(pill_items)
+        pills_strip.setToolTip(info_tooltip)
+        sync_seps = getattr(viewer, "_sync_status_counter_separators", None)
+        if callable(sync_seps):
+            sync_seps()
     viewer.empty_hint.hide()
     if hasattr(viewer, "structure_filter_bar"):
         viewer.structure_filter_bar.set_selection_count(len(viewer.nep_result_data.select_index))

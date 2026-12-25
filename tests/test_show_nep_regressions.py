@@ -1269,7 +1269,7 @@ def test_main_window_cross_page_active_learning_bridge_methods(tmp_path):
 
 
 def test_show_nep_unified_status_bar_layout_and_live_updates(loaded_data, monkeypatch):
-    from PySide6.QtWidgets import QSizePolicy
+    from PySide6.QtWidgets import QLabel, QSizePolicy
 
     app = QApplication.instance() or QApplication([])
     monkeypatch.setattr(show_nep.ShowNepWidget, "_flush_current_structure_update", lambda *_: None)
@@ -1286,6 +1286,16 @@ def test_show_nep_unified_status_bar_layout_and_live_updates(loaded_data, monkey
 
         # Unified full-width bottom status bar below aligned splitter panes.
         assert widget.status_bar.objectName() == "unifiedWorkspaceStatusBar"
+        assert widget.status_bar.height() == 40
+        bar_margins = widget.status_bar_layout.contentsMargins()
+        assert (bar_margins.left(), bar_margins.top(), bar_margins.right(), bar_margins.bottom()) == (16, 4, 16, 4)
+        assert widget.splitter.handleWidth() == 4
+        plot_margins = widget.plot_widget_layout.contentsMargins()
+        struct_margins = widget.struct_widget_layout.contentsMargins()
+        assert (plot_margins.left(), plot_margins.top(), plot_margins.right(), plot_margins.bottom()) == (10, 8, 6, 8)
+        assert (struct_margins.left(), struct_margins.top(), struct_margins.right(), struct_margins.bottom()) == (6, 8, 10, 8)
+        assert widget.plot_widget_layout.spacing() == 8
+        assert widget.struct_widget_layout.spacing() == 8
         assert widget.gridLayout.indexOf(widget.splitter) >= 0
         assert widget.gridLayout.indexOf(widget.status_bar) >= 0
         assert widget.status_bar.width() == widget.width()
@@ -1294,9 +1304,24 @@ def test_show_nep_unified_status_bar_layout_and_live_updates(loaded_data, monkey
         assert widget.struct_widget_layout.rowCount() == 3
         assert widget.status_bar.isAncestorOf(widget.path_container)
         assert widget.status_bar.isAncestorOf(widget.dataset_info_label)
+        assert widget.status_bar.isAncestorOf(widget.dataset_pills_strip)
         assert widget.status_bar.isAncestorOf(widget.struct_index_widget)
         assert not widget.plot_widget.isAncestorOf(widget.path_container)
         assert not widget.struct_widget.isAncestorOf(widget.struct_index_widget)
+
+        # Validation badge slot collapses cleanly when hidden and hugs validation_button when shown.
+        assert widget._validation_badge_slot.isHidden()
+        assert widget._validation_badge_slot.minimumWidth() == 0
+        widget._show_validation_badge("dot")
+        app.processEvents()
+        assert not widget._validation_badge_slot.isHidden()
+        assert widget._validation_badge_slot.width() < 20
+        val_right = widget.validation_button.mapTo(widget, widget.validation_button.rect().topRight()).x()
+        slot_left = widget._validation_badge_slot.mapTo(widget, widget._validation_badge_slot.rect().topLeft()).x()
+        assert 0 <= slot_left - val_right <= 4
+        widget._show_validation_badge(None)
+        app.processEvents()
+        assert widget._validation_badge_slot.isHidden()
 
         plot_bottom = widget.plot_widget.mapTo(widget, widget.plot_widget.rect().bottomLeft()).y()
         struct_bottom = widget.struct_widget.mapTo(widget, widget.struct_widget.rect().bottomLeft()).y()
@@ -1312,6 +1337,7 @@ def test_show_nep_unified_status_bar_layout_and_live_updates(loaded_data, monkey
             "validation_count_badge",
             "validation_dot_badge",
             "dataset_info_label",
+            "dataset_pills_strip",
             "struct_index_widget",
             "struct_index_label",
             "struct_index_spinbox",
@@ -1324,7 +1350,18 @@ def test_show_nep_unified_status_bar_layout_and_live_updates(loaded_data, monkey
         assert widget.dataset_info_label.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Preferred
         assert widget.dataset_info_label.maximumWidth() > 10000
 
-        # Live updates on dataset load, selection change, and current-frame change.
+        # Short filename stays grouped snugly beside nep_model_combo without internal stretch starvation.
+        widget._publish_loaded_path_label(
+            in_memory=False,
+            file_name="all.xyz",
+            show_path=str(loaded_data.data_xyz_path),
+        )
+        app.processEvents()
+        path_right = widget.path_label.mapTo(widget, widget.path_label.rect().topRight()).x()
+        combo_left = widget.nep_model_combo.mapTo(widget, widget.nep_model_combo.rect().topLeft()).x()
+        assert 0 <= combo_left - path_right <= 20
+
+        # Live updates on dataset load, selection change, deletion, and current-frame change.
         total = int(loaded_data.atoms_num_list.shape[0])
         assert total >= 3
         widget.nep_result_data = loaded_data
@@ -1339,18 +1376,49 @@ def test_show_nep_unified_status_bar_layout_and_live_updates(loaded_data, monkey
         assert widget.path_label.width() >= 200
         assert f"/ {total:,} frames" == widget.struct_count_label.text()
         info_html = widget.dataset_info_label.text()
-        assert f"Total {total}" in info_html
-        assert f"Active {total}" in info_html
+        assert f"Total {total:,}" in info_html
+        assert f"Active {total:,}" in info_html
         assert "Sel 0" in info_html
         assert "Rm 0" in info_html
         assert "Bad 0" in info_html
+
+        # Real QSS QLabel pill badges match counters and sit centered between flexible stretches.
+        pills = widget.dataset_pills_strip.pill_labels()
+        assert len(pills) == 5
+        assert all(isinstance(pill, QLabel) and not pill.isHidden() for pill in pills)
+        assert [pill.text() for pill in pills] == [
+            f"Total {total:,}",
+            f"Active {total:,}",
+            "Sel 0",
+            "Rm 0",
+            "Bad 0",
+        ]
+        assert all("border-radius: 5px;" in pill.styleSheet() and "padding: 2px 8px;" in pill.styleSheet() for pill in pills)
+        assert widget.dataset_pills_strip.toolTip() == widget.dataset_info_label.toolTip()
+        assert all(pill.toolTip() == widget.dataset_info_label.toolTip() for pill in pills)
+        left_end = widget.path_container.mapTo(widget, widget.path_container.rect().topRight()).x()
+        sep_left_x = widget._status_sep_left.mapTo(widget, widget._status_sep_left.rect().topLeft()).x()
+        sep_right_x = widget._status_sep_right.mapTo(widget, widget._status_sep_right.rect().topRight()).x()
+        nav_left = widget.struct_index_widget.mapTo(widget, widget.struct_index_widget.rect().topLeft()).x()
+        assert left_end < sep_left_x
+        assert sep_right_x < nav_left
+        assert abs((sep_left_x - left_end) - (nav_left - sep_right_x)) <= 4
         assert summary_events
 
         before_select = len(summary_events)
         loaded_data.select([0, 1])
         app.processEvents()
         assert "Sel 2" in widget.dataset_info_label.text()
+        assert widget.dataset_pills_strip.pill_labels()[2].text() == "Sel 2"
+        assert "#FED7AA" in widget.dataset_pills_strip.pill_labels()[2].styleSheet()
         assert len(summary_events) > before_select
+
+        loaded_data.remove([0])
+        widget.update_dataset_info()
+        app.processEvents()
+        assert widget.dataset_pills_strip.pill_labels()[1].text() == f"Active {total - 1:,}"
+        assert widget.dataset_pills_strip.pill_labels()[3].text() == "Rm 1"
+        assert "#FCD34D" in widget.dataset_pills_strip.pill_labels()[3].styleSheet()
 
         before_frame = len(summary_events)
         widget.struct_index_spinbox.setValue(2)
@@ -1391,6 +1459,14 @@ def test_main_window_unified_status_bar_syncs_across_pages_and_i18n(loaded_data,
 
         # Software-wide status bar docked flush beneath stackedWidget beside navigation rail.
         assert window.app_status_bar.objectName() == "nepMainWindowStatusBar"
+        assert window.app_status_bar.height() == 40
+        summary_margins = window._app_summary_bar.layout().contentsMargins()
+        assert (
+            summary_margins.left(),
+            summary_margins.top(),
+            summary_margins.right(),
+            summary_margins.bottom(),
+        ) == (16, 4, 16, 4)
         nav_rect = window.navigationInterface.geometry()
         stack_rect = window.stackedWidget.geometry()
         bar_rect = window.app_status_bar.geometry()
@@ -1401,12 +1477,15 @@ def test_main_window_unified_status_bar_syncs_across_pages_and_i18n(loaded_data,
         assert window.app_status_stack.currentWidget() is window.show_nep_interface.status_bar
         assert window.show_nep_interface.gridLayout.indexOf(window.show_nep_interface.status_bar) == -1
 
-        # Switching to Audit before any dataset loads shows clean unloaded summary.
+        # Switching to Audit before any dataset loads shows clean unloaded summary pill.
         window.switchTo(window.training_set_audit_host)
         app.processEvents()
         assert window.app_status_stack.currentWidget() is window._app_summary_bar
         assert "Training Set Audit" in window.app_status_context_label.text()
         assert "No dataset loaded" in window.app_status_metrics_label.text()
+        unloaded_pills = window.app_status_pills_strip.pill_labels()
+        assert [p.text() for p in unloaded_pills] == ["No dataset loaded"]
+        assert "border-radius: 5px;" in unloaded_pills[0].styleSheet()
 
         # Load dataset & navigate frames -> Audit status summary mirrors live counts & frame.
         total = int(loaded_data.atoms_num_list.shape[0])
@@ -1428,6 +1507,12 @@ def test_main_window_unified_status_bar_syncs_across_pages_and_i18n(loaded_data,
         assert f"Active {total:,}" in metrics_html
         assert "Sel 2" in metrics_html
         assert "Frame #1" in metrics_html
+        assert [p.text() for p in window.app_status_pills_strip.pill_labels()] == [
+            f"Total {total:,}",
+            f"Active {total:,}",
+            "Sel 2",
+            "Frame #1",
+        ]
         assert "Rm 0" in window.app_status_detail_label.text()
         assert "Bad 0" in window.app_status_detail_label.text()
 
@@ -1438,8 +1523,12 @@ def test_main_window_unified_status_bar_syncs_across_pages_and_i18n(loaded_data,
         metrics_html = window.app_status_metrics_label.text()
         assert "Sel 3" in metrics_html
         assert "Frame #2" in metrics_html
+        assert [p.text() for p in window.app_status_pills_strip.pill_labels()][2:] == [
+            "Sel 3",
+            "Frame #2",
+        ]
 
-        # Switching to Make Dataset displays seed/card/output counts + synced dataset summary.
+        # Switching to Make Dataset displays seed/card/output pills + synced dataset summary.
         window.switchTo(window.make_data_workspace)
         app.processEvents()
         assert window.app_status_stack.currentWidget() is window._app_summary_bar
@@ -1448,6 +1537,11 @@ def test_main_window_unified_status_bar_syncs_across_pages_and_i18n(loaded_data,
         assert "Seeds 0" in window.app_status_metrics_label.text()
         assert "Cards 0" in window.app_status_metrics_label.text()
         assert "Output 0" in window.app_status_metrics_label.text()
+        assert [p.text() for p in window.app_status_pills_strip.pill_labels()] == [
+            "Seeds 0",
+            "Cards 0",
+            "Output 0",
+        ]
         assert f"Dataset: {total:,} frames · Sel 3 · #2" == window.app_status_detail_label.text()
 
         editor = window.make_data_workspace.primary_editor
@@ -1457,6 +1551,10 @@ def test_main_window_unified_status_bar_syncs_across_pages_and_i18n(loaded_data,
         app.processEvents()
         assert "Seeds 2" in window.app_status_metrics_label.text()
         assert "Cards 1" in window.app_status_metrics_label.text()
+        assert [p.text() for p in window.app_status_pills_strip.pill_labels()][:2] == [
+            "Seeds 2",
+            "Cards 1",
+        ]
 
         card.result_dataset = [Atoms("Fe")] * 5
         card.run_outcome = "succeeded"
@@ -1468,6 +1566,11 @@ def test_main_window_unified_status_bar_syncs_across_pages_and_i18n(loaded_data,
         assert "Seeds 2" in make_metrics
         assert "Cards 1" in make_metrics
         assert "Output 5" in make_metrics
+        assert [p.text() for p in window.app_status_pills_strip.pill_labels()] == [
+            "Seeds 2",
+            "Cards 1",
+            "Output 5",
+        ]
 
         # Returning to Show NEP restores the docked live status bar and stops Make Dataset timer.
         window.switchTo(window.show_nep_interface)

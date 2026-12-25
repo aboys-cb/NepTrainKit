@@ -72,6 +72,7 @@ from NepTrainKit.core.magnetism import structure_to_ase
 from NepTrainKit.core.structure import Structure
 from NepTrainKit.ui.canvas.gl_probe import apply_startup_opengl_preference
 from NepTrainKit.ui.pages import *
+from NepTrainKit.ui.pages.show_nep import StatusPillStrip
 from NepTrainKit.ui.messages import MessageManager
 from NepTrainKit.ui.threads import ThreadShutdownGuard, run_in_thread
 from NepTrainKit.ui.widgets.fluent_overlays import ensure_fluent_tooltips
@@ -246,7 +247,7 @@ class NepTrainKitMainWindow(FluentWindow):
         """Mount a unified application-wide bottom status bar below ``stackedWidget``."""
         self.app_status_bar = QFrame(self)
         self.app_status_bar.setObjectName("nepMainWindowStatusBar")
-        self.app_status_bar.setFixedHeight(38)
+        self.app_status_bar.setFixedHeight(40)
         self.app_status_bar.setStyleSheet(
             f"QFrame#nepMainWindowStatusBar {{"
             f"background-color: {colors.SURFACE};"
@@ -270,7 +271,7 @@ class NepTrainKitMainWindow(FluentWindow):
         self._app_summary_bar = QWidget(self.app_status_bar)
         self._app_summary_bar.setObjectName("nepMainWindowSummaryBar")
         summary_layout = QHBoxLayout(self._app_summary_bar)
-        summary_layout.setContentsMargins(12, 3, 12, 3)
+        summary_layout.setContentsMargins(16, 4, 16, 4)
         summary_layout.setSpacing(10)
 
         self.app_status_context_label = CaptionLabel(self._app_summary_bar)
@@ -289,6 +290,7 @@ class NepTrainKitMainWindow(FluentWindow):
             f"background-color: {colors.BORDER}; border: none;"
         )
 
+        self.app_status_pills_strip = StatusPillStrip(self._app_summary_bar, spacing=6)
         self.app_status_metrics_label = BodyLabel(self._app_summary_bar)
         self.app_status_metrics_label.setFixedHeight(28)
         self.app_status_metrics_label.setTextFormat(Qt.TextFormat.RichText)
@@ -299,6 +301,7 @@ class NepTrainKitMainWindow(FluentWindow):
         self.app_status_metrics_label.setStyleSheet(
             f"color: {colors.TEXT_SECONDARY}; font-size: 12px;"
         )
+        self.app_status_metrics_label.hide()
 
         self.app_status_detail_label = CaptionLabel(self._app_summary_bar)
         self.app_status_detail_label.setStyleSheet(
@@ -311,7 +314,7 @@ class NepTrainKitMainWindow(FluentWindow):
 
         summary_layout.addWidget(self.app_status_context_label, 0)
         summary_layout.addWidget(self._app_status_sep, 0)
-        summary_layout.addWidget(self.app_status_metrics_label, 0)
+        summary_layout.addWidget(self.app_status_pills_strip, 0)
         summary_layout.addStretch(1)
         summary_layout.addWidget(self.app_status_detail_label, 0)
         self.app_status_stack.addWidget(self._app_summary_bar)
@@ -347,10 +350,32 @@ class NepTrainKitMainWindow(FluentWindow):
         """Render rich-text status pills matching ShowNepWidget's counter badges."""
         styled = [
             f"<span style='background-color:{bg}; color:{fg}; "
-            f"font-weight:600; padding:2px 6px; border-radius:4px;'>{part}</span>"
+            f"font-weight:600; padding:2px 8px; border-radius:5px;'>{part}</span>"
             for part, (fg, bg) in zip(parts, styles)
         ]
         return " &nbsp;".join(styled)
+
+    def _set_app_status_pills(
+        self,
+        pill_items: list[tuple[str, str, str, str]],
+        *,
+        fallback_text: str,
+        tooltip: str,
+    ) -> None:
+        """Update both the visible QSS pill strip and compatibility metrics label."""
+        if pill_items:
+            parts = [item[0] for item in pill_items]
+            styles = tuple((item[1], item[2]) for item in pill_items)
+            self.app_status_metrics_label.setText(
+                self._format_status_pills(parts, styles)
+            )
+        else:
+            self.app_status_metrics_label.setText(fallback_text)
+        self.app_status_metrics_label.setToolTip(tooltip)
+        pills_strip = getattr(self, "app_status_pills_strip", None)
+        if pills_strip is not None:
+            pills_strip.set_pills(pill_items)
+            pills_strip.setToolTip(tooltip)
 
     def _watch_make_data_editor(self, editor) -> None:
         """Connect lightweight change signals for a Make Dataset tab editor once."""
@@ -505,20 +530,28 @@ class NepTrainKitMainWindow(FluentWindow):
             ).format(seeds=seeds, cards=cards, outputs=outputs)
             parts = [part.strip() for part in metrics_text.split("|")]
             if len(parts) == 3:
-                styles = (
-                    (colors.TEXT_PRIMARY, colors.SURFACE_SUBTLE),
-                    (colors.ACCENT_PRESSED, colors.ACCENT_SOFT),
+                pill_styles = (
+                    (colors.TEXT_PRIMARY, colors.SURFACE_SUBTLE, colors.BORDER_SUBTLE),
+                    (colors.ACCENT_PRESSED, colors.ACCENT_SOFT, colors.ACCENT_BORDER),
                     (
-                        colors.SUCCESS if outputs > 0 else colors.TEXT_SECONDARY,
-                        colors.SUCCESS_SOFT if outputs > 0 else colors.SURFACE_SUBTLE,
+                        (colors.SUCCESS, colors.SUCCESS_SOFT, colors.SUCCESS_BORDER)
+                        if outputs > 0
+                        else (colors.TEXT_SECONDARY, colors.SURFACE_SUBTLE, colors.BORDER_SUBTLE)
                     ),
                 )
-                self.app_status_metrics_label.setText(
-                    self._format_status_pills(parts, styles)
-                )
+                pill_items = [
+                    (part, fg, bg, border)
+                    for part, (fg, bg, border) in zip(parts, pill_styles)
+                ]
             else:
-                self.app_status_metrics_label.setText(metrics_text)
-            self.app_status_metrics_label.setToolTip(metrics_text)
+                pill_items = [
+                    (metrics_text, colors.TEXT_PRIMARY, colors.SURFACE_SUBTLE, colors.BORDER_SUBTLE)
+                ]
+            self._set_app_status_pills(
+                pill_items,
+                fallback_text=metrics_text,
+                tooltip=metrics_text,
+            )
             if dataset_snap["loaded"]:
                 self.app_status_detail_label.setText(
                     self.tr("Dataset: {total:,} frames · Sel {selected:,} · #{frame}").format(
@@ -550,23 +583,31 @@ class NepTrainKitMainWindow(FluentWindow):
             ).format(total=total, active=active, selected=selected, frame=frame)
             parts = [part.strip() for part in metrics_text.split("|")]
             if len(parts) == 4:
-                styles = (
-                    (colors.TEXT_PRIMARY, colors.SURFACE_SUBTLE),
-                    (colors.ACCENT_PRESSED, colors.ACCENT_SOFT),
+                pill_styles = (
+                    (colors.TEXT_PRIMARY, colors.SURFACE_SUBTLE, colors.BORDER_SUBTLE),
+                    (colors.ACCENT_PRESSED, colors.ACCENT_SOFT, colors.ACCENT_BORDER),
                     (
-                        "#C2410C" if selected > 0 else colors.TEXT_SECONDARY,
-                        "#FFF4E6" if selected > 0 else colors.SURFACE_SUBTLE,
+                        ("#C2410C", "#FFF4E6", "#FED7AA")
+                        if selected > 0
+                        else (colors.TEXT_SECONDARY, colors.SURFACE_SUBTLE, colors.BORDER_SUBTLE)
                     ),
-                    (colors.INFO, colors.INFO_SOFT),
+                    (colors.INFO, colors.INFO_SOFT, colors.INFO_BORDER),
                 )
-                self.app_status_metrics_label.setText(
-                    self._format_status_pills(parts, styles)
-                )
+                pill_items = [
+                    (part, fg, bg, border)
+                    for part, (fg, bg, border) in zip(parts, pill_styles)
+                ]
             else:
-                self.app_status_metrics_label.setText(metrics_text)
+                pill_items = [
+                    (metrics_text, colors.TEXT_PRIMARY, colors.SURFACE_SUBTLE, colors.BORDER_SUBTLE)
+                ]
             info_label = getattr(show_nep, "dataset_info_label", None)
             tooltip = info_label.toolTip() if info_label is not None and callable(getattr(info_label, "toolTip", None)) else ""
-            self.app_status_metrics_label.setToolTip(tooltip or metrics_text)
+            self._set_app_status_pills(
+                pill_items,
+                fallback_text=metrics_text,
+                tooltip=tooltip or metrics_text,
+            )
             self.app_status_detail_label.setText(
                 self.tr("Rm {removed:,} · Bad {rejected:,}").format(
                     removed=removed,
@@ -576,13 +617,11 @@ class NepTrainKitMainWindow(FluentWindow):
         else:
             self.app_status_context_label.setText(page_title)
             empty_label = self.tr("No dataset loaded")
-            self.app_status_metrics_label.setText(
-                self._format_status_pills(
-                    [empty_label],
-                    ((colors.TEXT_SECONDARY, colors.SURFACE_SUBTLE),),
-                )
+            self._set_app_status_pills(
+                [(empty_label, colors.TEXT_SECONDARY, colors.SURFACE_SUBTLE, colors.BORDER_SUBTLE)],
+                fallback_text=empty_label,
+                tooltip="",
             )
-            self.app_status_metrics_label.setToolTip("")
             self.app_status_detail_label.setText("")
 
     def init_widget(self) -> None:

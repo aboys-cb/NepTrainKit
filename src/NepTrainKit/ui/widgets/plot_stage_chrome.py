@@ -1075,7 +1075,7 @@ class OutlierCalloutPill(QPushButton):
         self.show()
         self.position_in_parent()
 
-    def position_in_parent(self, inset_x: int = 70, inset_y: int = 16) -> None:
+    def position_in_parent(self, inset_x: int = 76, inset_y: int = 16) -> None:
         """Anchor the pill inside the top-left of the main plot, clear of axis labels."""
         parent = self.parentWidget()
         if parent is None:
@@ -1312,17 +1312,32 @@ def _extract_current_positions_fallback(dataset: Any, structure_index: int | Non
 
 
 def _build_fallback_spark_payloads(canvas: Any) -> list[dict[str, Any]]:
-    """Build ``get_spark_card_payloads()``-compatible dicts directly from ``canvas``.
+    """Build ``get_spark_card_payloads()``-compatible dicts for the ``N - 1`` inactive subplots.
 
-    Used automatically when ``canvas`` is a test stub, placeholder, or legacy
-    canvas that does not implement ``get_spark_card_payloads()``.
+    Follows ``canvas._plot_dataset_indices[1:]`` slot order when available so
+    double-clicking a card rotates the previous main plot into that exact slot.
+    Returns ``[]`` when ``len(datasets) <= 1``.
     """
     if canvas is None:
         return []
     result_data = getattr(canvas, "nep_result_data", None)
     datasets = list(getattr(result_data, "datasets", None) or [])
-    if not datasets:
+    n_datasets = len(datasets)
+    if n_datasets <= 1:
         return []
+
+    raw_plot_indices = getattr(canvas, "_plot_dataset_indices", None)
+    valid_plot_indices: list[int] | None = None
+    if isinstance(raw_plot_indices, Sequence) and not isinstance(raw_plot_indices, (str, bytes)):
+        parsed: list[int] = []
+        for raw_idx in raw_plot_indices:
+            try:
+                parsed.append(int(raw_idx))
+            except (TypeError, ValueError):
+                parsed = []
+                break
+        if parsed and all(0 <= idx < n_datasets for idx in parsed):
+            valid_plot_indices = parsed
 
     active_index: int | None = None
     get_active = getattr(canvas, "get_active_dataset_index", None)
@@ -1345,8 +1360,22 @@ def _build_fallback_spark_payloads(canvas: Any) -> list[dict[str, Any]]:
                         break
             except Exception:
                 pass
-    if active_index is None or not (0 <= active_index < len(datasets)):
+    if active_index is None and valid_plot_indices:
+        active_index = valid_plot_indices[0]
+    if active_index is None or not (0 <= active_index < n_datasets):
         active_index = 0
+
+    slot_indices: list[int] = []
+    seen: set[int] = {active_index}
+    if valid_plot_indices and valid_plot_indices[0] == active_index:
+        for idx in valid_plot_indices[1:]:
+            if idx not in seen:
+                slot_indices.append(idx)
+                seen.add(idx)
+    for idx in range(n_datasets):
+        if idx not in seen:
+            slot_indices.append(idx)
+            seen.add(idx)
 
     range_mode = normalize_range_mode(getattr(canvas, "range_mode", "smart"))
     selected = {int(i) for i in (getattr(result_data, "select_index", None) or ())}
@@ -1381,7 +1410,8 @@ def _build_fallback_spark_payloads(canvas: Any) -> list[dict[str, Any]]:
     get_metrics_fn = getattr(canvas, "get_dataset_metrics", None)
 
     payloads: list[dict[str, Any]] = []
-    for idx, ds in enumerate(datasets):
+    for idx in slot_indices:
+        ds = datasets[idx]
         raw_title = str(getattr(ds, "title", "") or "").strip()
         parity_mode = bool(getattr(ds, "parity_mode", raw_title.lower() != "descriptor"))
 
@@ -1456,7 +1486,7 @@ def _build_fallback_spark_payloads(canvas: Any) -> list[dict[str, Any]]:
             {
                 "dataset_index": idx,
                 "dataset": ds,
-                "active": idx == active_index,
+                "active": False,
                 "metrics": metrics,
                 "x": x_arr,
                 "y": y_arr,
@@ -1873,7 +1903,7 @@ class _SparkScatterView(QWidget):
             return None
         version_key = self._payload.get("version_key")
         dpr_key = round(max(1.0, float(dpr)), 2)
-        key = (version_key, self._x_range, self._y_range, pw, ph, dpr_key)
+        key = (self._dataset_index, version_key, self._x_range, self._y_range, pw, ph, dpr_key)
         if key == self._base_cache_key and self._base_image is not None:
             return self._base_image
 
@@ -1900,7 +1930,7 @@ class _SparkScatterView(QWidget):
         version_key = self._payload.get("version_key")
         ov_sig = _overlay_signature_without_current(self._payload)
         dpr_key = round(max(1.0, float(dpr)), 2)
-        key = (version_key, ov_sig, self._x_range, self._y_range, pw, ph, dpr_key)
+        key = (self._dataset_index, version_key, ov_sig, self._x_range, self._y_range, pw, ph, dpr_key)
         if key == self._overlay_cache_key:
             return self._overlay_image
 
@@ -2330,7 +2360,7 @@ class PropertySparkCardStrip(QFrame):
 
     @property
     def cards(self) -> list[PropertySparkCard]:
-        """Ordered list of spark cards currently displayed in canonical dataset order."""
+        """Ordered list of spark cards currently displayed in slot order."""
         return list(self._cards)
 
     def card_for_dataset(self, dataset_index: int) -> PropertySparkCard | None:
@@ -2394,12 +2424,12 @@ class PropertySparkCardStrip(QFrame):
             card.deleteLater()
 
     def update_payloads(self, payloads: Sequence[Mapping[str, Any]]) -> None:
-        """Synchronize cards in canonical fixed dataset order, reusing card instances."""
-        ordered = sorted(
-            payloads,
-            key=lambda item: int(item.get("dataset_index", 0)),
-        )
-        wanted = len(ordered)
+        """Synchronize inactive subplot cards in incoming slot order, reusing card instances."""
+        items = list(payloads)
+        if len(items) > 1 and any(bool(item.get("active", False)) for item in items):
+            items = [item for item in items if not bool(item.get("active", False))]
+
+        wanted = len(items)
         while len(self._cards) > wanted:
             card = self._cards.pop()
             self._layout.removeWidget(card)
@@ -2414,5 +2444,5 @@ class PropertySparkCardStrip(QFrame):
             self._layout.addWidget(card, 1)
             self._cards.append(card)
 
-        for card, payload in zip(self._cards, ordered):
+        for card, payload in zip(self._cards, items):
             card.set_payload(payload)

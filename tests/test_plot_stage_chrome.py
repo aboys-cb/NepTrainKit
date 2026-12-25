@@ -60,6 +60,7 @@ class _ContractMockCanvas(QWidget):
         self.range_mode_calls: list[tuple[str, bool]] = []
         self.thumbnail_dock_calls: list[tuple[str, bool]] = []
         self._active_index = 0
+        self._plot_dataset_indices: list[int] = []
         self._metrics_by_title: dict[str, dict] = {}
         self._outlier_summary: dict = {
             "mode": "smart",
@@ -74,6 +75,7 @@ class _ContractMockCanvas(QWidget):
         self.axes_list = [SimpleNamespace(index=i) for i in range(axes_num)]
         self.current_axes = self.axes_list[0] if self.axes_list else None
         self._active_index = 0
+        self._plot_dataset_indices = list(range(axes_num))
 
     def set_nep_result_data(self, dataset) -> None:
         self.nep_result_data = dataset
@@ -103,10 +105,20 @@ class _ContractMockCanvas(QWidget):
 
     def activate_dataset_by_index(self, dataset_index: int) -> bool:
         datasets = getattr(self.nep_result_data, "datasets", []) or []
-        if 0 <= dataset_index < len(datasets):
-            self._active_index = int(dataset_index)
-            if dataset_index < len(self.axes_list):
-                self.current_axes = self.axes_list[dataset_index]
+        idx = int(dataset_index)
+        if 0 <= idx < len(datasets):
+            if self._plot_dataset_indices and idx in self._plot_dataset_indices:
+                slot = self._plot_dataset_indices.index(idx)
+                if slot != 0:
+                    self._plot_dataset_indices[0], self._plot_dataset_indices[slot] = (
+                        self._plot_dataset_indices[slot],
+                        self._plot_dataset_indices[0],
+                    )
+            elif self._plot_dataset_indices:
+                self._plot_dataset_indices[0] = idx
+            self._active_index = idx
+            if idx < len(self.axes_list):
+                self.current_axes = self.axes_list[idx]
             self.viewMetaChanged.emit()
             return True
         return False
@@ -815,7 +827,7 @@ def test_outlier_callout_pill_default_inset_and_height(qapp):
             has_dataset=True,
         )
         assert not pill.isHidden()
-        assert pill.x() == 70
+        assert pill.x() == 76
         assert pill.y() == 16
         assert pill.height() == 26
     finally:
@@ -990,31 +1002,30 @@ def _make_five_property_payloads(active_index: int = 1) -> list[dict]:
     return payloads
 
 
-def test_spark_card_strip_canonical_order_badges_and_dock_switching(qapp):
+def test_spark_card_strip_rotates_inactive_cards_badges_and_dock_switching(qapp):
     strip = PropertySparkCardStrip(dock="bottom")
     try:
-        # Deliberately pass out-of-order payloads to confirm canonical dataset_index ordering.
-        payloads = _make_five_property_payloads(active_index=1)
-        shuffled = [payloads[3], payloads[0], payloads[4], payloads[2], payloads[1]]
-        strip.update_payloads(shuffled)
+        # Passing all 5 payloads (with active_index=0) defensively filters out the active main plot
+        # and displays only the N - 1 = 4 inactive subplots in incoming slot order.
+        payloads_active_0 = _make_five_property_payloads(active_index=0)
+        strip.update_payloads(payloads_active_0)
 
-        assert len(strip.cards) == 5
-        assert [c.dataset_index for c in strip.cards] == [0, 1, 2, 3, 4]
+        assert len(strip.cards) == 4
+        assert strip.card_for_dataset(0) is None
+        assert [c.dataset_index for c in strip.cards] == [1, 2, 3, 4]
         assert [c.title_label.text() for c in strip.cards] == [
-            "Descriptor",
             "Energy",
             "Force",
             "Virial",
             "Stress",
         ]
         assert [c.metric_badge.text() for c in strip.cards] == [
-            "PCA",
             "3401.3 eV/at",
             "231.8 meV/Å",
             "14.25 meV/at",
             "8.68 GPa",
         ]
-        assert [c.is_active for c in strip.cards] == [False, True, False, False, False]
+        assert [c.is_active for c in strip.cards] == [False, False, False, False]
 
         # Metric badges stay guaranteed-rounded under Qt QSS (2 * 5 <= 19).
         for card in strip.cards:
@@ -1046,11 +1057,32 @@ def test_spark_card_strip_canonical_order_badges_and_dock_switching(qapp):
         assert strip._layout.direction() == QBoxLayout.Direction.LeftToRight
         assert all(c.scatter_view.minimumHeight() == 58 for c in strip.cards)
 
-        # Updating active state reuses existing card instances without jumping slots.
+        # Rotating Descriptor (0) into Force's (2) exact slot preserves slot order [1, 0, 3, 4]
+        # and reuses the exact same 4 PropertySparkCard widget instances in-place.
         original_ids = [id(c) for c in strip.cards]
-        strip.update_payloads(_make_five_property_payloads(active_index=2))
+        payloads_active_2 = _make_five_property_payloads(active_index=2)
+        rotated_inactive = [
+            payloads_active_2[1],
+            payloads_active_2[0],
+            payloads_active_2[3],
+            payloads_active_2[4],
+        ]
+        strip.update_payloads(rotated_inactive)
         assert [id(c) for c in strip.cards] == original_ids
-        assert [c.is_active for c in strip.cards] == [False, False, True, False, False]
+        assert [c.dataset_index for c in strip.cards] == [1, 0, 3, 4]
+        assert [c.title_label.text() for c in strip.cards] == [
+            "Energy",
+            "Descriptor",
+            "Virial",
+            "Stress",
+        ]
+        assert [c.metric_badge.text() for c in strip.cards] == [
+            "3401.3 eV/at",
+            "PCA",
+            "14.25 meV/at",
+            "8.68 GPa",
+        ]
+        assert all(not c.is_active for c in strip.cards)
     finally:
         strip.close()
         strip.deleteLater()
@@ -1068,6 +1100,8 @@ def test_spark_card_single_click_picks_without_switching_and_double_click_switch
         strip.show()
         qapp.processEvents()
 
+        assert len(strip.cards) == 4
+        assert strip.card_for_dataset(0) is None
         force_card = strip.card_for_dataset(2)
         assert force_card is not None
         scatter = force_card.scatter_view
@@ -1232,6 +1266,13 @@ def test_nep_result_plot_widget_wires_spark_strip_gestures_dock_and_main_only_mo
     widget.structureIndexChanged.connect(emitted_structures.append)
     try:
         assert mock_canvas.main_only_mode is True
+        stage_margins = widget._stage_layout.contentsMargins()
+        assert (
+            stage_margins.left(),
+            stage_margins.top(),
+            stage_margins.right(),
+            stage_margins.bottom(),
+        ) == (1, 1, 1, 1)
         margins = widget._layout.contentsMargins()
         assert (margins.left(), margins.top(), margins.right(), margins.bottom()) == (0, 0, 0, 0)
         assert widget.spark_strip.isHidden()
@@ -1244,7 +1285,20 @@ def test_nep_result_plot_widget_wires_spark_strip_gestures_dock_and_main_only_mo
         widget.set_dataset(SimpleNamespace(datasets=[single_ds], select_index=set(), reject_index=set()))
         assert widget.spark_strip.isHidden()
 
-        # Five datasets populate spark strip in canonical order.
+        # Two datasets display N - 1 = 1 inactive card in the spark strip.
+        pair_desc = NepPlotData(
+            np.array([[0.0, 0.0], [1.0, 1.0]], dtype=np.float32),
+            title="descriptor",
+            parity_mode=False,
+        )
+        widget.set_dataset(
+            SimpleNamespace(datasets=[pair_desc, single_ds], select_index=set(), reject_index=set())
+        )
+        assert not widget.spark_strip.isHidden()
+        assert [c.dataset_index for c in widget.spark_strip.cards] == [1]
+        assert [c.title_label.text() for c in widget.spark_strip.cards] == ["Energy"]
+
+        # Five datasets populate spark strip with the N - 1 = 4 inactive subplots (excluding active main).
         datasets = [
             NepPlotData(np.array([[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]], dtype=np.float32), title="descriptor", parity_mode=False),
             NepPlotData(np.array([[1.01, 1.0], [2.02, 2.0], [3.01, 3.0]], dtype=np.float32), title="energy"),
@@ -1259,14 +1313,18 @@ def test_nep_result_plot_widget_wires_spark_strip_gestures_dock_and_main_only_mo
         qapp.processEvents()
 
         assert not widget.spark_strip.isHidden()
+        assert len(widget.spark_strip.cards) == 4
+        assert widget.spark_strip.card_for_dataset(0) is None
+        assert [c.dataset_index for c in widget.spark_strip.cards] == [1, 2, 3, 4]
         assert [c.title_label.text() for c in widget.spark_strip.cards] == [
-            "Descriptor",
             "Energy",
             "Force",
             "Virial",
             "Stress",
         ]
+        assert all(not c.is_active for c in widget.spark_strip.cards)
         assert mock_canvas.get_active_dataset_index() == 0
+        original_card_ids = [id(c) for c in widget.spark_strip.cards]
 
         # Single-click on Force spark card picks structure WITHOUT switching active main dataset,
         # and emits structureIndexChanged exactly once (no double emission).
@@ -1281,9 +1339,11 @@ def test_nep_result_plot_widget_wires_spark_strip_gestures_dock_and_main_only_mo
         assert len(mock_canvas.pick_calls) == 1
         assert mock_canvas.pick_calls[0][0] == 2
         assert mock_canvas.get_active_dataset_index() == 0
+        assert [c.dataset_index for c in widget.spark_strip.cards] == [1, 2, 3, 4]
         assert emitted_structures == [2]
 
-        # Double-click on Force spark card switches the active main plot to Force (index 2).
+        # Double-click on Force spark card (slot 1) promotes Force to main plot and rotates
+        # Descriptor (0) into Force's exact card slot while reusing all 4 card widgets in-place.
         QTest.mouseDClick(
             force_card.scatter_view,
             Qt.MouseButton.LeftButton,
@@ -1292,8 +1352,37 @@ def test_nep_result_plot_widget_wires_spark_strip_gestures_dock_and_main_only_mo
         qapp.processEvents()
         assert mock_canvas.get_active_dataset_index() == 2
         assert widget.stage_header.title_label.text() == "Force Parity"
-        assert widget.spark_strip.card_for_dataset(2).is_active is True
-        assert widget.spark_strip.card_for_dataset(0).is_active is False
+        assert len(widget.spark_strip.cards) == 4
+        assert widget.spark_strip.card_for_dataset(2) is None
+        assert [c.dataset_index for c in widget.spark_strip.cards] == [1, 0, 3, 4]
+        assert [c.title_label.text() for c in widget.spark_strip.cards] == [
+            "Energy",
+            "Descriptor",
+            "Virial",
+            "Stress",
+        ]
+        assert [id(c) for c in widget.spark_strip.cards] == original_card_ids
+        assert all(not c.is_active for c in widget.spark_strip.cards)
+
+        # Double-clicking Virial (slot 2) rotates Force (2) into Virial's exact slot.
+        virial_card = widget.spark_strip.card_for_dataset(3)
+        assert virial_card is not None
+        QTest.mouseDClick(
+            virial_card.scatter_view,
+            Qt.MouseButton.LeftButton,
+            pos=virial_card.scatter_view.rect().center(),
+        )
+        qapp.processEvents()
+        assert mock_canvas.get_active_dataset_index() == 3
+        assert widget.stage_header.title_label.text() == "Virial Parity"
+        assert [c.dataset_index for c in widget.spark_strip.cards] == [1, 0, 2, 4]
+        assert [c.title_label.text() for c in widget.spark_strip.cards] == [
+            "Energy",
+            "Descriptor",
+            "Force",
+            "Stress",
+        ]
+        assert [id(c) for c in widget.spark_strip.cards] == original_card_ids
 
         # Switching dock Bottom <-> Right repositions spark_strip in _body_grid.
         widget.stage_header.dock_side_button.click()
@@ -1371,3 +1460,106 @@ def test_nep_result_plot_widget_new_pattern_spark_methods_safe():
     NepResultPlotWidget._schedule_spark_strip_refresh(widget)
     NepResultPlotWidget._on_spark_card_activated(widget, 0)
     NepResultPlotWidget._on_spark_point_pick_requested(widget, 0, 0.0, 0.0, 1.0, 1.0)
+
+
+def test_fallback_spark_payloads_excludes_active_and_follows_slot_order():
+    datasets = [
+        NepPlotData(np.array([[0.0, 0.0], [1.0, 1.0]], dtype=np.float32), title="descriptor", parity_mode=False),
+        NepPlotData(np.array([[1.0, 1.0], [2.0, 2.0]], dtype=np.float32), title="energy"),
+        NepPlotData(np.array([[0.1, 0.0], [1.1, 1.0]], dtype=np.float32), title="force"),
+        NepPlotData(np.array([[0.5, 0.5], [1.5, 1.5]], dtype=np.float32), title="virial"),
+        NepPlotData(np.array([[0.2, 0.2], [1.2, 1.2]], dtype=np.float32), title="stress"),
+    ]
+
+    # Empty or single dataset returns [].
+    assert _build_fallback_spark_payloads(None) == []
+    assert _build_fallback_spark_payloads(SimpleNamespace(nep_result_data=SimpleNamespace(datasets=[]))) == []
+    assert (
+        _build_fallback_spark_payloads(
+            SimpleNamespace(nep_result_data=SimpleNamespace(datasets=[datasets[0]]))
+        )
+        == []
+    )
+
+    # Follows _plot_dataset_indices[1:] slot order when present.
+    slotted_canvas = SimpleNamespace(
+        nep_result_data=SimpleNamespace(datasets=datasets, select_index=set(), reject_index=set()),
+        _plot_dataset_indices=[2, 1, 0, 3, 4],
+        get_active_dataset_index=lambda: 2,
+    )
+    slotted_payloads = _build_fallback_spark_payloads(slotted_canvas)
+    assert [p["dataset_index"] for p in slotted_payloads] == [1, 0, 3, 4]
+    assert all(p["active"] is False for p in slotted_payloads)
+
+    # Falls back to [i for i in range(len(datasets)) if i != active_idx] without _plot_dataset_indices.
+    plain_canvas = SimpleNamespace(
+        nep_result_data=SimpleNamespace(datasets=datasets, select_index=set(), reject_index=set()),
+        get_active_dataset_index=lambda: 2,
+    )
+    plain_payloads = _build_fallback_spark_payloads(plain_canvas)
+    assert [p["dataset_index"] for p in plain_payloads] == [0, 1, 3, 4]
+    assert all(p["active"] is False for p in plain_payloads)
+
+
+def test_nep_result_plot_widget_real_vispy_spark_rotation_and_stage_margins(qapp):
+    widget = NepResultPlotWidget()
+    try:
+        stage_margins = widget._stage_layout.contentsMargins()
+        assert (
+            stage_margins.left(),
+            stage_margins.top(),
+            stage_margins.right(),
+            stage_margins.bottom(),
+        ) == (1, 1, 1, 1)
+
+        datasets = [
+            NepPlotData(np.array([[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]], dtype=np.float32), title="descriptor", parity_mode=False),
+            NepPlotData(np.array([[1.01, 1.0], [2.02, 2.0], [3.01, 3.0]], dtype=np.float32), title="energy"),
+            NepPlotData(np.array([[0.1, 0.0], [1.1, 1.0], [2.1, 2.0]], dtype=np.float32), title="force"),
+            NepPlotData(np.array([[0.5, 0.5], [1.5, 1.5], [2.5, 2.5]], dtype=np.float32), title="virial"),
+            NepPlotData(np.array([[0.2, 0.2], [1.2, 1.2], [2.2, 2.2]], dtype=np.float32), title="stress"),
+        ]
+        result_data = SimpleNamespace(
+            datasets=datasets,
+            select_index=set(),
+            reject_index=set(),
+            clear_selection=MagicMock(),
+            clear_selection_history=MagicMock(),
+        )
+        widget.resize(960, 620)
+        widget.set_dataset(result_data)
+        widget.show()
+        qapp.processEvents()
+
+        assert not widget.spark_strip.isHidden()
+        assert [c.dataset_index for c in widget.spark_strip.cards] == [1, 2, 3, 4]
+        assert [c.title_label.text() for c in widget.spark_strip.cards] == [
+            "Energy",
+            "Force",
+            "Virial",
+            "Stress",
+        ]
+        card_ids = [id(c) for c in widget.spark_strip.cards]
+
+        # Double-clicking Force rotates Descriptor into Force's exact card slot.
+        force_card = widget.spark_strip.card_for_dataset(2)
+        assert force_card is not None
+        QTest.mouseDClick(
+            force_card.scatter_view,
+            Qt.MouseButton.LeftButton,
+            pos=force_card.scatter_view.rect().center(),
+        )
+        qapp.processEvents()
+
+        assert widget.stage_header.title_label.text() == "Force Parity"
+        assert [c.dataset_index for c in widget.spark_strip.cards] == [1, 0, 3, 4]
+        assert [c.title_label.text() for c in widget.spark_strip.cards] == [
+            "Energy",
+            "Descriptor",
+            "Virial",
+            "Stress",
+        ]
+        assert [id(c) for c in widget.spark_strip.cards] == card_ids
+    finally:
+        widget.close()
+        widget.deleteLater()

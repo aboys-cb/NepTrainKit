@@ -1,11 +1,14 @@
-"""Zero-config AI L1 prompt pack generation, reply extraction, and scale estimation.
+"""Pure-Python scientific workflow output-scale estimator and JSON parser.
 
-This module is 100% pure Python with zero PySide6 / UI imports. It reuses the
-headless audit summary (``core/audit/summary_json.py``), machine-readable card
-catalog (``core/cards/catalog.py``), and strict workflow validator
-(``core/workflow.py``) so any desktop user can collaborate safely with any
-external web LLM (DeepSeek, Doubao, Kimi, ChatGPT, etc.) without API keys or
-leaking local paths, project names, or atomic coordinates.
+This module is 100% pure Python with zero PySide6 / UI dependencies. It
+provides:
+
+1. Static, conservative per-stage and total output structure count estimation
+   (:func:`estimate_workflow_output_scale`) to detect supercell expansion and
+   serial combinatorial explosion before running a Make Dataset workflow.
+2. Pure JSON / Markdown fenced-JSON workflow extraction and validation preview
+   (:func:`extract_workflow_json`, :func:`preview_workflow_proposal`) shared
+   by headless validation tooling and the read-only MCP server.
 """
 
 from __future__ import annotations
@@ -19,11 +22,9 @@ from dataclasses import dataclass
 from importlib import import_module
 from typing import Any
 
-from NepTrainKit.core.cards.catalog import build_card_catalog
-from NepTrainKit.core.cards.params import migrate_card_params
+from NepTrainKit.core.cards.params import migrate_card_params, params_from_dict
 from NepTrainKit.core.workflow import (
     CARD_REGISTRY,
-    CONTAINER_CARDS,
     CardSpec,
     CardStage,
     WorkflowPlan,
@@ -32,28 +33,25 @@ from NepTrainKit.core.workflow import (
 )
 
 __all__ = [
-    "AI_L1_ORIGIN",
-    "AIPromptPack",
-    "AIWorkflowPreview",
-    "CARD_FOCUS_GROUPS",
     "DEFAULT_HARD_LIMIT_OUTPUTS",
     "DEFAULT_MAX_RECOMMENDED_OUTPUTS",
     "DEFAULT_MEDIUM_OUTPUT_THRESHOLD",
+    "HARD_CAP_RECOMMENDED_OUTPUTS",
+    "WORKFLOW_SCHEMA_VERSION",
     "StageScaleEstimate",
+    "WorkflowProposalPreview",
     "WorkflowScaleEstimate",
-    "build_workflow_prompt_pack",
     "estimate_workflow_output_scale",
-    "extract_workflow_json_from_ai_text",
-    "preview_ai_workflow_proposal",
-    "select_relevant_cards",
+    "extract_workflow_json",
+    "preview_workflow_proposal",
 ]
 
-AI_L1_ORIGIN = "ai_l1"
 WORKFLOW_SCHEMA_VERSION = 2
 
 DEFAULT_MEDIUM_OUTPUT_THRESHOLD = 1_000
 DEFAULT_MAX_RECOMMENDED_OUTPUTS = 5_000
-DEFAULT_HARD_LIMIT_OUTPUTS = 50_000
+HARD_CAP_RECOMMENDED_OUTPUTS = 50_000
+DEFAULT_HARD_LIMIT_OUTPUTS = HARD_CAP_RECOMMENDED_OUTPUTS
 
 _SUPERCELL_MEDIUM_FACTOR = 64
 _SUPERCELL_HIGH_FACTOR = 125
@@ -62,369 +60,10 @@ _SUPERCELL_HIGH_MAX_ATOMS = 1_500
 _SUPERCELL_LARGE_TARGET_CELL = 35.0
 _SUPERCELL_ENUMERATE_HARD_CAP = 1_000
 
-#: Canonical card focus groups covering all registered Make Dataset cards.
-CARD_FOCUS_GROUPS: dict[str, tuple[str, ...]] = {
-    "lattice": (
-        "SuperCellCard",
-        "CellStrainCard",
-        "CellScalingCard",
-        "ShearMatrixCard",
-        "ShearAngleCard",
-        "BainPathCard",
-        "PerturbCard",
-        "CrystalPrototypeBuilderCard",
-    ),
-    "defect": (
-        "VacancyDefectCard",
-        "RandomVacancyCard",
-        "InsertDefectCard",
-        "RandomSlabCard",
-        "StrictGSFEPathCard",
-        "LayerCopyCard",
-        "GroupLabelCard",
-    ),
-    "alloy": (
-        "OrderedAlloyPrototypeCard",
-        "CompositionSweepCard",
-        "RandomOccupancyCard",
-        "FiniteCellAlloyOccupancyCard",
-        "RandomDopingCard",
-        "ConditionalReplaceCard",
-        "CompositionGradientCard",
-        "InterfaceLayerMixCard",
-    ),
-    "magnetism": (
-        "SetMagneticMomentsCard",
-        "MagneticOrderCard",
-        "MagneticMomentRotationCard",
-        "SpinDisorderCard",
-        "CorrelatedRandomSpinCard",
-        "SpinSpiralCard",
-        "FoldedHelixCard",
-        "SmallAngleSpinTiltCard",
-        "LocalMagneticResponseCard",
-        "SOCTextureResponseCard",
-        "MagnetoelasticResponseCard",
-        "GroupLabelCard",
-    ),
-    "solvation": (
-        "LocalSolvationCard",
-        "SolventBoxFillCard",
-        "RandomPackingCard",
-        "OrganicMolConfigPBCCard",
-        "VibrationModePerturbCard",
-    ),
-    "filter": (
-        "GeometryFilterCard",
-        "FPSFilterDataCard",
-    ),
-}
-
-_FOCUS_GROUP_ALIASES: dict[str, str] = {
-    "lattice": "lattice",
-    "strain": "lattice",
-    "crystal": "lattice",
-    "phase": "lattice",
-    "prototype": "lattice",
-    "defect": "defect",
-    "defects": "defect",
-    "surface": "defect",
-    "slab": "defect",
-    "vacancy": "defect",
-    "alloy": "alloy",
-    "alloys": "alloy",
-    "composition": "alloy",
-    "doping": "alloy",
-    "magnetism": "magnetism",
-    "magnetic": "magnetism",
-    "spin": "magnetism",
-    "solvation": "solvation",
-    "solvent": "solvation",
-    "organic": "solvation",
-    "molecule": "solvation",
-    "molecular": "solvation",
-    "packing": "solvation",
-    "filter": "filter",
-    "filters": "filter",
-    "fps": "filter",
-    "selection": "filter",
-}
-
-_CONTAINER_PRIORITY: tuple[str, ...] = ("CardGroup", "WorkflowFork")
-
-_BASELINE_CARDS: tuple[str, ...] = (
-    "SuperCellCard",
-    "PerturbCard",
-    "CellStrainCard",
-    "CellScalingCard",
-    "GeometryFilterCard",
-    "CrystalPrototypeBuilderCard",
-    "ShearMatrixCard",
-    "FPSFilterDataCard",
-    "VacancyDefectCard",
-    "RandomDopingCard",
-    "RandomSlabCard",
-    "BainPathCard",
-)
-
-_GROUP_KEYWORDS: dict[str, tuple[str, ...]] = {
-    "magnetism": (
-        "magnet",
-        "spin",
-        "magmom",
-        "ferro",
-        "antiferro",
-        "paramag",
-        "noncollinear",
-        "collinear",
-        "spiral",
-        "helix",
-        "canting",
-        "tilt",
-        "anisotropy",
-        "magnetoelastic",
-        "soc",
-        "fm",
-        "afm",
-        "pm",
-        "磁",
-        "自旋",
-        "铁磁",
-        "反铁磁",
-        "顺磁",
-        "螺旋",
-        "非共线",
-        "磁矩",
-        "磁弹",
-    ),
-    "alloy": (
-        "alloy",
-        "composition",
-        "stoichiometr",
-        "doping",
-        "dopant",
-        "occupancy",
-        "solid solution",
-        "hea",
-        "high-entropy",
-        "sublattice",
-        "interface",
-        "gradient",
-        "binary",
-        "ternary",
-        "quinary",
-        "ordered",
-        "l12",
-        "b2",
-        "合金",
-        "组分",
-        "成分",
-        "掺杂",
-        "固溶",
-        "占位",
-        "界面",
-        "高熵",
-        "梯度",
-        "有序",
-        "二元",
-        "三元",
-    ),
-    "defect": (
-        "defect",
-        "vacanc",
-        "interstitial",
-        "adsorb",
-        "slab",
-        "surface",
-        "stacking",
-        "fault",
-        "gsfe",
-        "slip",
-        "layer",
-        "缺陷",
-        "空位",
-        "间隙",
-        "吸附",
-        "表面",
-        "层错",
-        "滑移",
-        "切面",
-        "多层",
-    ),
-    "lattice": (
-        "lattice",
-        "strain",
-        "shear",
-        "bain",
-        "eos",
-        "supercell",
-        "volume",
-        "phase",
-        "fcc",
-        "bcc",
-        "hcp",
-        "prototype",
-        "perturb",
-        "crystal",
-        "elastic",
-        "晶格",
-        "应变",
-        "剪切",
-        "超胞",
-        "相变",
-        "相态",
-        "原型",
-        "微扰",
-        "状态方程",
-        "弹性",
-        "晶体",
-    ),
-    "solvation": (
-        "solvent",
-        "solvat",
-        "water",
-        "electrolyte",
-        "organic",
-        "molecule",
-        "molecular",
-        "conformer",
-        "torsion",
-        "pack",
-        "amorphous",
-        "liquid",
-        "phonon",
-        "vibration",
-        "溶剂",
-        "电解液",
-        "有机",
-        "分子",
-        "构象",
-        "堆积",
-        "无定形",
-        "液态",
-        "声子",
-        "振动",
-    ),
-    "filter": (
-        "filter",
-        "fps",
-        "dedup",
-        "close contact",
-        "short distance",
-        "collision",
-        "density",
-        "sanity",
-        "subsample",
-        "downsample",
-        "筛选",
-        "过滤",
-        "去重",
-        "近距",
-        "碰撞",
-        "抽样",
-        "采样",
-    ),
-}
-
-_CARD_SPECIFIC_KEYWORDS: dict[str, tuple[str, ...]] = {
-    "BainPathCard": ("bain", "tetragonal", "c/a", "fcc-bcc", "马氏体", "四方"),
-    "CrystalPrototypeBuilderCard": ("prototype", "fcc", "bcc", "hcp", "from scratch", "seed", "原型", "从零"),
-    "OrderedAlloyPrototypeCard": ("ordered", "l12", "l10", "b2", "d03", "heusler", "有序合金"),
-    "CompositionSweepCard": ("sweep", "composition space", "ternary", "quinary", "组分空间", "成分扫描"),
-    "RandomOccupancyCard": ("occupancy", "solid solution", "random alloy", "随机占位", "固溶"),
-    "FiniteCellAlloyOccupancyCard": ("finite cell", "integer", "sublattice", "有限胞", "子晶格"),
-    "RandomDopingCard": ("doping", "dopant", "substitute", "掺杂", "替位"),
-    "ConditionalReplaceCard": ("region", "coordinate", "replace", "区域替换"),
-    "CompositionGradientCard": ("gradient", "梯度"),
-    "InterfaceLayerMixCard": ("interface", "intermix", "界面", "互扩散"),
-    "VacancyDefectCard": ("vacancy", "vacancies", "空位"),
-    "RandomVacancyCard": ("vacancy", "vacancies", "空位"),
-    "InsertDefectCard": ("interstitial", "adsorb", "adsorbate", "间隙", "吸附"),
-    "RandomSlabCard": ("slab", "surface", "miller", "hkl", "表面", "切面"),
-    "StrictGSFEPathCard": ("stacking fault", "gsfe", "slip", "层错", "滑移", "广义层错"),
-    "LayerCopyCard": ("multilayer", "warp", "bilayer", "stack", "多层", "堆叠"),
-    "GroupLabelCard": ("afm", "layer", "sublattice", "group", "分层", "反铁磁"),
-    "SetMagneticMomentsCard": ("magmom", "initialize spin", "moment", "磁矩", "初始化自旋"),
-    "MagneticOrderCard": ("fm", "afm", "pm", "magnetic order", "铁磁", "反铁磁", "顺磁", "磁序"),
-    "MagneticMomentRotationCard": ("spin perturb", "rotate spin", "moment rotation", "自旋微扰", "磁矩旋转"),
-    "SpinDisorderCard": ("spin disorder", "flip", "paramag", "自旋无序", "翻转"),
-    "CorrelatedRandomSpinCard": ("correlated", "correlation length", "关联自旋"),
-    "SpinSpiralCard": ("spiral", "spin wave", "螺旋", "自旋波"),
-    "FoldedHelixCard": ("helix", "helical", "折叠螺旋"),
-    "SmallAngleSpinTiltCard": ("canting", "tilt", "small angle", "倾角"),
-    "LocalMagneticResponseCard": ("exchange", "jij", "local response", "磁响应", "交换作用"),
-    "SOCTextureResponseCard": ("soc", "anisotropy", "mae", "texture", "各向异性"),
-    "MagnetoelasticResponseCard": ("magnetoelastic", "magnetostriction", "磁弹", "磁致伸缩"),
-    "LocalSolvationCard": ("solvation", "solvent shell", "溶剂壳", "溶剂化"),
-    "SolventBoxFillCard": ("solvent box", "electrolyte", "water box", "溶剂盒", "电解液"),
-    "RandomPackingCard": ("packing", "amorphous", "liquid", "随机堆积", "无定形", "液态"),
-    "OrganicMolConfigPBCCard": ("organic", "torsion", "conformer", "molecule", "有机", "构象", "二面角"),
-    "VibrationModePerturbCard": ("phonon", "vibration", "normal mode", "声子", "振动模式"),
-    "GeometryFilterCard": ("close contact", "short distance", "collision", "sanity", "density", "近距", "碰撞", "几何过滤"),
-    "FPSFilterDataCard": ("fps", "farthest", "dedup", "descriptor", "subsample", "去重", "最远点"),
-}
-
-_MAGNETIC_ELEMENTS = frozenset({"Fe", "Co", "Ni", "Mn", "Cr", "Gd", "Tb", "Dy", "Nd", "Sm", "Eu"})
-
-_REDACT_KEY_NAMES = frozenset(
-    {
-        "source",
-        "source_path",
-        "model_path",
-        "dataset_id",
-        "dataset_path",
-        "file_path",
-        "filepath",
-        "project_name",
-        "project_path",
-        "positions",
-        "coordinates",
-        "coords",
-        "atomic_positions",
-        "raw_positions",
-        "cell",
-        "lattice",
-    }
-)
-
-_ABSOLUTE_PATH_RE = re.compile(
-    r"(?:(?:[A-Za-z]:\\[^\s\"'<>|]+)|(?:/(?:Users|home|tmp|var|opt|Volumes|private|mnt|srv|root|data|workspace|projects)/[^\s\"'<>|]+))"
-)
-
 _FENCED_BLOCK_RE = re.compile(
     r"```([A-Za-z0-9_+-]*)[ \t]*\r?\n(.*?)```",
     re.DOTALL,
 )
-
-
-@dataclass(frozen=True)
-class AIPromptPack:
-    """Privacy-redacted prompt pack ready to paste into any external LLM."""
-
-    prompt_text: str
-    selected_cards: tuple[str, ...]
-    redacted: bool = True
-    schema_version: int = WORKFLOW_SCHEMA_VERSION
-    included_audit_summary: dict[str, Any] | None = None
-    privacy_notice: str = ""
-    focus_groups: tuple[str, ...] = ()
-    language: str = "zh"
-
-    @property
-    def has_audit_summary(self) -> bool:
-        return self.included_audit_summary is not None
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "prompt_text": self.prompt_text,
-            "selected_cards": list(self.selected_cards),
-            "redacted": self.redacted,
-            "schema_version": self.schema_version,
-            "included_audit_summary": self.included_audit_summary,
-            "privacy_notice": self.privacy_notice,
-            "focus_groups": list(self.focus_groups),
-            "language": self.language,
-        }
 
 
 @dataclass(frozen=True)
@@ -475,7 +114,7 @@ class WorkflowScaleEstimate:
     supercell_expansion_factor: int = 1
     warnings: tuple[str, ...] = ()
     max_recommended_outputs: int = DEFAULT_MAX_RECOMMENDED_OUTPUTS
-    hard_limit_outputs: int = DEFAULT_HARD_LIMIT_OUTPUTS
+    hard_limit_outputs: int = HARD_CAP_RECOMMENDED_OUTPUTS
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -496,8 +135,8 @@ class WorkflowScaleEstimate:
 
 
 @dataclass(frozen=True)
-class AIWorkflowPreview:
-    """Validation, scale preview, and normalized workflow for an AI reply."""
+class WorkflowProposalPreview:
+    """Validation, scale preview, and normalized schema-2 document for workflow text."""
 
     valid: bool
     extracted_document: dict[str, Any] | None = None
@@ -534,580 +173,6 @@ class AIWorkflowPreview:
         }
 
 
-def _normalize_focus_groups(focus_groups: Sequence[str] | None) -> tuple[str, ...]:
-    if not focus_groups:
-        return ()
-    normalized: list[str] = []
-    seen: set[str] = set()
-    for raw in focus_groups:
-        token = str(raw or "").strip().lower()
-        canonical = _FOCUS_GROUP_ALIASES.get(token)
-        if canonical and canonical not in seen:
-            seen.add(canonical)
-            normalized.append(canonical)
-    return tuple(normalized)
-
-
-def _contains_keyword(text_lower: str, keyword: str) -> bool:
-    if not keyword:
-        return False
-    if keyword.isascii() and len(keyword) <= 3 and keyword.isalpha():
-        return re.search(rf"(?<![a-z0-9]){re.escape(keyword)}(?![a-z0-9])", text_lower) is not None
-    return keyword in text_lower
-
-
-def _redact_string(text: str) -> str:
-    return _ABSOLUTE_PATH_RE.sub("<redacted-path>", text)
-
-
-def _sanitize_value(value: Any) -> Any:
-    if isinstance(value, str):
-        return _redact_string(value)
-    if isinstance(value, Mapping):
-        cleaned: dict[str, Any] = {}
-        for key, item in value.items():
-            key_str = str(key)
-            if key_str.lower() in _REDACT_KEY_NAMES:
-                continue
-            cleaned[key_str] = _sanitize_value(item)
-        return cleaned
-    if isinstance(value, (list, tuple)):
-        return [_sanitize_value(item) for item in value]
-    return copy.deepcopy(value)
-
-
-def _sanitize_audit_summary(summary: Mapping[str, Any]) -> dict[str, Any]:
-    """Return a deep privacy-redacted copy of an audit summary payload."""
-    sanitized = _sanitize_value(summary)
-    if not isinstance(sanitized, dict):
-        return {}
-    sanitized.pop("source", None)
-    sanitized.pop("fingerprints", None)
-    privacy = dict(sanitized.get("privacy") or {})
-    privacy["include_paths"] = False
-    privacy["include_structure_indices"] = False
-    privacy["raw_coordinates_omitted"] = True
-    sanitized["privacy"] = privacy
-    return sanitized
-
-
-def select_relevant_cards(
-    *,
-    goal: str = "",
-    audit_summary: Mapping[str, Any] | None = None,
-    focus_groups: Sequence[str] | None = None,
-    max_cards: int = 18,
-) -> list[str]:
-    """Select a focused subset of Make Dataset cards for an AI prompt pack.
-
-    Scores all registered cards and workflow containers using explicit
-    ``focus_groups``, user ``goal`` keywords (English and Chinese), and
-    diagnostic signals inside ``audit_summary`` so prompts stay concise while
-    covering every likely prerequisite and domain card.
-    """
-    limit = max(1, int(max_cards))
-    goal_text = str(goal or "").strip()
-    goal_lower = goal_text.lower()
-    all_known = set(CARD_REGISTRY) | set(CONTAINER_CARDS)
-    if "stackingfaultcard" not in goal_lower:
-        all_known.discard("StackingFaultCard")
-    scores: dict[str, float] = {name: 0.0 for name in all_known}
-
-    def boost(card_name: str, delta: float) -> None:
-        if card_name in scores:
-            scores[card_name] += delta
-
-    def boost_group(group_name: str, delta: float, *, top_delta: float = 0.0) -> None:
-        members = CARD_FOCUS_GROUPS.get(group_name, ())
-        for idx, card_name in enumerate(members):
-            extra = top_delta if idx < 4 else 0.0
-            boost(card_name, delta + extra)
-
-    # Structural containers and foundational workflow cards get modest base score
-    # so the AI always knows how to compose parallel/merged pipelines safely.
-    boost("CardGroup", 18.0)
-    boost("WorkflowFork", 14.0)
-    for rank, card_name in enumerate(_BASELINE_CARDS):
-        boost(card_name, max(2.0, 12.0 - rank * 0.8))
-
-    # 1. Explicit user-selected focus groups.
-    canonical_groups = _normalize_focus_groups(focus_groups)
-    for group_name in canonical_groups:
-        boost_group(group_name, 30.0, top_delta=8.0)
-
-    # 2. User goal text matching (direct card names + group/card keywords).
-    if goal_lower:
-        for card_name in all_known:
-            if card_name.lower() in goal_lower:
-                boost(card_name, 80.0)
-        for group_name, keywords in _GROUP_KEYWORDS.items():
-            hits = sum(1 for kw in keywords if _contains_keyword(goal_lower, kw))
-            if hits > 0:
-                boost_group(group_name, 22.0 + min(hits, 4) * 5.0, top_delta=6.0)
-        for card_name, keywords in _CARD_SPECIFIC_KEYWORDS.items():
-            if any(_contains_keyword(goal_lower, kw) for kw in keywords):
-                boost(card_name, 20.0)
-
-    # 3. Audit diagnostic signals.
-    if isinstance(audit_summary, Mapping):
-        overview = audit_summary.get("overview")
-        overview = overview if isinstance(overview, Mapping) else {}
-        elements = [str(el) for el in (overview.get("elements") or ()) if str(el).strip()]
-        if len(elements) >= 2:
-            boost_group("alloy", 20.0, top_delta=6.0)
-            boost("OrderedAlloyPrototypeCard", 6.0)
-            boost("FiniteCellAlloyOccupancyCard", 6.0)
-
-        # Magnetism signals from magnetic_distribution.
-        mag = overview.get("magnetic_distribution")
-        mag = mag if isinstance(mag, Mapping) else {}
-        mag_status = str(mag.get("status", "")).lower()
-        mag_orders = mag.get("orders") if isinstance(mag.get("orders"), Mapping) else {}
-        analyzed_mag = int(mag.get("analyzed_structure_count", 0) or 0)
-        missing_spin = int(mag.get("missing_spin_count", 0) or 0)
-        non_empty_orders = [
-            key for key, val in mag_orders.items() if key != "no_spin" and int(val or 0) > 0
-        ]
-        has_mag_elements = any(el in _MAGNETIC_ELEMENTS for el in elements)
-        if analyzed_mag > 0:
-            boost_group("magnetism", 22.0, top_delta=10.0)
-            if len(non_empty_orders) <= 1 or missing_spin > 0:
-                boost("MagneticOrderCard", 16.0)
-                boost("SetMagneticMomentsCard", 14.0)
-                boost("SpinDisorderCard", 10.0)
-                boost("MagneticMomentRotationCard", 10.0)
-                boost("GroupLabelCard", 8.0)
-        elif has_mag_elements and mag_status in {"no-spin", "partial"}:
-            boost("SetMagneticMomentsCard", 14.0)
-            boost("MagneticOrderCard", 14.0)
-            boost("MagneticMomentRotationCard", 10.0)
-
-        # Phase / crystal prototype signals from phase_distribution.
-        phase = overview.get("phase_distribution")
-        phase = phase if isinstance(phase, Mapping) else {}
-        structure_phases = (
-            phase.get("structure_phases")
-            if isinstance(phase.get("structure_phases"), Mapping)
-            else {}
-        )
-        phase_status = str(phase.get("status", "")).lower()
-        if phase_status in {"complete", "partial"} and len(structure_phases) <= 1:
-            boost("CrystalPrototypeBuilderCard", 18.0)
-            boost("BainPathCard", 16.0)
-            boost("SuperCellCard", 10.0)
-            boost("CellStrainCard", 10.0)
-            if len(elements) >= 2:
-                boost("OrderedAlloyPrototypeCard", 16.0)
-
-        # Local chemistry & pair contacts (zero-contact / low-support pairs).
-        local_chem = audit_summary.get("local_chemistry")
-        local_chem = local_chem if isinstance(local_chem, Mapping) else {}
-        pair_contacts = (
-            local_chem.get("pair_contacts")
-            if isinstance(local_chem.get("pair_contacts"), Mapping)
-            else {}
-        )
-        zero_contact_count = int(pair_contacts.get("zero_contact_pair_count", 0) or 0)
-        zero_contact_pairs = pair_contacts.get("zero_contact_pairs") or ()
-        low_support_pairs = pair_contacts.get("low_support_pairs") or ()
-        sparse_bins = int(local_chem.get("sparse_bin_count", 0) or 0)
-        if zero_contact_count > 0 or zero_contact_pairs or low_support_pairs or sparse_bins > 0:
-            boost("PerturbCard", 18.0)
-            boost("CellStrainCard", 16.0)
-            boost("CellScalingCard", 14.0)
-            boost("GeometryFilterCard", 18.0)
-            boost("RandomPackingCard", 10.0)
-            if len(elements) >= 2:
-                boost("InterfaceLayerMixCard", 12.0)
-                boost("RandomDopingCard", 12.0)
-                boost("FiniteCellAlloyOccupancyCard", 12.0)
-
-        # Data quality blockers/duplicates -> filtering & sanity cards.
-        dq = overview.get("data_quality")
-        dq = dq if isinstance(dq, Mapping) else {}
-        if int(dq.get("blocker_count", 0) or 0) > 0 or int(dq.get("review_count", 0) or 0) > 0:
-            boost("GeometryFilterCard", 18.0)
-            boost("PerturbCard", 10.0)
-        if int(dq.get("duplicate_structure_count", 0) or 0) > 0:
-            boost("FPSFilterDataCard", 16.0)
-
-        # Canonical findings inspection.
-        for finding in audit_summary.get("findings") or ():
-            if not isinstance(finding, Mapping):
-                continue
-            dim = str(finding.get("dimension", "")).lower()
-            blob = " ".join(
-                str(finding.get(k, ""))
-                for k in ("id", "code", "title", "summary", "observed")
-            ).lower()
-            if dim == "magnetic_evidence" or any(
-                kw in blob for kw in ("magnet", "spin", "afm", "fm", "moment")
-            ):
-                boost_group("magnetism", 24.0, top_delta=10.0)
-            if dim == "phase_evidence" or any(
-                kw in blob for kw in ("phase", "crystal", "fcc", "bcc", "hcp", "prototype")
-            ):
-                boost("CrystalPrototypeBuilderCard", 20.0)
-                boost("BainPathCard", 18.0)
-                boost("CellStrainCard", 12.0)
-                boost("ShearMatrixCard", 10.0)
-                if len(elements) >= 2:
-                    boost("OrderedAlloyPrototypeCard", 16.0)
-            if dim in {"pair_contacts", "local_chemistry"} or any(
-                kw in blob for kw in ("zero contact", "pair contact", "close contact", "short distance", "neighbor")
-            ):
-                boost("PerturbCard", 18.0)
-                boost("CellStrainCard", 16.0)
-                boost("GeometryFilterCard", 18.0)
-                boost("CellScalingCard", 12.0)
-                if len(elements) >= 2:
-                    boost("RandomDopingCard", 12.0)
-                    boost("FiniteCellAlloyOccupancyCard", 12.0)
-            if dim == "composition" or "composition" in blob:
-                boost_group("alloy", 18.0, top_delta=6.0)
-            if dim == "data_quality" or any(
-                kw in blob for kw in ("overlap", "duplicate", "close", "short", "density", "volume")
-            ):
-                boost("GeometryFilterCard", 18.0)
-                boost("FPSFilterDataCard", 12.0)
-            if dim == "label_ranges" or any(
-                kw in blob for kw in ("force", "virial", "stress", "strain", "energy")
-            ):
-                boost("CellStrainCard", 12.0)
-                boost("CellScalingCard", 12.0)
-                boost("PerturbCard", 12.0)
-
-    # Deterministic ranking: highest score first, containers preferred among ties.
-    container_rank = {name: idx for idx, name in enumerate(_CONTAINER_PRIORITY)}
-    ordered = sorted(
-        all_known,
-        key=lambda name: (
-            -scores[name],
-            container_rank.get(name, len(_CONTAINER_PRIORITY)),
-            name,
-        ),
-    )
-    return ordered[:limit]
-
-
-def _compact_audit_summary_for_prompt(summary: Mapping[str, Any]) -> dict[str, Any]:
-    """Extract the most informative, strictly redacted audit fields for LLM context."""
-    overview = summary.get("overview") if isinstance(summary.get("overview"), Mapping) else {}
-    local_chem = (
-        summary.get("local_chemistry")
-        if isinstance(summary.get("local_chemistry"), Mapping)
-        else {}
-    )
-    pair_contacts = (
-        local_chem.get("pair_contacts")
-        if isinstance(local_chem.get("pair_contacts"), Mapping)
-        else {}
-    )
-    phase = (
-        overview.get("phase_distribution")
-        if isinstance(overview.get("phase_distribution"), Mapping)
-        else {}
-    )
-    magnetic = (
-        overview.get("magnetic_distribution")
-        if isinstance(overview.get("magnetic_distribution"), Mapping)
-        else {}
-    )
-
-    findings_compact: list[dict[str, Any]] = []
-    for item in list(summary.get("findings") or ())[:15]:
-        if not isinstance(item, Mapping):
-            continue
-        findings_compact.append(
-            {
-                "id": item.get("id", ""),
-                "dimension": item.get("dimension", ""),
-                "kind": item.get("kind", ""),
-                "severity": item.get("severity", ""),
-                "title": item.get("title", ""),
-                "affected_structure_count": item.get("affected_structure_count", 0),
-                "summary": item.get("summary", ""),
-                "observed": item.get("observed", ""),
-            }
-        )
-
-    compact: dict[str, Any] = {
-        "schema_version": summary.get("schema_version", 1),
-        "privacy": {
-            "include_paths": False,
-            "raw_coordinates_omitted": True,
-        },
-        "overview": {
-            "structure_count": overview.get("structure_count", 0),
-            "elements": list(overview.get("elements") or ()),
-            "composition_point_count": overview.get("composition_point_count", 0),
-            "atom_count_range": overview.get("atom_count_range"),
-            "label_counts": overview.get("label_counts", {}),
-            "data_quality": overview.get("data_quality", {}),
-            "finding_counts": overview.get("finding_counts", {}),
-            "phase_distribution": {
-                "status": phase.get("status", "unavailable"),
-                "analyzed_structure_count": phase.get("analyzed_structure_count", 0),
-                "structure_phases": phase.get("structure_phases", {}),
-            },
-            "magnetic_distribution": {
-                "status": magnetic.get("status", "unavailable"),
-                "analyzed_structure_count": magnetic.get("analyzed_structure_count", 0),
-                "missing_spin_count": magnetic.get("missing_spin_count", 0),
-                "orders": magnetic.get("orders", {}),
-            },
-        },
-        "local_chemistry": {
-            "status": local_chem.get("status", "unavailable"),
-            "sparse_bin_count": local_chem.get("sparse_bin_count", 0),
-            "absent_model_elements": list(local_chem.get("absent_model_elements") or ()),
-            "zero_contact_pair_count": pair_contacts.get("zero_contact_pair_count", 0),
-            "zero_contact_pairs": list(pair_contacts.get("zero_contact_pairs") or ())[:12],
-            "low_support_pairs": list(pair_contacts.get("low_support_pairs") or ())[:12],
-        },
-        "findings": findings_compact,
-    }
-    return _sanitize_value(compact)
-
-
-def _format_catalog_for_prompt(selected_cards: Sequence[str]) -> str:
-    catalog = build_card_catalog(cards=selected_cards)
-    by_name = {entry["card_class"]: entry for entry in catalog.get("cards", ())}
-    lines: list[str] = []
-    for name in selected_cards:
-        entry = by_name.get(name)
-        if entry is None:
-            continue
-        req = entry.get("requires_input")
-        req_str = "depends-on-children" if req is None else ("yes" if req else "no (generator)")
-        desc = str(entry.get("description") or "").strip()
-        lines.append(f"### {name} (kind={entry['kind']}, requires_input={req_str})")
-        if desc:
-            lines.append(f"  Description: {desc}")
-        for f in entry.get("fields", ()):
-            parts: list[str] = []
-            if f.get("required"):
-                parts.append("REQUIRED")
-            else:
-                parts.append(f"default={json.dumps(f.get('default'), ensure_ascii=False)}")
-            if f.get("unit"):
-                parts.append(f"unit={f['unit']}")
-            if f.get("choices") is not None:
-                parts.append(f"choices={json.dumps(f['choices'], ensure_ascii=False)}")
-            if f.get("bounds") is not None:
-                parts.append(f"bounds={json.dumps(f['bounds'], ensure_ascii=False)}")
-            lines.append(f"  - {f['name']}: {f['type']} ({'; '.join(parts)})")
-    return "\n".join(lines)
-
-
-def build_workflow_prompt_pack(
-    *,
-    goal: str = "",
-    audit_run: Any = None,
-    audit_summary: Mapping[str, Any] | None = None,
-    focus_groups: Sequence[str] | None = None,
-    seed_hint: str = "",
-    budget: int | None = None,
-    language: str = "zh",
-    max_cards: int = 18,
-) -> AIPromptPack:
-    """Build a privacy-redacted prompt pack for any external web LLM.
-
-    When ``audit_run`` is provided, it is strictly converted through
-    ``build_audit_summary_payload(audit_run, include_paths=False)`` so no local
-    filesystem paths, project/dataset names, or raw atomic coordinates ever
-    appear in the generated prompt text.
-    """
-    lang = "en" if str(language or "zh").strip().lower().startswith("en") else "zh"
-
-    redacted_summary: dict[str, Any] | None = None
-    if audit_run is not None:
-        from NepTrainKit.core.audit.summary_json import build_audit_summary_payload
-
-        raw_payload = build_audit_summary_payload(
-            audit_run,
-            include_paths=False,
-            include_structure_indices=False,
-        )
-        redacted_summary = _sanitize_audit_summary(raw_payload)
-    elif audit_summary is not None:
-        redacted_summary = _sanitize_audit_summary(audit_summary)
-
-    canonical_groups = _normalize_focus_groups(focus_groups)
-    selected = tuple(
-        select_relevant_cards(
-            goal=goal,
-            audit_summary=redacted_summary,
-            focus_groups=canonical_groups,
-            max_cards=max_cards,
-        )
-    )
-
-    catalog_text = _format_catalog_for_prompt(selected)
-    goal_clean = _redact_string(str(goal or "").strip())
-    seed_clean = _redact_string(str(seed_hint or "").strip())
-    budget_int = int(budget) if budget is not None and int(budget) > 0 else None
-
-    compact_audit_json = (
-        json.dumps(
-            _compact_audit_summary_for_prompt(redacted_summary),
-            ensure_ascii=False,
-            indent=2,
-        )
-        if redacted_summary is not None
-        else None
-    )
-
-    if lang == "en":
-        privacy_notice = (
-            "Privacy redacted: local file paths, dataset/project names, and raw atomic "
-            "coordinates are excluded."
-        )
-        sections: list[str] = [
-            "# NepTrainKit Make Dataset Workflow Assistant (AI L1)",
-            "",
-            "You are designing an importable **NepTrainKit Make Dataset** workflow "
-            "(`workflow_schema: 2`) for machine-learning interatomic potential (NEP) training data.",
-            "",
-            "## User Request & Constraints",
-            f"- Goal: {goal_clean or 'Design a balanced training-set expansion workflow based on the context below.'}",
-            f"- Seed structure hint: {seed_clean or 'Not specified (state clearly what seed structures are required, or start with a generator card).'}",
-            f"- Target structure budget: {budget_int if budget_int is not None else 'Not fixed (keep total outputs reasonable, well below 5,000 structures)'}",
-            f"- Focus areas: {', '.join(canonical_groups) if canonical_groups else 'Auto-selected'}",
-        ]
-        if compact_audit_json is not None:
-            sections.extend(
-                [
-                    "",
-                    "## Privacy-Redacted Training Set Audit Summary",
-                    "Local paths, project names, and atomic coordinates have been stripped.",
-                    "First briefly interpret the key dataset gaps from this audit summary, "
-                    "then design a targeted Make Dataset workflow to close those gaps:",
-                    "```json",
-                    compact_audit_json,
-                    "```",
-                ]
-            )
-        sections.extend(
-            [
-                "",
-                "## Strict Output Requirements (MUST FOLLOW)",
-                "1. Before the JSON block, provide a concise plain-text summary covering:",
-                "   - Input prerequisites (what seed file/cell the user must load, or none if starting from a generator card);",
-                "   - Stage-by-stage flow (serial vs `CardGroup` / `WorkflowFork`);",
-                "   - Estimated output count per stage and total vs budget.",
-                "2. Provide **exactly ONE** fenced ```json ... ``` code block containing a valid JSON object matching `workflow_schema: 2`:",
-                "```json",
-                json.dumps(
-                    {
-                        "workflow_schema": 2,
-                        "software_version": "ai-l1",
-                        "cards": [
-                            {
-                                "class": "SuperCellCard",
-                                "check_state": True,
-                                "params": {"mode": "scale", "output_mode": "single", "super_scale": [2, 2, 2]},
-                            }
-                        ],
-                    },
-                    indent=2,
-                ),
-                "```",
-                "3. Strict validation rules enforced on import:",
-                "   - `workflow_schema` MUST be integer `2`.",
-                "   - Every `class` MUST be chosen verbatim from the Allowed Card Catalog below.",
-                "   - `check_state`, `merge`, `enabled`, and all boolean parameters MUST be JSON booleans (`true`/`false`), never strings or `0`/`1`.",
-                "   - Every leaf card MUST put parameters inside `\"params\": { ... }` using ONLY exact field names, types, choices, units, and valid bounds from the catalog. Do NOT invent unknown keys.",
-                "   - `CardGroup` uses `\"card_list\": [...]` and optional `\"filter_card\": null | <dataset card>` (no `params`).",
-                "   - `WorkflowFork` uses `\"merge\": true|false` and `\"branches\": [{\"id\": \"A\", \"name\": \"...\", \"enabled\": true, \"cards\": [...]}]` (max 3 branches; cannot nest inside another container; if `merge` is `false`, it must be the final top-level node).",
-                "   - Avoid combinatorial explosion: default `SuperCellCard` to `\"output_mode\": \"single\"`; use `CardGroup` for independent deformations/paths instead of multiplying serial scan grids; keep peak & total structures well under 5,000.",
-                "   - Never invent local file paths. If using `FPSFilterDataCard`, set `\"nep_path\": \"bundled:nep89\"`.",
-                "",
-                f"## Allowed Card Catalog ({len(selected)} cards)",
-                catalog_text,
-            ]
-        )
-    else:
-        privacy_notice = (
-            "已启用隐私脱敏：本提示包不含本机文件路径、项目/数据集名称或原始原子坐标。"
-        )
-        sections = [
-            "# NepTrainKit Make Dataset 工作流编排与审计诊断提示包（AI L1）",
-            "",
-            "请作为材料模拟与机器学习势（NEP）训练数据专家，基于以下信息为用户生成可直接导入 "
-            "**NepTrainKit Make Dataset** 的标准工作流 JSON（`workflow_schema: 2`）。",
-            "",
-            "## 用户需求与预算约束",
-            f"- 任务目标：{goal_clean or '结合下方上下文（如有审计摘要则针对缺口）设计均衡的训练集生成/补齐工作流。'}",
-            f"- 初始种子结构说明：{seed_clean or '未指定（请在方案中明确说明用户需要导入什么初始晶胞/结构，或直接以 generator 卡片起头）。'}",
-            f"- 预期结构数量预算：{budget_int if budget_int is not None else '未限定（请保持总输出合理，严格控制在 5,000 结构以内，避免组合爆炸）'}",
-            f"- 重点卡片方向：{', '.join(canonical_groups) if canonical_groups else '自动匹配'}",
-        ]
-        if compact_audit_json is not None:
-            sections.extend(
-                [
-                    "",
-                    "## 脱敏后的 Training Set Audit 诊断摘要",
-                    "（已自动剥离本机路径、项目名与原始原子坐标，仅保留统计指标与缺口发现）",
-                    "请先用 3-5 条要点简明解读当前训练集的主要缺口与风险，再设计针对性的补齐工作流：",
-                    "```json",
-                    compact_audit_json,
-                    "```",
-                ]
-            )
-        sections.extend(
-            [
-                "",
-                "## 严格输出规范（导入校验器会逐字段强校验，务必遵守）",
-                "1. 在 JSON 代码块之前，请用简洁纯文本说明：",
-                "   - **输入前提**：需要用户提前准备/导入什么初始结构（若首卡为 generator 则说明无需输入）；",
-                "   - **流程结构**：各阶段顺序、哪些卡片串联、哪些通过 `CardGroup` 或 `WorkflowFork` 并联；",
-                "   - **数量预算**：逐阶段与总输出结构数估算，确保符合预算。",
-                "2. 请输出**且仅输出一个**使用 ```` ```json ... ``` ```` 包裹的标准 JSON 对象，顶层必须符合 `workflow_schema: 2`：",
-                "```json",
-                json.dumps(
-                    {
-                        "workflow_schema": 2,
-                        "software_version": "ai-l1",
-                        "cards": [
-                            {
-                                "class": "SuperCellCard",
-                                "check_state": True,
-                                "params": {"mode": "scale", "output_mode": "single", "super_scale": [2, 2, 2]},
-                            }
-                        ],
-                    },
-                    indent=2,
-                ),
-                "```",
-                "3. 强校验硬规则：",
-                "   - `workflow_schema` 必须是整数 `2`。",
-                "   - 每个节点的 `class` 必须逐字来自下方「允许使用的卡片目录」，严禁臆造卡片名。",
-                "   - `check_state`、`merge`、`enabled` 以及所有布尔参数必须使用标准 JSON 布尔值 `true` / `false`，严禁写成字符串 `\"true\"`/`\"false\"` 或 `0`/`1`。",
-                "   - 普通卡片的所有参数必须放在 `\"params\": { ... }` 中，且严格使用目录中的精确参数名、类型、单位、枚举值与合法范围，严禁添加未知字段。",
-                "   - `CardGroup` 使用 `\"card_list\": [...]` 和可选 `\"filter_card\": null 或 dataset 筛选卡`（不写 `params`）。",
-                "   - `WorkflowFork` 使用 `\"merge\": true|false` 和 `\"branches\": [{\"id\": \"A\", \"name\": \"...\", \"enabled\": true, \"cards\": [...]}]`（最多 3 条分支；不可嵌套在容器内；当 `merge` 为 `false` 时必须是最后一个顶层节点）。",
-                "   - **严防组合爆炸**：`SuperCellCard` 默认使用 `\"output_mode\": \"single\"`；独立形变/路径应放进 `CardGroup` 并联相加而非多层串联相乘；峰值与总输出请控制在 5,000 结构以内。",
-                "   - 不要编造本地文件路径；若使用 `FPSFilterDataCard`，请将 `\"nep_path\"` 设为 `\"bundled:nep89\"`。",
-                "",
-                f"## 允许使用的卡片目录（共 {len(selected)} 张）",
-                catalog_text,
-            ]
-        )
-
-    prompt_text = "\n".join(sections)
-    return AIPromptPack(
-        prompt_text=prompt_text,
-        selected_cards=selected,
-        redacted=True,
-        schema_version=WORKFLOW_SCHEMA_VERSION,
-        included_audit_summary=redacted_summary,
-        privacy_notice=privacy_notice,
-        focus_groups=canonical_groups,
-        language=lang,
-    )
-
-
 def _try_parse_json(text: str) -> tuple[Any, json.JSONDecodeError | None]:
     try:
         return json.loads(text), None
@@ -1119,21 +184,21 @@ def _is_workflow_like_dict(obj: Any) -> bool:
     return isinstance(obj, dict) and ("cards" in obj or "workflow" in obj)
 
 
-def extract_workflow_json_from_ai_text(text: str) -> dict[str, Any]:
-    """Extract a workflow JSON object from raw AI reply text or Markdown blocks.
+def extract_workflow_json(text: str) -> dict[str, Any]:
+    """Extract a workflow JSON object from raw JSON text or Markdown blocks.
 
     Supports:
     - Markdown fenced code blocks (```` ```json ... ``` ```` or ```` ``` ... ``` ````)
     - Pure JSON text
-    - Natural language responses containing an inline JSON object
+    - Prose containing an inline JSON object
 
     Raises
     ------
     ValueError
-        If no valid JSON object is found or the parsed JSON root is not an object.
+        If no JSON object is located or the parsed JSON root is not an object.
     """
     if not isinstance(text, str) or not text.strip():
-        raise ValueError("AI reply is empty; paste a response containing a workflow JSON object.")
+        raise ValueError("Empty workflow text; supply a workflow JSON object.")
 
     raw = text.lstrip("\ufeff").strip()
 
@@ -1183,14 +248,14 @@ def extract_workflow_json_from_ai_text(text: str) -> dict[str, Any]:
     if picked is not None:
         return picked
 
-    # 2. Try parsing the entire reply directly as JSON.
+    # 2. Try parsing the entire text directly as JSON.
     if raw.startswith("{") or raw.startswith("[") or raw.startswith('"'):
         parsed, err = _try_parse_json(raw)
         if err is None:
             if isinstance(parsed, dict):
                 return parsed
             raise ValueError(
-                f"Extracted JSON must be a JSON object, got {type(parsed).__name__}."
+                f"Workflow JSON root takes a JSON object, got {type(parsed).__name__}."
             )
         if first_json_error is None:
             first_json_error = err
@@ -1225,14 +290,14 @@ def extract_workflow_json_from_ai_text(text: str) -> dict[str, Any]:
 
     if non_dict_type is not None:
         raise ValueError(
-            f"Extracted JSON must be a JSON object, got {non_dict_type}."
+            f"Workflow JSON root takes a JSON object, got {non_dict_type}."
         )
     if first_json_error is not None:
         raise ValueError(
-            f"Invalid JSON in AI reply at line {first_json_error.lineno}, "
+            f"Malformed workflow JSON at line {first_json_error.lineno}, "
             f"column {first_json_error.colno}: {first_json_error.msg}"
         )
-    raise ValueError("No valid workflow JSON object found in the AI reply.")
+    raise ValueError("No workflow JSON object located in the supplied text.")
 
 
 def _triplet_count(values: Any) -> int:
@@ -1273,8 +338,6 @@ def _csv_item_count(raw: Any) -> int:
 def _load_card_params_instance(spec: CardSpec) -> Any:
     _, _, params_module, params_name, _ = CARD_REGISTRY[spec.card_class]
     params_type = getattr(import_module(params_module), params_name)
-    from NepTrainKit.core.cards.params import params_from_dict
-
     return params_from_dict(params_type, spec.params)
 
 
@@ -1625,7 +688,7 @@ def estimate_workflow_output_scale(
     *,
     input_count: int = 1,
     max_recommended_outputs: int = DEFAULT_MAX_RECOMMENDED_OUTPUTS,
-    hard_limit_outputs: int = DEFAULT_HARD_LIMIT_OUTPUTS,
+    hard_limit_outputs: int = HARD_CAP_RECOMMENDED_OUTPUTS,
 ) -> WorkflowScaleEstimate:
     """Conservatively estimate per-stage and total output structure scale.
 
@@ -1634,7 +697,7 @@ def estimate_workflow_output_scale(
     ``medium``, ``high``, or ``blocked``.
     """
     if input_count < 0:
-        raise ValueError(f"input_count must be >= 0, got {input_count}")
+        raise ValueError(f"Negative input_count ({input_count}); supply a non-negative integer.")
     rec_limit = max(1, int(max_recommended_outputs))
     hard_limit = max(rec_limit, int(hard_limit_outputs))
 
@@ -1950,7 +1013,7 @@ def _normalize_card_entry_for_schema2(entry: Mapping[str, Any], *, schema: int) 
     }
 
 
-def _build_normalized_ai_document(
+def _build_normalized_workflow_document(
     extracted_doc: Mapping[str, Any],
     validation: WorkflowValidationResult,
     scale: WorkflowScaleEstimate,
@@ -1961,7 +1024,7 @@ def _build_normalized_ai_document(
         else extracted_doc
     )
     schema = validation.schema if validation.schema is not None else WORKFLOW_SCHEMA_VERSION
-    software_version = str(workflow_obj.get("software_version") or "ai-l1")
+    software_version = str(workflow_obj.get("software_version") or "")
 
     existing_meta = (
         workflow_obj.get("metadata")
@@ -1974,8 +1037,6 @@ def _build_normalized_ai_document(
             safe_meta[str(key)] = val
     safe_meta.update(
         {
-            "origin": AI_L1_ORIGIN,
-            "ai_generated": True,
             "validated": True,
             "estimated_risk": scale.risk_level,
         }
@@ -2069,7 +1130,7 @@ def _format_preview_text(
         if validation.requires_input
         else "No (starts from generator card)"
     )
-    lines.append(f"Status: VALID (workflow_schema={WORKFLOW_SCHEMA_VERSION}, origin={AI_L1_ORIGIN})")
+    lines.append(f"Status: VALID (workflow_schema={WORKFLOW_SCHEMA_VERSION})")
     lines.append(f"Input Requirement: {req_text}")
     lines.append(
         f"Estimated Scale (for {scale.input_count} input structure(s)): "
@@ -2105,26 +1166,25 @@ def _format_preview_text(
     return "\n".join(lines)
 
 
-def preview_ai_workflow_proposal(
+def preview_workflow_proposal(
     raw_text: str,
     *,
     input_count: int = 1,
     max_recommended_outputs: int = DEFAULT_MAX_RECOMMENDED_OUTPUTS,
-    hard_limit_outputs: int = DEFAULT_HARD_LIMIT_OUTPUTS,
-) -> AIWorkflowPreview:
-    """Extract, strictly validate, estimate scale, and build a preview for an AI reply.
+    hard_limit_outputs: int = HARD_CAP_RECOMMENDED_OUTPUTS,
+) -> WorkflowProposalPreview:
+    """Extract, strictly validate, estimate scale, and normalize a workflow document.
 
     When validation succeeds with 0 errors, ``normalized_document`` is populated
-    as a canonical ``workflow_schema: 2`` document with top-level provenance
-    ``metadata: {"origin": "ai_l1", "ai_generated": True, ...}`` that passes
-    both :func:`NepTrainKit.core.workflow.validate_workflow` and desktop
+    as a canonical ``workflow_schema: 2`` document that passes both
+    :func:`NepTrainKit.core.workflow.validate_workflow` and desktop
     ``MakeDataWidget`` transactional import.
     """
     try:
-        extracted = extract_workflow_json_from_ai_text(raw_text)
+        extracted = extract_workflow_json(raw_text)
     except ValueError as exc:
         err_msg = str(exc)
-        return AIWorkflowPreview(
+        return WorkflowProposalPreview(
             valid=False,
             errors=(err_msg,),
             preview_text=_format_preview_text(
@@ -2155,7 +1215,7 @@ def preview_ai_workflow_proposal(
     )
 
     if not validation.valid or validation.plan is None:
-        return AIWorkflowPreview(
+        return WorkflowProposalPreview(
             valid=False,
             extracted_document=extracted,
             validation=validation,
@@ -2179,15 +1239,15 @@ def preview_ai_workflow_proposal(
         hard_limit_outputs=hard_limit_outputs,
     )
     all_warnings = tuple(dict.fromkeys([*validation_warnings, *scale.warnings]))
-    normalized = _build_normalized_ai_document(extracted, validation, scale)
+    normalized = _build_normalized_workflow_document(extracted, validation, scale)
 
-    # Belt-and-suspenders: ensure the normalized AI document still validates cleanly.
+    # Belt-and-suspenders: ensure the normalized document still validates cleanly.
     recheck = validate_workflow(normalized)
     if not recheck.valid:
         recheck_errors = tuple(
             f"[{issue.code}] {issue.path}: {issue.message}" for issue in recheck.errors
         )
-        return AIWorkflowPreview(
+        return WorkflowProposalPreview(
             valid=False,
             extracted_document=extracted,
             validation=recheck,
@@ -2210,7 +1270,7 @@ def preview_ai_workflow_proposal(
         errors=(),
         warnings=all_warnings,
     )
-    return AIWorkflowPreview(
+    return WorkflowProposalPreview(
         valid=True,
         extracted_document=extracted,
         normalized_document=normalized,

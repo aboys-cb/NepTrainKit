@@ -12,7 +12,7 @@ from time import perf_counter
 from typing import Any
 
 from loguru import logger
-from PySide6.QtCore import QMetaMethod, Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
@@ -136,7 +136,6 @@ class TrainingSetAuditWidget(QWidget):
 
     selectStructuresSignal = Signal(list)
     sendToMakeDatasetSignal = Signal(list, str)
-    workflowImportRequested = Signal(dict, bool)
     rerunAuditSignal = Signal()
     requestDatasetOpenSignal = Signal()
     requestStructureEvidenceSignal = Signal()
@@ -1643,54 +1642,6 @@ class TrainingSetAuditWidget(QWidget):
                 path=path
             )
         )
-
-    def _can_direct_import_workflow(self) -> bool:
-        """Return True when a host (e.g. MainWindow) can receive imported workflows."""
-        host = self.window()
-        if (
-            host is not None
-            and host is not self
-            and callable(getattr(host, "import_workflow_to_make_dataset", None))
-        ):
-            return True
-        try:
-            method = QMetaMethod.fromSignal(self.workflowImportRequested)
-            if method.isValid() and self.isSignalConnected(method):
-                return True
-        except Exception:
-            pass
-        return False
-
-    def create_ai_prompt_pack_dialog(self, *, allow_direct_import: bool | None = None):
-        """Build an AI L1 prompt-pack dialog preloaded with the current audit."""
-        from NepTrainKit.ui.widgets.ai_assistant_dialog import (
-            AIPromptPackDialog,
-        )
-
-        direct_import = (
-            self._can_direct_import_workflow()
-            if allow_direct_import is None
-            else bool(allow_direct_import)
-        )
-        dialog = AIPromptPackDialog(
-            self,
-            audit_run=self._result,
-            allow_direct_import=direct_import,
-            initial_tab=0,
-        )
-        dialog.workflowImportRequested.connect(self.workflowImportRequested.emit)
-        return dialog
-
-    def _open_ai_prompt_pack_dialog(self, _checked: bool = False) -> None:
-        if self._result is None:
-            MessageManager.send_info_message(
-                self.tr(
-                    "Run Training Set Audit before generating an AI prompt pack."
-                )
-            )
-            return
-        dialog = self.create_ai_prompt_pack_dialog()
-        dialog.exec()
 
     def _apply_stylesheet(self) -> None:
         apply_audit_stylesheet(self)

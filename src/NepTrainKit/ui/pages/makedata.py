@@ -37,7 +37,7 @@ from qfluentwidgets import (
 )
 
 from NepTrainKit.ui.messages import translate_runtime_error
-from NepTrainKit.core.ai_prompt_pack import estimate_workflow_output_scale
+from NepTrainKit.core.workflow_scale import estimate_workflow_output_scale
 from NepTrainKit.core.io.atomic import atomic_text_output
 from NepTrainKit.core.io.dft_batch_export import (
     export_cif_batch,
@@ -495,15 +495,6 @@ class MakeDataWidget(QWidget):
             self.tr("Paste Card JSON"),
         )
         self.paste_card_config_action.triggered.connect(self.paste_card_config_from_clipboard)
-        self.ai_assistant_action = QAction(
-            FluentIcon.ROBOT.icon(),
-            self.tr("AI Assistant (L1)"),
-            self,
-        )
-        self.ai_assistant_action.setToolTip(
-            self.tr("Generate a prompt pack or validate and import an AI workflow reply")
-        )
-        self.ai_assistant_action.triggered.connect(self.open_ai_assistant_dialog)
 
     def init_ui(self):
         """Build the workflow canvas, console, and status widgets.
@@ -538,18 +529,6 @@ class MakeDataWidget(QWidget):
         self.setting_group.newCardSignal.connect(self.add_card)
         self.setting_group.viewOutputSignal.connect(self.request_selected_outputs)
         self.setting_group.viewAllOutputsSignal.connect(self.request_all_outputs)
-        self.ai_assistant_button = self.setting_group.setting_command.addAction(
-            self.ai_assistant_action
-        )
-        self.ai_assistant_button.setText(self.tr("AI Assistant (L1)"))
-        self.ai_assistant_button.setToolButtonStyle(
-            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
-        )
-        self.ai_assistant_button.adjustSize()
-        self.ai_assistant_button.setAccessibleName(self.tr("AI Assistant (L1)"))
-        self.ai_assistant_button.setToolTip(
-            self.tr("Generate a prompt pack or validate and import an AI workflow reply")
-        )
         self.workspace_card_widget.set_command_bar(self.setting_group)
 
         self.path_label = HyperlinkLabel(self)
@@ -2238,57 +2217,20 @@ class MakeDataWidget(QWidget):
             return
         self._set_active_workflow(None, dirty=True)
 
-    def create_ai_assistant_dialog(
+    def import_workflow_document(
         self,
-        *,
-        audit_run=None,
-        initial_tab: int = 0,
-    ):
-        """Create an AI L1 assistant dialog wired for transactional workflow import."""
-        from NepTrainKit.ui.widgets.ai_assistant_dialog import AIPromptPackDialog
-
-        dialog = AIPromptPackDialog(
-            self,
-            audit_run=audit_run,
-            input_count=max(1, len(self.dataset or [])),
-            allow_direct_import=True,
-            default_replace=not bool(self.workspace_card_widget.cards),
-            initial_tab=initial_tab,
-        )
-        dialog.workflowImportRequested.connect(self.import_ai_workflow_document)
-        return dialog
-
-    def open_ai_assistant_dialog(
-        self,
-        _checked: bool = False,
-        *,
-        audit_run=None,
-        initial_tab: int = 0,
-    ) -> None:
-        """Open the zero-config AI L1 workflow assistant dialog."""
-        dialog = self.create_ai_assistant_dialog(
-            audit_run=audit_run,
-            initial_tab=initial_tab,
-        )
-        dialog.exec()
-
-    def import_ai_workflow_document(
-        self,
-        workflow_doc: dict,
+        document: dict,
         replace: bool = False,
     ) -> bool:
-        """Validate and transactionally import an AI-generated workflow document."""
+        """Validate and transactionally import a Make Dataset workflow document."""
         try:
-            cards = self._normalise_card_config_payload(workflow_doc)
+            cards = self._normalise_card_config_payload(document)
         except ValueError as exc:
             MessageManager.send_warning_message(translate_runtime_error(exc))
             return False
         ok = self._add_card_configs(cards, replace=replace, _already_validated=True)
-        if ok:
-            raw_meta = workflow_doc.get("metadata") if isinstance(workflow_doc, dict) else None
-            self._last_imported_ai_metadata = dict(raw_meta) if isinstance(raw_meta, dict) else {}
-            if replace:
-                self._set_active_workflow(None, dirty=True)
+        if ok and replace:
+            self._set_active_workflow(None, dirty=True)
         return ok
 
     @staticmethod

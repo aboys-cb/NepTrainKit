@@ -290,11 +290,6 @@ class NepTrainKitMainWindow(FluentWindow):
         )
         if send_make_sig is not None:
             send_make_sig.connect(self.handle_training_set_audit_send_to_make_dataset)
-        workflow_import_sig = getattr(
-            self.training_set_audit_interface, "workflowImportRequested", None
-        )
-        if workflow_import_sig is not None:
-            workflow_import_sig.connect(self.import_workflow_to_make_dataset)
         self.training_set_audit_interface.rerunAuditSignal.connect(
             lambda: self.open_training_set_audit(force=True)
         )
@@ -759,7 +754,9 @@ class NepTrainKitMainWindow(FluentWindow):
                         )
                     )
             if workflow is not None:
-                importer = getattr(editor, "import_ai_workflow_document", None)
+                importer = getattr(editor, "import_workflow_document", None) or getattr(
+                    editor, "import_ai_workflow_document", None
+                )
                 if callable(importer):
                     importer(workflow, replace=False)
             if workspace is not None:
@@ -787,7 +784,7 @@ class NepTrainKitMainWindow(FluentWindow):
         workflow_doc: dict,
         replace: bool = False,
     ) -> bool:
-        """Import a validated AI workflow into Make Dataset and switch to it."""
+        """Import a validated workflow document into Make Dataset and switch to it."""
         workspace = getattr(self, "make_data_workspace", None)
         editor = None
         if workspace is not None:
@@ -798,12 +795,17 @@ class NepTrainKitMainWindow(FluentWindow):
                 editor = getattr(workspace, "primary_editor", None)
         if editor is None:
             editor = getattr(self, "make_data_interface", None)
-        if editor is None or not callable(getattr(editor, "import_ai_workflow_document", None)):
+        importer = (
+            getattr(editor, "import_workflow_document", None)
+            if editor is not None
+            else None
+        )
+        if not callable(importer):
             MessageManager.send_warning_message(
                 self.tr("Make Dataset page is not available.")
             )
             return False
-        imported = bool(editor.import_ai_workflow_document(workflow_doc, replace=replace))
+        imported = bool(importer(workflow_doc, replace=replace))
         if imported:
             self.switchTo(workspace if workspace is not None else editor)
         return imported

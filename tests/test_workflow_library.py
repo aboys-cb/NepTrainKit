@@ -302,7 +302,7 @@ def test_make_data_status_bar_spans_the_full_workbench(tmp_path):
 
 def test_curated_builtin_templates_validate_zero_warnings_and_bounded_scale(tmp_path):
     from NepTrainKit.core import CardManager
-    from NepTrainKit.core.ai_prompt_pack import estimate_workflow_output_scale
+    from NepTrainKit.core.workflow_scale import estimate_workflow_output_scale
     from NepTrainKit.core.workflow import validate_workflow
 
     app = QApplication.instance() or QApplication([])

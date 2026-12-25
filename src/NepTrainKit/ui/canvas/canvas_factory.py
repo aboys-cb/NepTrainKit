@@ -17,6 +17,7 @@ class ResultCanvasPlaceholder(QWidget):
     structureIndexChanged = Signal(int)
     CurrentAxesChanged = Signal()
     viewMetaChanged = Signal()
+    overlaysChanged = Signal()
     is_placeholder = True
 
     def __init__(self, parent: QWidget | None = None, reason: str = "") -> None:
@@ -32,6 +33,7 @@ class ResultCanvasPlaceholder(QWidget):
         self.range_mode = "smart"
         self.thumbnail_dock = "bottom"
         self.external_chrome_enabled = False
+        self.main_only_mode = False
         self.reason = str(reason or "").strip()
 
         layout = QVBoxLayout(self)
@@ -74,15 +76,19 @@ class ResultCanvasPlaceholder(QWidget):
 
     def plot_nep_result(self, **_kwargs) -> None:
         self.viewMetaChanged.emit()
+        self.overlaysChanged.emit()
         return None
 
     def plot_current_point(self, structure_index: int = 0) -> None:
         self.structure_index = int(structure_index)
+        self.overlaysChanged.emit()
 
     def set_search_highlight(self, indices) -> None:
         self._search_highlight_indices = set(indices or ())
+        self.overlaysChanged.emit()
 
     def apply_overlay_groups(self, *_args, **_kwargs) -> None:
+        self.overlaysChanged.emit()
         return None
 
     def set_view_layout(self, *_args, **_kwargs) -> None:
@@ -124,12 +130,30 @@ class ResultCanvasPlaceholder(QWidget):
     def set_external_chrome_enabled(self, enabled: bool) -> None:
         self.external_chrome_enabled = bool(enabled)
 
+    def set_main_only_mode(self, enabled: bool) -> None:
+        self.main_only_mode = bool(enabled)
+
+    def get_spark_card_payloads(self) -> list[dict]:
+        return []
+
+    def pick_structure_in_dataset(
+        self,
+        dataset_index: int,
+        x0: float,
+        y0: float,
+        dx: float,
+        dy: float,
+    ) -> int | None:
+        del dataset_index, x0, y0, dx, dy
+        return None
+
     def set_range_mode(self, mode: str, persist: bool = True) -> None:
         del persist
         normalized = "full" if str(mode or "").strip().lower() == "full" else "smart"
         if normalized != self.range_mode:
             self.range_mode = normalized
             self.viewMetaChanged.emit()
+            self.overlaysChanged.emit()
 
     def set_thumbnail_dock(self, dock: str, persist: bool = True) -> None:
         del persist

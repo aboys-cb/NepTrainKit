@@ -10,7 +10,7 @@ os.environ["VISPY_IGNORE_OLD_VERSION"] = "true"
 import numpy as np
 import time
 
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QPointF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 from loguru import logger
@@ -38,10 +38,18 @@ from NepTrainKit.core.io.base import plot_x_coordinates
 from NepTrainKit.ui.plot_style import Brushes, Pens, resolve_default_scatter_style
 
 
-VISPY_PREVIEW_WIDTH = 640
-VISPY_PREVIEW_HEIGHT = 240
-# The wide texture is compressed horizontally in narrow thumbnail axes.
-VISPY_PREVIEW_POINT_FOOTPRINT = (7, 11)
+VISPY_PREVIEW_WIDTH = 256
+VISPY_PREVIEW_HEIGHT = 192
+_PREVIEW_DISC_FOOTPRINT = np.array(
+    [
+        [False, True, True, True, False],
+        [True, True, True, True, True],
+        [True, True, True, True, True],
+        [True, True, True, True, True],
+        [False, True, True, True, False],
+    ],
+    dtype=bool,
+)
 if sys.platform == "darwin":
     _CJK_FONT_FACE = "PingFang SC"
 elif sys.platform.startswith("win"):
@@ -1319,7 +1327,7 @@ class DatasetGpuCache:
         occupied = counts > 0
         alpha = np.zeros(counts.shape, dtype=np.uint8)
         alpha[occupied] = np.minimum(255, (160 + np.log1p(counts[occupied]) * 36) * opacity)
-        return maximum_filter(alpha, size=VISPY_PREVIEW_POINT_FOOTPRINT, mode="constant")
+        return maximum_filter(alpha, footprint=_PREVIEW_DISC_FOOTPRINT, mode="constant")
 
 
 class MainPlotView:
@@ -1411,7 +1419,7 @@ class ViewBoxWidget(scene.Widget):
         self.grid.add_widget(self.title_label, row=0, col=0, col_span=3)
 
         self.right_padding = self.grid.add_widget(row=1, col=2, row_span=1)
-        self.right_padding.width_max = 14
+        self.right_padding.width_max = 6
         self._view = self.grid.add_view(
             row=1,
             col=1,
@@ -1551,8 +1559,8 @@ class ViewBoxWidget(scene.Widget):
             if self._external_chrome:
                 self.title_label.visible = False
                 self.title_label._text_visual.text = ""
-                self.title_label.height_max = 12
-                self.title_label.height_min = 12
+                self.title_label.height_max = 8
+                self.title_label.height_min = 8
                 if self.text is not None:
                     self.text.visible = False
             else:
@@ -1592,11 +1600,11 @@ class ViewBoxWidget(scene.Widget):
             self.xaxis = scene.AxisWidget(
                 orientation='bottom',
                 axis_width=1,
-                tick_label_margin=10,
+                tick_label_margin=7,
                 axis_color=palette.PLOT_AXIS,
                 text_color=palette.PLOT_AXIS,
             )
-            self.xaxis.height_max = 30
+            self.xaxis.height_max = 22
             self.grid.add_widget(self.xaxis, row=2, col=1)
 
             self.yaxis = scene.AxisWidget(
@@ -1606,7 +1614,7 @@ class ViewBoxWidget(scene.Widget):
                 axis_color=palette.PLOT_AXIS,
                 text_color=palette.PLOT_AXIS,
             )
-            self.yaxis.width_max = 50
+            self.yaxis.width_max = 42
             self.grid.add_widget(self.yaxis, row=1, col=0)
 
             self.xaxis.link_view(self._view)
@@ -1625,7 +1633,7 @@ class ViewBoxWidget(scene.Widget):
             _set_compact_axis_ticks(self.yaxis, not enabled)
             self.yaxis.visible = bool(enabled)
         self.right_padding.width_min = 0
-        self.right_padding.width_max = 14 if enabled else 0
+        self.right_padding.width_max = 6 if enabled else 0
         self._apply_axis_labels()
         self._apply_header_chrome_state()
         if self._is_parity_diagonal_enabled() and self._diagonal is None:
@@ -1707,10 +1715,11 @@ class ViewBoxWidget(scene.Widget):
                 axis._axis_label_vis.face = _CJK_FONT_FACE
             axis.axis_label = label
         # Below/left of the tick labels instead of on top of them.
-        self.xaxis.axis.axis_label_margin = 30
-        self.yaxis.axis.axis_label_margin = 52
-        x_height = (46 if x_label else 30) if full else 0
-        y_width = (68 if y_label else 50) if full else 0
+        self.xaxis.axis.tick_label_margin = 7
+        self.xaxis.axis.axis_label_margin = 23
+        self.yaxis.axis.axis_label_margin = 44
+        x_height = (34 if x_label else 22) if full else 0
+        y_width = (58 if y_label else 42) if full else 0
         # VisPy asserts min <= max on every assignment: drop the minimum
         # first so switching from a labelled to an unlabelled plot works.
         self.xaxis.height_min = 0
@@ -1839,12 +1848,13 @@ class ViewBoxWidget(scene.Widget):
             # dots at data-point size stay readable where rings would pile up
             # into a dark band.
             marker_size = Config.getint("widget", "vispy_marker_size", 6) or 6
+            dot_size = (marker_size + 1) if self._full_detail else max(2.5, marker_size * 0.45)
             self.current_point.set_data(
                 pos,
                 face_color=current_color,
                 edge_width=0,
                 symbol='disc',
-                size=marker_size + 1,
+                size=dot_size,
             )
             return
 
@@ -2264,7 +2274,7 @@ class ViewBoxWidget(scene.Widget):
         """Hide and clear all overlay layers for this view."""
         empty = np.empty((0, 2), dtype=np.float32)
         for ov in self._overlays.values():
-            kwargs = {"antialias": self.marker_antialias} if hasattr(ov, "_antialias") else {}
+            kwargs = {"antialias": self.marker_antialias} if isinstance(ov, FastScatter) else {}
             ov.set_data(pos=empty, edge_width=0, symbol='o', size=9, **kwargs)
             ov.visible = False
         for image in self._overlay_images.values():
@@ -2315,6 +2325,9 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
 
     """SceneCanvas-based implementation that arranges multiple ViewBoxWidget instances.
     """
+
+    overlaysChanged = Signal()
+
     def __init__(self, *args, **kwargs):
 
         """Initialise the scene canvas and shared layout state.
@@ -2337,6 +2350,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         self._range_mode = _normalize_range_mode(Config.get("plot", "range_mode", "smart"))
         self._thumbnail_dock = _normalize_thumbnail_dock(Config.get("plot", "thumbnail_dock", "bottom"))
         self._external_chrome_enabled = False
+        self._main_only_mode = False
 
         # Per-axes overlay state: track indices to render in overlays without touching base VBO
         self._selected_by_plot = {}
@@ -2349,8 +2363,8 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         self._preview_plot_view = PreviewPlotView(self._dataset_cache, range_mode=self._range_mode)
         self._plot_dataset_indices = []
 
-        self.grid = self.central_widget.add_grid(margin=10, spacing=12)
-        self.grid.spacing = 12
+        self.grid = self.central_widget.add_grid(margin=6, spacing=8)
+        self._sync_canvas_grid_margins()
 
         self.events.mouse_double_click.connect(self.switch_view_box)
         self._lasso_overlay = _LassoOverlay(self.native)
@@ -2378,6 +2392,8 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         if self.nep_result_data is not None and self.axes_list:
             self._ensure_plot_dataset_indices()
             for plot in self.axes_list:
+                if not self._is_plot_rendered(plot):
+                    continue
                 dataset = self.get_axes_dataset(plot)
                 if dataset is None:
                     continue
@@ -2394,6 +2410,63 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
 
         self.update()
         self.viewMetaChanged.emit()
+        self.overlaysChanged.emit()
+
+    def _sync_canvas_grid_margins(self) -> None:
+        """Keep canvas grid margin and spacing tight under external chrome or main-only mode."""
+        if self.grid is None:
+            return
+        if self._external_chrome_enabled or self._main_only_mode:
+            margin = 4
+            spacing = 0 if self._main_only_mode else 8
+        else:
+            margin = 6
+            spacing = 8
+        self.grid.margin = margin
+        self.grid.spacing = spacing
+        if hasattr(self.grid, "_need_solver_recreate"):
+            self.grid._need_solver_recreate = True
+
+    def _is_plot_rendered(self, plot) -> bool:
+        """Return True when ``plot`` is actively attached and rendered in the OpenGL grid."""
+        if plot is None:
+            return False
+        if self._main_only_mode and self.axes_list and plot is not self.axes_list[0]:
+            return False
+        return True
+
+    @property
+    def main_only_mode(self) -> bool:
+        """Whether the OpenGL stage dedicates 100% of its viewport to the main plot."""
+        return self._main_only_mode
+
+    def set_main_only_mode(self, enabled: bool) -> None:
+        """Toggle main-only mode, detaching internal thumbnail subplots from the OpenGL grid."""
+        flag = bool(enabled)
+        if self._main_only_mode == flag:
+            return
+        self._main_only_mode = flag
+        self._sync_canvas_grid_margins()
+        self.set_view_layout()
+        if self.nep_result_data is not None and self.axes_list:
+            self._ensure_plot_dataset_indices()
+            if not flag:
+                for plot_index in range(1, len(self.axes_list)):
+                    plot = self.axes_list[plot_index]
+                    dataset = self.get_axes_dataset(plot)
+                    if dataset is not None:
+                        self._render_plot(plot, dataset, False)
+                        self._refresh_plot_overlays(plot, dataset)
+                self._refresh_current_point_marker()
+            else:
+                main_plot = self.axes_list[0]
+                if hasattr(main_plot, "update_diagonal"):
+                    main_plot.update_diagonal()
+                if hasattr(main_plot, "update_grid_lines"):
+                    main_plot.update_grid_lines()
+        self.update()
+        self.viewMetaChanged.emit()
+        self.overlaysChanged.emit()
 
     @property
     def thumbnail_dock(self) -> str:
@@ -2409,6 +2482,8 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             self._thumbnail_dock = normalized
             self.set_view_layout()
             for plot in self.axes_list:
+                if not self._is_plot_rendered(plot):
+                    continue
                 if hasattr(plot, "update_diagonal"):
                     plot.update_diagonal()
                 if hasattr(plot, "update_grid_lines"):
@@ -2419,6 +2494,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
     def set_external_chrome_enabled(self, enabled: bool) -> None:
         """Toggle external Qt header HUD mode, hiding main-plot OpenGL title and floating RMSE."""
         self._external_chrome_enabled = bool(enabled)
+        self._sync_canvas_grid_margins()
         for plot_index, plot in enumerate(self.axes_list):
             if hasattr(plot, "set_external_chrome"):
                 plot.set_external_chrome(self._external_chrome_enabled if plot_index == 0 else False)
@@ -2465,6 +2541,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             self.tool_bar.reset()
         self.CurrentAxesChanged.emit()
         self.viewMetaChanged.emit()
+        self.overlaysChanged.emit()
         return True
 
     def get_active_outlier_summary(self) -> dict:
@@ -2507,6 +2584,146 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
                 "r2_text": "",
             }
         return self._dataset_cache.metrics(dataset, allow_dataset_formatter=True)
+
+    def _current_overlay_id_sets(
+        self,
+    ) -> tuple[frozenset[int], frozenset[int], frozenset[int], frozenset[int]]:
+        """Return canonical ``(selected, search, loaded, reject)`` structure ID sets."""
+        main_plot = self.axes_list[0] if self.axes_list else None
+        if main_plot is not None and main_plot in self._selected_by_plot:
+            selected_ids = frozenset(int(v) for v in self._selected_by_plot[main_plot])
+        else:
+            raw_sel = (
+                getattr(self.nep_result_data, "select_index", None)
+                if self.nep_result_data is not None
+                else None
+            )
+            selected_ids = frozenset(int(v) for v in (raw_sel or ()))
+
+        if main_plot is not None and main_plot in self._show_by_plot:
+            search_ids = frozenset(int(v) for v in self._show_by_plot[main_plot])
+        else:
+            search_ids = frozenset(int(v) for v in self._search_highlight_indices)
+
+        if main_plot is not None and main_plot in self._loaded_by_plot:
+            loaded_ids = frozenset(int(v) for v in self._loaded_by_plot[main_plot])
+        else:
+            loaded_ids = frozenset()
+
+        if main_plot is not None and main_plot in self._reject_by_plot:
+            raw_reject = {int(v) for v in self._reject_by_plot[main_plot]}
+        else:
+            raw_rej = (
+                getattr(self.nep_result_data, "reject_index", None)
+                if self.nep_result_data is not None
+                else None
+            )
+            raw_reject = {int(v) for v in (raw_rej or ())}
+        reject_ids = frozenset(raw_reject - selected_ids) if selected_ids else frozenset(raw_reject)
+        return selected_ids, search_ids, loaded_ids, reject_ids
+
+    def _current_point_coords_for_dataset(
+        self, dataset, structure_index
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Return ``(cx, cy)`` float32 coordinate arrays for ``structure_index`` on ``dataset``."""
+        empty = np.empty(0, dtype=np.float32)
+        if dataset is None or structure_index is None:
+            return empty, empty
+        convert_index = getattr(dataset, "convert_index", None)
+        is_visible = getattr(dataset, "is_visible", None)
+        if callable(convert_index) and callable(is_visible) and hasattr(dataset, "all_data"):
+            try:
+                array_index = convert_index(structure_index)
+                if is_visible(array_index):
+                    rows = dataset.all_data[array_index]
+                    cx = np.asarray(plot_x_coordinates(dataset, rows), dtype=np.float32).reshape(-1)
+                    cy = np.asarray(rows[:, dataset.y_cols], dtype=np.float32).reshape(-1)
+                    valid = (cx > -10000) & np.isfinite(cx) & np.isfinite(cy)
+                    if np.any(valid):
+                        return (cx, cy) if bool(np.all(valid)) else (cx[valid], cy[valid])
+            except Exception:
+                pass
+            return empty, empty
+        try:
+            pos = self._overlay_positions_for_indices(dataset, {int(structure_index)})
+            if pos.size:
+                cx = np.asarray(pos[:, 0], dtype=np.float32)
+                cy = np.asarray(pos[:, 1], dtype=np.float32)
+                valid = (cx > -10000) & np.isfinite(cx) & np.isfinite(cy)
+                if np.any(valid):
+                    return (cx, cy) if bool(np.all(valid)) else (cx[valid], cy[valid])
+        except Exception:
+            pass
+        return empty, empty
+
+    def get_spark_card_payloads(self) -> list[dict]:
+        """Return zero-copy cached spark-card snapshots for all datasets in canonical order."""
+        if self.nep_result_data is None:
+            return []
+        datasets = getattr(self.nep_result_data, "datasets", None) or []
+        if not datasets:
+            return []
+
+        active_idx = self.get_active_dataset_index()
+        selected_ids, search_ids, loaded_ids, reject_ids = self._current_overlay_id_sets()
+        struct_idx = int(self.structure_index) if self.structure_index is not None else -1
+        overlay_signature = (
+            len(selected_ids),
+            len(search_ids),
+            len(loaded_ids),
+            len(reject_ids),
+            struct_idx,
+        )
+        empty_pos = np.empty((0, 2), dtype=np.float32)
+
+        def _make_pos_callable(target_ds, ids_frozen):
+            if not ids_frozen:
+                return lambda _e=empty_pos: _e
+            return lambda _ds=target_ds, _ids=ids_frozen: self._overlay_positions_for_indices(
+                _ds, _ids
+            )
+
+        payloads: list[dict] = []
+        for idx, ds in enumerate(datasets):
+            parity = bool(
+                getattr(
+                    ds,
+                    "parity_mode",
+                    str(getattr(ds, "title", "") or "").strip().lower() != "descriptor",
+                )
+            )
+            x, y, _structure_index = self._dataset_cache.arrays(ds)
+            active_indices = self._dataset_cache.active_indices(ds)
+            x_range, y_range = self._dataset_cache.dataset_range(ds, parity, self._range_mode)
+            version_key = (
+                self._dataset_cache.position_signature(ds),
+                self._dataset_cache.dataset_version(ds),
+                parity,
+                self._range_mode,
+            )
+            current_pos = self._current_point_coords_for_dataset(ds, self.structure_index)
+            payloads.append(
+                {
+                    "dataset_index": idx,
+                    "dataset": ds,
+                    "active": bool(idx == active_idx),
+                    "metrics": self.get_dataset_metrics(ds),
+                    "x": x,
+                    "y": y,
+                    "active_indices": active_indices,
+                    "x_range": x_range,
+                    "y_range": y_range,
+                    "parity_mode": parity,
+                    "version_key": version_key,
+                    "selected_pos": _make_pos_callable(ds, selected_ids),
+                    "search_pos": _make_pos_callable(ds, search_ids),
+                    "loaded_pos": _make_pos_callable(ds, loaded_ids),
+                    "reject_pos": _make_pos_callable(ds, reject_ids),
+                    "current_pos": current_pos,
+                    "overlay_signature": overlay_signature,
+                }
+            )
+        return payloads
 
     def clear_axes(self):
         """Remove all ViewBox widgets from the grid and reset internal state.
@@ -2629,6 +2846,73 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             lookup["spatial_index"] = spatial
         return spatial
 
+    def _pick_in_arrays(
+        self,
+        x,
+        y,
+        row_sidx,
+        scale: int,
+        lookup,
+        x0: float,
+        y0: float,
+        dx: float,
+        dy: float,
+    ) -> tuple[int | None, int | None]:
+        """Find nearest active finite point inside ellipse ``((x-x0)/dx)^2 + ((y-y0)/dy)^2 <= 1``."""
+        if x is None or y is None or row_sidx is None or x.size == 0 or row_sidx.size == 0:
+            return None, None
+        x0 = float(x0)
+        y0 = float(y0)
+        dx = float(dx)
+        dy = float(dy)
+        if not (np.isfinite(x0) and np.isfinite(y0) and np.isfinite(dx) and np.isfinite(dy)):
+            return None, None
+        dx = max(abs(dx), float(np.finfo(np.float32).eps))
+        dy = max(abs(dy), float(np.finfo(np.float32).eps))
+
+        spatial = self._spatial_index_for_lookup(lookup)
+        if spatial is not None:
+            bin_candidates = spatial.query_rect(x0 - dx, x0 + dx, y0 - dy, y0 + dy)
+            if bin_candidates.size == 0:
+                return None, None
+            cx = x[bin_candidates]
+            cy = y[bin_candidates]
+            mask = (
+                (cx > -10000)
+                & np.isfinite(cx)
+                & np.isfinite(cy)
+                & (np.abs(cx - x0) <= dx)
+                & (np.abs(cy - y0) <= dy)
+            )
+            if not np.any(mask):
+                return None, None
+            candidate_indices = bin_candidates[mask]
+            candidate_x = cx[mask].astype(np.float64, copy=False)
+            candidate_y = cy[mask].astype(np.float64, copy=False)
+        else:
+            mask = (
+                (x > -10000)
+                & np.isfinite(x)
+                & np.isfinite(y)
+                & (np.abs(x - x0) <= dx)
+                & (np.abs(y - y0) <= dy)
+            )
+            if not np.any(mask):
+                return None, None
+            candidate_indices = np.nonzero(mask)[0]
+            candidate_x = x[candidate_indices].astype(np.float64, copy=False)
+            candidate_y = y[candidate_indices].astype(np.float64, copy=False)
+
+        dist2 = ((candidate_x - x0) / dx) ** 2 + ((candidate_y - y0) / dy) ** 2
+        nearest = int(np.argmin(dist2))
+        if float(dist2[nearest]) > 1.0:
+            return None, None
+        point_index = int(candidate_indices[nearest])
+        row_index = point_index // scale if scale > 1 else point_index
+        if row_index >= row_sidx.size:
+            return point_index, None
+        return point_index, int(row_sidx[row_index])
+
     def _pick_point_and_structure(self, pos, current_axes=None):
         """Single-pass cached O(1) spatial-bin click picker returning (point_index, structure_index)."""
         if self.nep_result_data is None:
@@ -2646,39 +2930,41 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         radius_px = float(max(6, getattr(current_axes, "marker_size_default", 6)))
         x1, _y1 = self._canvas_to_data_pos(current_axes, (pos[0] + radius_px, pos[1]))
         _x2, y2 = self._canvas_to_data_pos(current_axes, (pos[0], pos[1] + radius_px))
-        dx = max(abs(x1 - x0), np.finfo(np.float32).eps)
-        dy = max(abs(y2 - y0), np.finfo(np.float32).eps)
+        dx = max(abs(x1 - x0), float(np.finfo(np.float32).eps))
+        dy = max(abs(y2 - y0), float(np.finfo(np.float32).eps))
 
-        spatial = self._spatial_index_for_lookup(lookup)
-        if spatial is not None:
-            bin_candidates = spatial.query_rect(x0 - dx, x0 + dx, y0 - dy, y0 + dy)
-            if bin_candidates.size == 0:
-                return None, None
-            cx = x[bin_candidates]
-            cy = y[bin_candidates]
-            mask = (cx > -10000) & (np.abs(cx - x0) <= dx) & (np.abs(cy - y0) <= dy)
-            if not np.any(mask):
-                return None, None
-            candidate_indices = bin_candidates[mask]
-            candidate_x = cx[mask]
-            candidate_y = cy[mask]
-        else:
-            mask = (x > -10000) & (np.abs(x - x0) <= dx) & (np.abs(y - y0) <= dy)
-            if not np.any(mask):
-                return None, None
-            candidate_indices = np.nonzero(mask)[0]
-            candidate_x = x[candidate_indices]
-            candidate_y = y[candidate_indices]
+        return self._pick_in_arrays(x, y, row_sidx, scale, lookup, x0, y0, dx, dy)
 
-        dist2 = ((candidate_x - x0) / dx) ** 2 + ((candidate_y - y0) / dy) ** 2
-        nearest = int(np.argmin(dist2))
-        if float(dist2[nearest]) > 1.0:
-            return None, None
-        point_index = int(candidate_indices[nearest])
-        row_index = point_index // scale if scale > 1 else point_index
-        if row_index >= row_sidx.size:
-            return point_index, None
-        return point_index, int(row_sidx[row_index])
+    def pick_structure_in_dataset(
+        self,
+        dataset_index: int,
+        x0: float,
+        y0: float,
+        dx: float,
+        dy: float,
+    ) -> int | None:
+        """Pick nearest active finite structure point in ``datasets[dataset_index]`` and emit signal."""
+        if self.nep_result_data is None:
+            return None
+        datasets = getattr(self.nep_result_data, "datasets", None) or []
+        try:
+            idx = int(dataset_index)
+        except (TypeError, ValueError):
+            return None
+        if idx < 0 or idx >= len(datasets):
+            return None
+        dataset = datasets[idx]
+        lookup = self._overlay_position_lookup(dataset)
+        x = lookup["x"]
+        y = lookup["y"]
+        row_sidx = lookup["row_sidx"]
+        scale = int(lookup.get("scale", 1) or 1)
+        _point_idx, struct_idx = self._pick_in_arrays(
+            x, y, row_sidx, scale, lookup, x0, y0, dx, dy
+        )
+        if struct_idx is not None:
+            self.structureIndexChanged.emit(struct_idx)
+        return struct_idx
 
     def point_at(self, pos, current_axes=None):
         """Return the marker index under the given canvas position."""
@@ -2712,18 +2998,9 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         self._lasso_overlay.clear_points()
 
     def on_mouse_press(self, event):
-        """Handle mouse press events for thumbnail switching, picking, or polygon drawing."""
+        """Handle mouse press events for structure picking or polygon drawing."""
         if not self.draw_mode:
             clicked_axes = self._get_clicked_axes(event.pos)
-            if (
-                getattr(event, "button", 1) == 1
-                and clicked_axes is not None
-                and self.axes_list
-                and clicked_axes is not self.axes_list[0]
-            ):
-                self._swap_plot_to_main(clicked_axes)
-                return True
-
             structure_index = self.structure_at(event.pos, clicked_axes)
             if structure_index is not None:
                 self.structureIndexChanged.emit(structure_index)
@@ -2849,14 +3126,16 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         while cur is not None:
             if isinstance(cur, scene.ViewBox):
                 for axes in self.axes_list:
-                    if axes.view == cur:
+                    if self._is_plot_rendered(axes) and axes.view == cur:
                         return axes
-            if isinstance(cur, ViewBoxWidget) and cur in self.axes_list:
+            if isinstance(cur, ViewBoxWidget) and cur in self.axes_list and self._is_plot_rendered(cur):
                 return cur
             cur = getattr(cur, "parent", None)
 
-        # Fallback: check each ViewBoxWidget's local bounding rectangle (covers label headers/borders).
+        # Fallback: check each rendered ViewBoxWidget's local bounding rectangle (covers label headers/borders).
         for axes in self.axes_list:
+            if not self._is_plot_rendered(axes):
+                continue
             try:
                 tr = self.scene.node_transform(axes)
                 lx, ly, _, _ = tr.map(pos)
@@ -2884,9 +3163,11 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         preview_slot = self.axes_list.index(axes)
         self._plot_dataset_indices[main_slot], self._plot_dataset_indices[preview_slot] = new_index, old_index
         self._render_plot(old_axes, self.nep_result_data.datasets[new_index], True)
-        self._render_plot(axes, self.nep_result_data.datasets[old_index], False)
+        if self._is_plot_rendered(axes):
+            self._render_plot(axes, self.nep_result_data.datasets[old_index], False)
         for plot in (old_axes, axes):
-            plot.clear_overlays()
+            if self._is_plot_rendered(plot):
+                plot.clear_overlays()
             self._selected_by_plot.setdefault(plot, set()).clear()
             self._show_by_plot.setdefault(plot, set()).clear()
             self._loaded_by_plot.setdefault(plot, set()).clear()
@@ -2905,6 +3186,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             self.tool_bar.reset()
         self.CurrentAxesChanged.emit()
         self.viewMetaChanged.emit()
+        self.overlaysChanged.emit()
         return True
 
     def switch_view_box(self, event):
@@ -2929,10 +3211,60 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
     def set_view_layout(self):
         """Arrange axes into main stage plus bottom strip or right-column thumbnail dock."""
         total_t0 = time.perf_counter()
+        self._sync_canvas_grid_margins()
         n_axes = len(self.axes_list)
         if n_axes == 0:
             return
         self.current_axes = self.axes_list[0]
+
+        if self._main_only_mode:
+            main_widget = self.axes_list[0]
+            for widget in self.axes_list[1:]:
+                if getattr(widget, "_layout_attached", False):
+                    self.grid.remove_widget(widget)
+                    widget._layout_attached = False
+                widget._layout_position = None
+                if hasattr(widget, "parent"):
+                    widget.parent = None
+                if hasattr(widget, "visible"):
+                    widget.visible = False
+
+            main_layout = (0, 0, 1, 1)
+            old_layout = getattr(main_widget, "_layout_position", None)
+            attached = getattr(main_widget, "_layout_attached", False)
+            if attached and old_layout != main_layout:
+                self.grid.remove_widget(main_widget)
+                main_widget._layout_attached = False
+                attached = False
+
+            if hasattr(main_widget, "set_external_chrome"):
+                main_widget.set_external_chrome(self._external_chrome_enabled)
+            if hasattr(main_widget, "set_full_detail"):
+                main_widget.set_full_detail(True)
+            main_widget.rmse_size = 8
+            if hasattr(main_widget, "visible"):
+                main_widget.visible = True
+
+            moved = 0
+            unchanged = 0
+            if not attached:
+                main_widget._stretch = (None, None)
+                self.grid.add_widget(main_widget, row=0, col=0, row_span=1, col_span=1)
+                main_widget._layout_attached = True
+                main_widget._layout_position = main_layout
+                moved = 1
+            else:
+                unchanged = 1
+
+            _vispy_perf_log(
+                "layout.switch",
+                axes=n_axes,
+                dock="main_only",
+                moved=moved,
+                unchanged=unchanged,
+                total_ms=f"{_elapsed_ms(total_t0):.3f}",
+            )
+            return
 
         n_thumbs = max(0, n_axes - 1)
         dock = self._thumbnail_dock
@@ -2971,6 +3303,8 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             if hasattr(widget, "set_full_detail"):
                 widget.set_full_detail(full_detail)
             widget.rmse_size = rmse_size
+            if hasattr(widget, "visible"):
+                widget.visible = True
 
             attached = getattr(widget, "_layout_attached", False)
             if not attached:
@@ -3328,7 +3662,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         self._ensure_plot_dataset_indices()
         # Clear all overlays so deleted selections do not persist visually
         for plot in self.axes_list:
-            if hasattr(plot, 'clear_overlays'):
+            if self._is_plot_rendered(plot) and hasattr(plot, 'clear_overlays'):
                 plot.clear_overlays()
             if plot in self._selected_by_plot:
                 self._selected_by_plot[plot].clear()
@@ -3343,22 +3677,22 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             if plot_index >= len(self.axes_list) or dataset_index >= len(self.nep_result_data.datasets):
                 continue
             _dataset = self.nep_result_data.datasets[dataset_index]
-            plot=self.axes_list[plot_index]
+            plot = self.axes_list[plot_index]
+            rendered = self._is_plot_rendered(plot)
 
-
-            self._plot_dataset_on_axes(plot, _dataset, plot is self.current_axes)
+            if rendered:
+                self._plot_dataset_on_axes(plot, _dataset, plot is self.current_axes)
 
             # continue
-            if _dataset.group_array.num !=0:
+            if _dataset.group_array.num != 0:
                 if self.structure_index not in _dataset.group_array.now_data:
-                    self.structure_index=_dataset.group_array.now_data[0]
+                    self.structure_index = _dataset.group_array.now_data[0]
                     self.structureIndexChanged.emit(self.structure_index)
-
-            else:
+            elif rendered:
                 plot.set_current_point([], [])
 
             is_current_plot = plot is self.current_axes
-            if is_current_plot:
+            if rendered and is_current_plot:
                 self._apply_plot_annotations(plot, _dataset, True)
 
         # Restore reject highlights after a full replot.
@@ -3372,6 +3706,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         if self._search_highlight_indices:
             self.set_search_highlight(self._search_highlight_indices)
         self.viewMetaChanged.emit()
+        self.overlaysChanged.emit()
 
     def _refresh_current_axes_annotations(self):
         """Refresh labels and RMSE text after promoting a thumbnail to the main plot."""
@@ -3401,21 +3736,23 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             return
         self.plot_current_point(self.structure_index)
 
-    def plot_current_point(self,structure_index):
-        """Highlight the selected structure across all axes.
+    def plot_current_point(self, structure_index):
+        """Highlight the selected structure across all rendered axes.
         
         Parameters
         ----------
         structure_index : int
             Structure index to highlight.
         """
-        self.structure_index=structure_index
-        for plot in  self.axes_list :
-            dataset=self.get_axes_dataset(plot)
+        self.structure_index = structure_index
+        for plot in self.axes_list:
+            if not self._is_plot_rendered(plot):
+                continue
+            dataset = self.get_axes_dataset(plot)
             if dataset is None:
                 plot.set_current_point([], [])
                 continue
-            array_index=dataset.convert_index(structure_index)
+            array_index = dataset.convert_index(structure_index)
             if dataset.is_visible(array_index):
                 rows = dataset.all_data[array_index]
                 plot.set_current_point(
@@ -3423,6 +3760,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
                 )
             else:
                 plot.set_current_point([], [])
+        self.overlaysChanged.emit()
 
     def _overlay_cache_signature(self, dataset):
         data = getattr(dataset, "data", None)
@@ -3589,7 +3927,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
                 continue
             t0 = time.perf_counter()
             self._overlay_position_lookup(dataset)
-            if getattr(plot, "_scatter", None):
+            if self._is_plot_rendered(plot) and getattr(plot, "_scatter", None):
                 plot.set_overlay_positions("loaded", empty, color=Brushes.LoadedOverlay, size=overlay_size)
                 plot.set_overlay_positions("show", empty, color=Brushes.Show, size=overlay_size)
                 plot.set_overlay_positions("selected", empty, color=Brushes.Selected, size=overlay_size)
@@ -3793,7 +4131,8 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         total_overlay_ms = 0.0
         for plot in self.axes_list:
             plot_t0 = time.perf_counter()
-            if not plot._scatter and getattr(plot, "_preview_image", None) is None:
+            rendered = self._is_plot_rendered(plot)
+            if rendered and not plot._scatter and getattr(plot, "_preview_image", None) is None:
                 continue
             # init overlay sets for this plot
             if plot not in self._selected_by_plot:
@@ -3830,6 +4169,9 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
                 self._selected_by_plot[plot].update(idx_list)
                 dirty_layers.add("selected")
             sets_ms = _elapsed_ms(sets_t0)
+
+            if not rendered:
+                continue
 
             dataset = self.get_axes_dataset(plot)
             if dataset is None:
@@ -3900,6 +4242,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             overlay_ms=f"{total_overlay_ms:.3f}",
             total_ms=f"{_elapsed_ms(total_t0):.3f}",
         )
+        self.overlaysChanged.emit()
 
     def set_search_highlight(self, indices):
         """Replace the current search overlay on every result subplot."""
@@ -3907,6 +4250,8 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         wanted = set(self._search_highlight_indices)
         for plot in self.axes_list:
             self._show_by_plot[plot] = set(wanted)
+            if not self._is_plot_rendered(plot):
+                continue
             dataset = self.get_axes_dataset(plot)
             if dataset is None:
                 continue
@@ -3920,6 +4265,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
                 overlay_size = max(4, int(overlay_size * 0.65))
             positions = self._overlay_positions_for_indices(dataset, wanted)
             plot.set_overlay_positions("show", positions, color=Brushes.Show, size=overlay_size)
+        self.overlaysChanged.emit()
 
     def clear_search_highlight(self):
         """Clear only the search overlay, preserving selection and rejects."""
@@ -3927,11 +4273,14 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         empty = np.empty((0, 2), dtype=np.float32)
         for plot in self.axes_list:
             self._show_by_plot.setdefault(plot, set()).clear()
+            if not self._is_plot_rendered(plot):
+                continue
             overlay_size = Config.getint("widget", "vispy_marker_size", 6) or 6
             plot.set_overlay_positions("show", empty, color=Brushes.Show, size=overlay_size)
             preview_range = getattr(plot, "_preview_image_range", None)
             if preview_range is not None:
                 plot.set_overlay_image("show", None, *preview_range)
+        self.overlaysChanged.emit()
 
     def rebuild_selection_display(self):
         """Rebuild selected overlays from the current selection set."""
@@ -3951,6 +4300,8 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
                 self._loaded_by_plot[plot] = set()
             self._selected_by_plot[plot] = set(selected)
             self._loaded_by_plot[plot].difference_update(selected)
+            if not self._is_plot_rendered(plot):
+                continue
             size = overlay_size
             if not getattr(plot, "_full_detail", False):
                 size = max(3, int(size * 0.65))
@@ -3961,6 +4312,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
                 display_reject = reject_set - selected
                 reject_pos = self._overlay_positions_for_indices(dataset, display_reject)
                 plot.set_overlay_positions("reject", reject_pos, color=Brushes.Reject, size=size, symbol='x')
+        self.overlaysChanged.emit()
 
     def set_reject_highlight(self, structure_indices, enabled: bool) -> None:
         """Toggle the reject highlight overlay for the provided structure indices.
@@ -3981,7 +4333,8 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         indices = idx.tolist()
 
         for plot in self.axes_list:
-            if not getattr(plot, "_scatter", None) and getattr(plot, "_preview_image", None) is None:
+            rendered = self._is_plot_rendered(plot)
+            if rendered and not getattr(plot, "_scatter", None) and getattr(plot, "_preview_image", None) is None:
                 continue
             if plot not in self._reject_by_plot:
                 self._reject_by_plot[plot] = set()
@@ -3990,6 +4343,9 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
                 self._reject_by_plot[plot].update(indices)
             else:
                 self._reject_by_plot[plot].difference_update(indices)
+
+            if not rendered:
+                continue
 
             dataset = self.get_axes_dataset(plot)
             if dataset is None:
@@ -4018,6 +4374,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
                 size=overlay_size,
                 symbol="x",
             )
+        self.overlaysChanged.emit()
 
     def apply_overlay_groups(self, loaded_index, selected_index) -> None:
         """Apply read-only overlay coloring for a synthetic single-plot dataset."""
@@ -4039,6 +4396,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             self.update_scatter_color(sorted(loaded_ids), Brushes.LoadedOverlay)
         if selected_ids:
             self.update_scatter_color(sorted(selected_ids), Brushes.Selected)
+        self.overlaysChanged.emit()
 
 
     def select_point_from_polygon(self, polygon_xy, reverse):

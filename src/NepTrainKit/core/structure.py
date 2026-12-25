@@ -512,7 +512,9 @@ class Structure:
                  lattice: list[float]|npt.NDArray[np.float64],
                  atomic_properties:dict[str,npt.NDArray[Any]],
                  properties:list[dict[str,str]],
-                 additional_fields:dict[str,Any]  ):
+                 additional_fields:dict[str,Any],
+                 *,
+                 float_dtype: npt.DTypeLike | None = None):
         """Initialize a Structure instance.
 
         Parameters
@@ -525,11 +527,13 @@ class Structure:
             EXTXYZ Properties descriptors for per-atom arrays.
         additional_fields : dict[str, Any]
             Frame-level attributes (e.g., "energy", "pbc", "virial").
+        float_dtype : numpy.typing.DTypeLike, optional
+            Storage float dtype override to avoid repeated config lookups in batch loads.
         """
         super().__init__()
         self.properties = properties
-        float_dtype = get_storage_float_dtype()
-        self.lattice = np.asarray(lattice, dtype=float_dtype).reshape((3, 3))
+        storage_dtype = np.dtype(float_dtype) if float_dtype is not None else get_storage_float_dtype()
+        self.lattice = np.asarray(lattice, dtype=storage_dtype).reshape((3, 3))
         property_types = {prop["name"]: prop.get("type") for prop in self.properties}
         self.atomic_properties = {}
         for key, value in atomic_properties.items():
@@ -539,7 +543,7 @@ class Structure:
                 target_dtype = (
                     np.float64
                     if key in _PRECISE_MAGNETIC_FIELDS and arr.dtype == np.float64
-                    else float_dtype
+                    else storage_dtype
                 )
                 self.atomic_properties[key] = np.asarray(arr, dtype=target_dtype)
             elif ptype == "I":
@@ -556,15 +560,15 @@ class Structure:
                 ):
                     self.atomic_properties[key] = value
                 else:
-                    self.atomic_properties[key] = _normalize_float_field(value, float_dtype)
+                    self.atomic_properties[key] = _normalize_float_field(value, storage_dtype)
         self.additional_fields = {}
         for key, value in additional_fields.items():
             if key in {"energy", "energy_original"} and isinstance(value, (float, int, np.number)) and not isinstance(value, (bool, np.bool_)):
                 self.additional_fields[key] = float(np.float64(value))
             elif key in {"virial", "stress"} and value is not None:
-                self.additional_fields[key] = np.asarray(value, dtype=float_dtype).reshape(-1)
+                self.additional_fields[key] = np.asarray(value, dtype=storage_dtype).reshape(-1)
             else:
-                self.additional_fields[key] = _normalize_float_field(value, float_dtype)
+                self.additional_fields[key] = _normalize_float_field(value, storage_dtype)
         for energy_key in ("energy", "energy_original"):
             if (
                 energy_key in self.additional_fields
@@ -667,6 +671,7 @@ class Structure:
         >>> for structure in  Structure.iter_read_multiple(filename="train.xyz"):
         ...     print(structure)
         """
+        storage_dtype = get_storage_float_dtype()
         with open(filename, "r",encoding="utf8") as file:
             while True:
                 if cancel_event is not None and getattr(cancel_event, "is_set", None) and cancel_event.is_set():
@@ -692,7 +697,7 @@ class Structure:
                         break
                     structure_lines.append(line.rstrip())
 
-                yield Structure.parse_xyz(structure_lines)
+                yield Structure.parse_xyz(structure_lines, float_dtype=storage_dtype)
 
     @property
     def cell(self):
@@ -748,6 +753,55 @@ class Structure:
         gamma = _angle(a_vec, b_vec)
         return np.array([alpha, beta, gamma], dtype=np.float64)
 
+    def element_counts_dict(self) -> dict[str, int]:
+        """Return ``{symbol: count}`` without materializing string ``species`` arrays."""
+        ap = self.atomic_properties
+        if "species" not in ap:
+            sid = ap.get("species_id")
+            tmap = self.additional_fields.get("type_map") if hasattr(self, "additional_fields") else None
+            if sid is not None and tmap is not None:
+                sid_arr = sid.ravel() if isinstance(sid, np.ndarray) and sid.dtype.kind in ("i", "u") else np.asarray(sid, dtype=np.int64).ravel()
+                if sid_arr.size == 0:
+                    return {}
+                if len(tmap) > 0 and (sid_arr.dtype.kind == "u" or int(sid_arr.min()) >= 0) and int(sid_arr.max()) < len(tmap):
+                    counts = np.bincount(sid_arr, minlength=len(tmap))
+                    result: dict[str, int] = {}
+                    for idx, count in enumerate(counts):
+                        if count > 0:
+                            sym = str(tmap[idx])
+                            result[sym] = result.get(sym, 0) + int(count)
+                    return result
+        elems = self.elements
+        raw_counts = Counter(elems.tolist() if isinstance(elems, np.ndarray) else elems)
+        return {str(sym): int(count) for sym, count in raw_counts.items()}
+
+    def atomic_numbers_view(self, dtype: npt.DTypeLike = np.int16) -> npt.NDArray[Any]:
+        """Return atomic numbers as a 1D array without materializing string ``species``."""
+        target_dtype = np.dtype(dtype)
+        ap = self.atomic_properties
+        if "species" not in ap:
+            sid = ap.get("species_id")
+            tmap = self.additional_fields.get("type_map") if hasattr(self, "additional_fields") else None
+            if sid is not None and tmap is not None:
+                sid_arr = sid.ravel() if isinstance(sid, np.ndarray) and sid.dtype.kind in ("i", "u") else np.asarray(sid, dtype=np.int32).ravel()
+                if sid_arr.size == 0:
+                    return np.empty(0, dtype=target_dtype)
+                if len(tmap) > 0 and (sid_arr.dtype.kind == "u" or int(sid_arr.min()) >= 0) and int(sid_arr.max()) < len(tmap):
+                    map_arr = np.asarray(
+                        [atomic_numbers.get(str(sym), -1) for sym in tmap],
+                        dtype=np.int32,
+                    )
+                    nums = map_arr[sid_arr]
+                    if np.any(nums < 0):
+                        raise ValueError("A structure contains an unknown element.")
+                    return nums.astype(target_dtype, copy=False)
+        elems = self.elements
+        seq = elems.tolist() if isinstance(elems, np.ndarray) else elems
+        try:
+            return np.asarray([atomic_numbers[str(sym)] for sym in seq], dtype=target_dtype)
+        except KeyError as exc:
+            raise ValueError("A structure contains an unknown element.") from exc
+
     @property
     def numbers(self):
         """Atomic numbers of all atoms in the cell.
@@ -759,15 +813,15 @@ class Structure:
         """
         ap = self.atomic_properties
         # Fast path: map species_id -> atomic number using type_map
-        sid = ap.get("species_id")
-        tmap = self.additional_fields.get("type_map") if hasattr(self, "additional_fields") else None
-        if sid is not None and tmap is not None:
-            # Build per-structure mapping once
-            try:
-                map_arr = np.array([atomic_numbers[str(sym)] for sym in tmap], dtype=np.int32)
-                return map_arr[np.asarray(sid, dtype=np.int32)].flatten().tolist()
-            except Exception:
-                pass
+        if "species" not in ap:
+            sid = ap.get("species_id")
+            tmap = self.additional_fields.get("type_map") if hasattr(self, "additional_fields") else None
+            if sid is not None and tmap is not None:
+                try:
+                    map_arr = np.array([atomic_numbers[str(sym)] for sym in tmap], dtype=np.int32)
+                    return map_arr[np.asarray(sid, dtype=np.int32)].flatten().tolist()
+                except Exception:
+                    pass
         # Fallback: derive from string symbols
         return [atomic_numbers[element] for element in self.elements]
     @property
@@ -840,7 +894,7 @@ class Structure:
             z = atomic_numbers.get(sym, 999)
             return (1, z) if z != 999 else (2, sym)
 
-        cnt = Counter(self.elements)
+        cnt = self.element_counts_dict()
         count2 = dict(sorted(cnt.items(), key=lambda kv: priority(kv[0])))
         if sub:
             formula = ''.join(symb + ("<sub>" + str(n) + "</sub>" if n > 1 else '')
@@ -1217,7 +1271,12 @@ class Structure:
 
 
     @classmethod
-    def parse_xyz(cls, lines:list[str]|str)->Structure:
+    def parse_xyz(
+        cls,
+        lines: list[str] | str,
+        *,
+        float_dtype: npt.DTypeLike | None = None,
+    ) -> Structure:
         """
             Parse an extended XYZ block into a Structure instance.
 
@@ -1226,6 +1285,8 @@ class Structure:
             lines : list[str] or str
                 Raw XYZ content.  If a single string is provided it is split on
                 newlines internally.
+            float_dtype : numpy.typing.DTypeLike, optional
+                Storage float dtype override for batch parsing.
 
             Returns
             -------
@@ -1243,6 +1304,7 @@ class Structure:
             >>> struct.num_atoms
             2
             """
+        storage_dtype = np.dtype(float_dtype) if float_dtype is not None else get_storage_float_dtype()
         if isinstance(lines, str):
             lines = lines.strip().splitlines()
         if len(lines) < 2:
@@ -1261,7 +1323,10 @@ class Structure:
 
         # Parse the second line (global properties)
         global_properties = lines[1].strip()
-        lattice, properties, additional_fields = cls._parse_global_properties(global_properties)
+        lattice, properties, additional_fields = cls._parse_global_properties(
+            global_properties,
+            float_dtype=storage_dtype,
+        )
         if lattice is None or len(lattice) != 9 or not np.all(np.isfinite(lattice)):
             raise ValueError("EXTXYZ Lattice must contain exactly nine finite values.")
         cls._validate_extxyz_properties(properties)
@@ -1289,7 +1354,7 @@ class Structure:
 
             elif prop["type"] == "R":
                 try:
-                    _info = _info.astype(get_storage_float_dtype())
+                    _info = _info.astype(storage_dtype)
                 except (TypeError, ValueError) as exc:
                     raise ValueError(
                         f"EXTXYZ property {prop['name']!r} contains a non-numeric value."
@@ -1324,10 +1389,22 @@ class Structure:
         )
 
         # return
-        return cls(lattice, atomic_properties, properties, additional_fields)
+        return cls(
+            lattice,
+            atomic_properties,
+            properties,
+            additional_fields,
+            float_dtype=storage_dtype,
+        )
 
     @classmethod
-    def _parse_global_properties(cls, line:str)->tuple[list[float],list[dict[str,Any]],dict[str,Any]]:
+    def _parse_global_properties(
+        cls,
+        line: str,
+        *,
+        float_dtype: npt.DTypeLike | None = None,
+    ) -> tuple[list[float], list[dict[str, Any]], dict[str, Any]]:
+        storage_dtype = np.dtype(float_dtype) if float_dtype is not None else get_storage_float_dtype()
         properties = []
         lattice = None
         additional_fields = {}
@@ -1352,7 +1429,7 @@ class Structure:
                 if key in {"energy", "energy_original"} and isinstance(value, (float, int, np.number)):
                     value = float(np.float64(value))
                 if key =="virial" or key =="stress":
-                    value = np.array(str(value).split(), dtype=get_storage_float_dtype())
+                    value = np.array(str(value).split(), dtype=storage_dtype)
                 additional_fields[key] = value
                 # print(additional_fields)
         return lattice, properties, additional_fields
@@ -1535,6 +1612,7 @@ class Structure:
         """
         # data_to_process = []
         structures = []
+        storage_dtype = get_storage_float_dtype()
 
         with open(filename, "r",encoding="utf8") as file:
             while True:
@@ -1552,7 +1630,7 @@ class Structure:
                         break
                     structure_lines.append(line.rstrip())
 
-                structure = cls.parse_xyz(structure_lines)
+                structure = cls.parse_xyz(structure_lines, float_dtype=storage_dtype)
                 structures.append(structure)
                 del structure_lines
 
@@ -1586,7 +1664,8 @@ class Structure:
             return Structure.read_multiple(filename)
         results = []
         workers = -1 if max_workers is None else int(max_workers)
-        float64 = get_storage_float_dtype() == np.float64
+        storage_dtype = get_storage_float_dtype()
+        float64 = storage_dtype == np.float64
         # Prefer numeric species IDs to avoid constructing many Python strings up front.
         # Respect an existing env setting without mutating process-global os.environ.
         if "NEPKIT_FASTXYZ_SPECIES_MODE" in _os.environ:
@@ -1609,6 +1688,9 @@ class Structure:
                     return Structure.read_multiple(filename)
 
         default_config_type = Config.get("widget", "default_config_type", "neptrainkit")
+        prop_dict_cache: dict[tuple[str, str, int], dict[str, Any]] = {}
+        prop_schema_cache: dict[tuple[tuple[str, str, int], ...], tuple[dict[str, Any], ...]] = {}
+        validated_type_maps: set[tuple[str, ...]] = set()
         for fr in frames:
             if cancel_event is not None and getattr(cancel_event, "is_set", None) and cancel_event.is_set():
                 return []
@@ -1616,13 +1698,34 @@ class Structure:
             additional_fields = fr.get("additional_fields", {})
             if "Config_type" not in additional_fields.keys():
                 additional_fields["Config_type"] = default_config_type
-            cls._validate_native_extxyz_species(ap, additional_fields)
+            if "species" not in ap:
+                tmap_key = tuple(str(symbol) for symbol in additional_fields.get("type_map", ()))
+                if tmap_key not in validated_type_maps:
+                    cls._validate_native_extxyz_species(ap, additional_fields)
+                    validated_type_maps.add(tmap_key)
+            else:
+                cls._validate_native_extxyz_species(ap, additional_fields)
+
+            raw_props = fr.get("properties", [])
+            schema_key = tuple((p["name"], p["type"], int(p["count"])) for p in raw_props)
+            interned_schema = prop_schema_cache.get(schema_key)
+            if interned_schema is None:
+                interned_items = []
+                for item_key in schema_key:
+                    prop_dict = prop_dict_cache.get(item_key)
+                    if prop_dict is None:
+                        prop_dict = {"name": item_key[0], "type": item_key[1], "count": item_key[2]}
+                        prop_dict_cache[item_key] = prop_dict
+                    interned_items.append(prop_dict)
+                interned_schema = tuple(interned_items)
+                prop_schema_cache[schema_key] = interned_schema
 
             results.append(cls(
                 lattice=fr.get("lattice"),
                 atomic_properties=ap,
-                properties=fr.get("properties", []),
+                properties=list(interned_schema),
                 additional_fields=additional_fields,
+                float_dtype=storage_dtype,
             ))
         return results
 
@@ -1643,21 +1746,24 @@ class Structure:
 
         if atomic_float_digits is None:
             atomic_float_digits = get_export_significant_digits()
+        default_digits = max(6, min(17, int(atomic_float_digits)))
+        default_float_fmt = f"{{:.{default_digits}g}}"
         precise_magnetic_fields = {
             key for key in ("spin", "mforce", "force_mag")
             if key in self.atomic_properties and self.atomic_properties[key].dtype == np.float64
         }
 
-        # Write number of atoms
-        file.write(f"{self.num_atoms}\n")
+        num_atoms = self.num_atoms
+        filter_set = set(self.filter_list)
+        active_props = [p for p in self.properties if p["name"] not in filter_set]
 
-        # Write global properties
+        # Write number of atoms and global properties
         global_line = []
         if self.lattice.size!=0:
             lattice_text = _format_float64_values(self.cell.flatten())
             global_line.append(f'Lattice="{lattice_text}"')
 
-        props = ":".join(f"{p['name']}:{p['type']}:{p['count']}" for p in self.properties if p["name"] not in self.filter_list)
+        props = ":".join(f"{p['name']}:{p['type']}:{p['count']}" for p in active_props)
         global_line.append(f"Properties={props}")
         seen_keys: set[str] = set()
         raw_exact_keys = {
@@ -1674,35 +1780,61 @@ class Structure:
             if pair is not None:
                 global_line.append(pair)
                 seen_keys.add(clean_key)
-        file.write(" ".join(global_line) + "\n")
+        file.write(f"{num_atoms}\n{' '.join(global_line)}\n")
 
-        for row in range(self.num_atoms):
-            line = ""
-            for prop  in self.properties :
-                pname = prop["name"]
-                ptype = prop["type"]
-                if pname in self.filter_list:
-                    continue
-                # Special-case: species may be represented as species_id for fast path
-                if pname == 'species' and 'species' not in self.atomic_properties and 'species_id' in self.atomic_properties:
-                    sid = int(self.atomic_properties['species_id'][row])
-                    type_map = self.additional_fields.get('type_map', [])
-                    sym = type_map[sid] if 0 <= sid < len(type_map) else 'X'
-                    values = [sym]
+        if num_atoms == 0:
+            return
+        if not active_props:
+            file.write("\n" * num_atoms)
+            return
+
+        flat_cols: list[list[Any]] = []
+        col_fmts: list[str] = []
+        ap = self.atomic_properties
+        for prop in active_props:
+            pname = prop["name"]
+            ptype = prop["type"]
+            count = int(prop["count"])
+            # Special-case: species may be represented as species_id for fast path
+            if pname == "species" and "species" not in ap and "species_id" in ap:
+                sid_list = np.asarray(ap["species_id"]).reshape(-1).tolist()
+                type_map = self.additional_fields.get("type_map", [])
+                tmap_str = [f"{x}" for x in type_map]
+                tmap_len = len(tmap_str)
+                flat_cols.append([tmap_str[s] if 0 <= s < tmap_len else "X" for s in sid_list])
+                col_fmts.append("{}")
+                continue
+
+            if ptype == "R":
+                arr_f64 = np.asarray(ap[pname], dtype=np.float64).reshape(num_atoms, count)
+                col_fmt = "{:.17g}" if pname in precise_magnetic_fields else default_float_fmt
+                if count == 1:
+                    flat_cols.append(arr_f64[:, 0].tolist())
+                    col_fmts.append(col_fmt)
                 else:
-                    if prop["count"] == 1:
-                        values=[self.atomic_properties[pname][row]]
+                    flat_cols.extend(arr_f64.T.tolist())
+                    col_fmts.extend([col_fmt] * count)
+            else:
+                arr = np.asarray(ap[pname])
+                if count == 1:
+                    if arr.ndim == 1:
+                        vals = [f"{x}" for x in arr] if arr.dtype.kind == "f" else arr.tolist()
                     else:
-                        values= self.atomic_properties[pname][row, :]
-
-                if ptype == 'S':
-                    line += " ".join([f"{x}" for x in values]) + " "
-                elif ptype == 'R':
-                    digits = 17 if pname in precise_magnetic_fields else atomic_float_digits
-                    line += _format_atomic_float_values(values, digits) + " "
+                        vals = [f"{arr[r]}" for r in range(num_atoms)]
+                    flat_cols.append(vals)
+                    col_fmts.append("{}")
                 else:
-                    line += " ".join([f"{x}" for x in values]) + " "
-            file.write(line.strip() + "\n")
+                    arr_2d = arr.reshape(num_atoms, count)
+                    if arr_2d.dtype.kind == "f":
+                        for col_idx in range(count):
+                            flat_cols.append([f"{x}" for x in arr_2d[:, col_idx]])
+                    else:
+                        flat_cols.extend(arr_2d.T.tolist())
+                    col_fmts.extend(["{}"] * count)
+
+        row_fmt = " ".join(col_fmts)
+        body = "\n".join(map(str.strip, map(row_fmt.format, *flat_cols))) + "\n"
+        file.write(body)
 
     def get_all_distances(self):
         """Compute all-pairs distances using periodic minimum image.
@@ -2358,6 +2490,7 @@ def _load_npy_structure(folder: PathLike, base_root: Path | None = None, cancel_
     sets = sorted(folder_path.glob('set.*'))
     if not sets:
         raise ValueError(f"DeepMD dataset {folder_path} contains no set.* directories.")
+    storage_dtype = get_storage_float_dtype()
     dataset_dict: dict[str, list[np.ndarray]] = {}
     for set_path in sets:
         if cancel_event is not None and getattr(cancel_event, 'is_set', None) and cancel_event.is_set():
@@ -2368,7 +2501,7 @@ def _load_npy_structure(folder: PathLike, base_root: Path | None = None, cancel_
             key = data_path.stem
             data = np.load(data_path)
             if isinstance(data, np.ndarray) and data.dtype.kind == "f":
-                data = data.astype(get_storage_float_dtype(), copy=False)
+                data = data.astype(storage_dtype, copy=False)
             # Normalise each set before concatenation. C order keeps each atom's
             # components together: [atom0_x, atom0_y, atom0_z, atom1_x, ...],
             # including when the source .npy uses Fortran-contiguous storage.
@@ -2527,6 +2660,7 @@ def _load_npy_structure(folder: PathLike, base_root: Path | None = None, cancel_
             atomic_properties=info,
             properties=properties,
             additional_fields=additional_fields,
+            float_dtype=storage_dtype,
         )
         structures.append(structure)
     return structures
@@ -2679,6 +2813,11 @@ def write_structures_extxyz_atomic(
 ) -> None:
     """Write EXTXYZ frames without exposing a partially written destination."""
     target = as_path(destination)
+    resolved_digits = (
+        get_export_significant_digits()
+        if atomic_float_digits is None
+        else atomic_float_digits
+    )
     temporary_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -2693,7 +2832,7 @@ def write_structures_extxyz_atomic(
             for structure in structures:
                 structure.write(
                     handle,
-                    atomic_float_digits=atomic_float_digits,
+                    atomic_float_digits=resolved_digits,
                 )
             handle.flush()
             os.fsync(handle.fileno())

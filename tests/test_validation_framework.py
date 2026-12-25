@@ -930,3 +930,93 @@ def test_garbage_collection_ignores_foreign_files_in_objects(make_service):
     assert all(name != stray.name for name, _ in service.library.iter_objects())
     assert service.collect_garbage(dry_run=False)["objects"] == 0
     assert stray.exists()
+
+
+def test_run_suite_reuses_predictor_across_sets_and_closes_once(make_service, model_file, tmp_path):
+    service = make_service()
+    model = service.capture_model(model_file)
+    s1 = _import(service, tmp_path, efv_frames(2), "efv1")
+    s2 = _import(service, tmp_path, efv_frames(3), "efv2")
+    s3 = _import(service, tmp_path, eos_frames(), "eos1", protocol="eos")
+    suite = service.create_suite("MultiSet", [s1["id"], s2["id"], s3["id"]])
+
+    created: list[FakePredictor] = []
+
+    def counting_factory(*_args):
+        pred = FakePredictor()
+        pred.close_count = 0
+        orig_close = pred.close
+
+        def tracked_close():
+            pred.close_count += 1
+            orig_close()
+
+        pred.close = tracked_close
+        created.append(pred)
+        return pred
+
+    service.predictor_factory = counting_factory
+    FakePredictor.calls = 0
+    runs = service.run_suite(model["id"], suite["id"])
+    assert len(runs) == 3 and all(r["status"] == "succeeded" for r in runs)
+    assert len(created) == 1
+    assert FakePredictor.calls == 3
+    assert created[0].closed and created[0].close_count == 1
+
+    # Unexpected evaluation failure inside a session closes and evicts the broken predictor
+    fail_once = {"flag": True}
+
+    class FlakyPredictor(FakePredictor):
+        def predict(self, frames):
+            if fail_once["flag"]:
+                fail_once["flag"] = False
+                raise RuntimeError("transient gpu error")
+            return super().predict(frames)
+
+    flaky_created: list[FlakyPredictor] = []
+    service.predictor_factory = lambda *_: flaky_created.append(FlakyPredictor()) or flaky_created[-1]
+    flaky_runs = service.run_suite(model["id"], suite["id"], force=True)
+    assert flaky_runs[0]["status"] == "failed"
+    assert flaky_runs[1]["status"] == "succeeded"
+    assert flaky_runs[2]["status"] == "succeeded"
+    assert len(flaky_created) == 2
+    assert all(p.closed for p in flaky_created)
+
+
+def test_default_nep_cache_hit_skips_predictor_allocation(tmp_path, monkeypatch):
+    from NepTrainKit.core.validation import adapters as adapters_module
+
+    service = ValidationService(Library(tmp_path / "lib"), backend="cpu")
+    model = service.capture_model(DATA / "nep.txt")
+    s1 = _import(service, tmp_path, efv_frames(2), "efv_cached")
+    s2 = _import(service, tmp_path, eos_frames(), "eos_cached", protocol="eos")
+    suite = service.create_suite("CachedSuite", [s1["id"], s2["id"]])
+
+    allocations = 0
+
+    def fake_create_predictor(self, model_path, backend):
+        nonlocal allocations
+        allocations += 1
+        pred = FakePredictor()
+        pred.backend = "cpu"
+        return pred
+
+    monkeypatch.setattr(adapters_module.NepModelAdapter, "create_predictor", fake_create_predictor)
+
+    first_runs = service.run_suite(model["id"], suite["id"])
+    assert all(r["status"] == "succeeded" for r in first_runs)
+    assert allocations == 1
+
+    # Subsequent single evaluate and full run_suite hit cache with ZERO predictor allocations
+    hit = service.evaluate(model["id"], s1["id"])
+    assert hit["id"] == first_runs[0]["id"]
+    assert allocations == 1
+
+    second_runs = service.run_suite(model["id"], suite["id"])
+    assert [r["id"] for r in second_runs] == [r["id"] for r in first_runs]
+    assert allocations == 1
+
+    # force=True still allocates and re-evaluates cleanly
+    forced = service.evaluate(model["id"], s1["id"], force=True)
+    assert forced["id"] != first_runs[0]["id"]
+    assert allocations == 2

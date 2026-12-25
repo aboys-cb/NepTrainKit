@@ -49,7 +49,14 @@ from .label import ProcessLabel
 
 def snapshot_card_dataset(dataset):
     """Copy arrays and nested info without retaining a live ASE calculator."""
-    return deepcopy([atoms.copy() for atoms in dataset])
+    snapshots = []
+    for atoms in dataset:
+        atoms_copy = atoms.copy()
+        info = getattr(atoms, "info", None)
+        if info is not None:
+            atoms_copy.info = deepcopy(info) if info else {}
+        snapshots.append(atoms_copy)
+    return snapshots
 
 
 def write_card_dataset(file, dataset, **kwargs):

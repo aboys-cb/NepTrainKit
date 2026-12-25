@@ -71,6 +71,7 @@ class DataBase:
         self._active_mask = np.ones(len(self._data), dtype=bool)
         self._history: list[npt.NDArray[np.int_]] = []
         self._version = 0
+        self._content_version = 0
 
     @property
     def version(self) -> int:
@@ -80,6 +81,7 @@ class DataBase:
     def touch(self) -> None:
         """Invalidate derived data after an in-place content edit."""
         self._version += 1
+        self._content_version += 1
 
     @property
     def mask_array(self) -> npt.NDArray[np.bool_]:
@@ -179,19 +181,28 @@ class NepData:
         """Initialise dataset values and grouping arrays."""
         data = np.asarray(data_list)
         self.data = DataBase(data)
+        self._group_identity_len: int | None = None
+        self._group_offsets: npt.NDArray[np.int64] | None = None
         if index_list is None:
             if isinstance(group_list, int):
                 group = np.arange(data.shape[0], dtype=np.uint32)
+                self._group_identity_len = int(data.shape[0])
             else:
                 counts = np.asarray(group_list, dtype=np.int64)
                 if counts.ndim != 1:
                     raise ValueError("group_list must be one dimensional")
                 group = np.arange(len(counts), dtype=np.uint32).repeat(counts)
+                offsets = np.empty(len(counts) + 1, dtype=np.int64)
+                offsets[0] = 0
+                np.cumsum(counts, out=offsets[1:])
+                self._group_offsets = offsets
         else:
             group = np.asarray(index_list, dtype=np.uint32)
             if not isinstance(group_list, int):
                 group = group.repeat(group_list)
         self.group_array = DataBase(group)
+        self._group_backing_ref = group
+        self._group_content_version = self.group_array._content_version
         self._has_atom_groups = not isinstance(group_list, int)
         for key, value in kwargs.items():
             setattr(self, key, value)
@@ -236,11 +247,92 @@ class NepData:
 
     def convert_index(self, index_list: Sequence[int] | npt.NDArray[np.number] | int) -> npt.NDArray[np.int32]:
         """Translate original structure indices to positions in the dataset."""
+        backing = self.group_array.all_data
+        fast_valid = (
+            backing is getattr(self, "_group_backing_ref", None)
+            and getattr(self.group_array, "_content_version", 0)
+            == getattr(self, "_group_content_version", 0)
+        )
         if isinstance(index_list, (int, np.number)):
-            index_array = np.array([int(index_list)], dtype=np.int64)
-        else:
-            index_array = np.asarray(index_list, dtype=np.int64)
-        mask = np.isin(self.group_array.all_data, index_array)
+            raw_idx = int(index_list)
+            if fast_valid:
+                identity_len = getattr(self, "_group_identity_len", None)
+                if identity_len is not None:
+                    if 0 <= raw_idx < identity_len:
+                        if int(backing[raw_idx]) == raw_idx:
+                            return np.array([raw_idx], dtype=np.int32)
+                        self._group_backing_ref = None
+                    else:
+                        return np.empty(0, dtype=np.int32)
+                else:
+                    offsets = getattr(self, "_group_offsets", None)
+                    if offsets is not None:
+                        n_groups = offsets.shape[0] - 1
+                        if 0 <= raw_idx < n_groups:
+                            start = int(offsets[raw_idx])
+                            stop = int(offsets[raw_idx + 1])
+                            if start == stop:
+                                return np.empty(0, dtype=np.int32)
+                            if int(backing[start]) == raw_idx and int(backing[stop - 1]) == raw_idx:
+                                return np.arange(start, stop, dtype=np.int32)
+                            self._group_backing_ref = None
+                        else:
+                            return np.empty(0, dtype=np.int32)
+            index_array = np.array([raw_idx], dtype=np.int64)
+            mask = np.isin(backing, index_array)
+            return np.nonzero(mask)[0].astype(np.int32)
+
+        index_array = np.asarray(index_list, dtype=np.int64).ravel()
+        if index_array.size == 0:
+            return np.empty(0, dtype=np.int32)
+
+        if fast_valid:
+            identity_len = getattr(self, "_group_identity_len", None)
+            if identity_len is not None:
+                valid = index_array[(index_array >= 0) & (index_array < identity_len)]
+                if valid.size == 0:
+                    return np.empty(0, dtype=np.int32)
+                if valid.size > 1:
+                    valid = np.unique(valid)
+                if np.array_equal(backing[valid], valid.astype(backing.dtype, copy=False)):
+                    return valid.astype(np.int32, copy=False)
+                self._group_backing_ref = None
+            else:
+                offsets = getattr(self, "_group_offsets", None)
+                if offsets is not None:
+                    n_groups = offsets.shape[0] - 1
+                    valid = index_array[(index_array >= 0) & (index_array < n_groups)]
+                    if valid.size == 0:
+                        return np.empty(0, dtype=np.int32)
+                    if valid.size > 1:
+                        valid = np.unique(valid)
+                    starts = offsets[valid]
+                    stops = offsets[valid + 1]
+                    lengths = stops - starts
+                    nonempty = lengths > 0
+                    if not np.any(nonempty):
+                        return np.empty(0, dtype=np.int32)
+                    starts = starts[nonempty]
+                    stops = stops[nonempty]
+                    lengths = lengths[nonempty]
+                    valid_ne = valid[nonempty]
+                    expected_u = valid_ne.astype(backing.dtype, copy=False)
+                    if (
+                        np.array_equal(backing[starts], expected_u)
+                        and np.array_equal(backing[stops - 1], expected_u)
+                    ):
+                        if starts.size == 1:
+                            return np.arange(int(starts[0]), int(stops[0]), dtype=np.int32)
+                        total = int(np.sum(lengths))
+                        out = np.ones(total, dtype=np.int64)
+                        out[0] = starts[0]
+                        run_starts = np.cumsum(lengths[:-1])
+                        out[run_starts] = starts[1:] - stops[:-1] + 1
+                        np.cumsum(out, out=out)
+                        return out.astype(np.int32, copy=False)
+                    self._group_backing_ref = None
+
+        mask = np.isin(backing, index_array)
         return np.nonzero(mask)[0].astype(np.int32)
 
     def remove(self, remove_index: Sequence[int] | int) -> None:
@@ -508,11 +600,19 @@ class StructureData(NepData):
                 except Exception:
                     pass
                 try:
-                    counts = Counter(
-                        self._normalise_element_symbol(str(elem)) for elem in getattr(structure, "elements")
-                    )
+                    element_counts_fn = getattr(structure, "element_counts_dict", None)
+                    if callable(element_counts_fn):
+                        counts: dict[str, int] = {}
+                        for elem, cnt in element_counts_fn().items():
+                            norm = self._normalise_element_symbol(str(elem))
+                            if norm:
+                                counts[norm] = counts.get(norm, 0) + int(cnt)
+                    else:
+                        counts = Counter(
+                            self._normalise_element_symbol(str(elem)) for elem in getattr(structure, "elements")
+                        )
                 except Exception:
-                    counts = Counter()
+                    counts = {}
                 for elem, count in counts.items():
                     elem = str(elem or "").strip()
                     if elem:
@@ -653,7 +753,11 @@ class StructureData(NepData):
             words: list[str] = []
             for structure in self.now_data:
                 try:
-                    words.extend(sorted(set(map(str, structure.elements))))
+                    element_counts_fn = getattr(structure, "element_counts_dict", None)
+                    if callable(element_counts_fn):
+                        words.extend(sorted(element_counts_fn().keys()))
+                    else:
+                        words.extend(sorted(set(map(str, structure.elements))))
                 except Exception:
                     continue
             return words

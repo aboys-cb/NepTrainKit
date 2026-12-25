@@ -2096,5 +2096,95 @@ def test_calc_dft_d3_connects_before_start_blocks_reentry_and_discards_replaced_
     assert widget._dft_d3_task is None
 
 
+def test_nep_data_convert_index_identity_csr_fast_paths_and_fallback(monkeypatch):
+    import NepTrainKit.core.io.selection as selection_module
+    from NepTrainKit.core.io.selection import DataBase, NepData
+
+    def forbid_isin(*_args, **_kwargs):
+        raise AssertionError("np.isin must not run on identity/CSR fast paths")
+
+    # 1. Identity 1-to-1 group_list=1
+    identity = NepData(np.arange(10, dtype=np.float32).reshape(5, 2), group_list=1)
+    with monkeypatch.context() as mp:
+        mp.setattr(selection_module.np, "isin", forbid_isin)
+        np.testing.assert_array_equal(identity.convert_index(2), np.array([2], dtype=np.int32))
+        np.testing.assert_array_equal(identity.convert_index(99), np.array([], dtype=np.int32))
+        np.testing.assert_array_equal(
+            identity.convert_index([4, 1, 4, -2, 8]),
+            np.array([1, 4], dtype=np.int32),
+        )
+        np.testing.assert_array_equal(identity.convert_index([]), np.array([], dtype=np.int32))
+        identity.remove([1, 3])
+        np.testing.assert_array_equal(identity.convert_index([3, 1]), np.array([1, 3], dtype=np.int32))
+        identity.revoke()
+        assert identity.convert_index(0).dtype == np.int32
+
+    # 2. Contiguous per-structure CSR counts including a zero-atom entry
+    counts = [3, 0, 5, 2]
+    grouped = NepData(np.zeros((sum(counts), 2), dtype=np.float32), group_list=counts)
+    with monkeypatch.context() as mp:
+        mp.setattr(selection_module.np, "isin", forbid_isin)
+        np.testing.assert_array_equal(grouped.convert_index(0), np.array([0, 1, 2], dtype=np.int32))
+        np.testing.assert_array_equal(grouped.convert_index(1), np.array([], dtype=np.int32))
+        np.testing.assert_array_equal(grouped.convert_index(2), np.array([3, 4, 5, 6, 7], dtype=np.int32))
+        np.testing.assert_array_equal(
+            grouped.convert_index([3, 1, 0, 3, -1, 10]),
+            np.array([0, 1, 2, 8, 9], dtype=np.int32),
+        )
+        np.testing.assert_array_equal(grouped.convert_index([1]), np.array([], dtype=np.int32))
+        grouped.remove([2])
+        np.testing.assert_array_equal(grouped.convert_index(2), np.array([3, 4, 5, 6, 7], dtype=np.int32))
+
+    # 3. Fallback when custom non-monotonic index_list is provided
+    custom = NepData(np.zeros((4, 2), dtype=np.float32), index_list=[2, 0, 2, 1])
+    np.testing.assert_array_equal(custom.convert_index(2), np.array([0, 2], dtype=np.int32))
+
+    # 4. Fallback when group_array is mutated (with touch or direct in-place edit) or replaced
+    grouped.group_array.all_data[0] = 3
+    grouped.group_array.touch()
+    np.testing.assert_array_equal(grouped.convert_index(3), np.array([0, 8, 9], dtype=np.int32))
+
+    identity2 = NepData(np.zeros((4, 2), dtype=np.float32), group_list=1)
+    identity2.group_array.all_data[2] = 0
+    np.testing.assert_array_equal(identity2.convert_index(2), np.array([], dtype=np.int32))
+    np.testing.assert_array_equal(identity2.convert_index(0), np.array([0, 2], dtype=np.int32))
+
+    identity3 = NepData(np.zeros((3, 2), dtype=np.float32), group_list=1)
+    identity3.group_array = DataBase(np.array([5, 5, 1], dtype=np.uint32))
+    np.testing.assert_array_equal(identity3.convert_index(5), np.array([0, 1], dtype=np.int32))
+
+
+def test_snapshot_card_dataset_single_pass_clones_arrays_and_nested_info():
+    from ase.build import bulk
+    from ase.calculators.singlepoint import SinglePointCalculator
+    from NepTrainKit.ui.widgets.card_widget import snapshot_card_dataset
+
+    atoms = bulk("Fe", "bcc", a=2.86).repeat((2, 1, 1))
+    atoms.info["nested"] = {"tags": ["a", "b"], "meta": {"step": 1}}
+    atoms.calc = SinglePointCalculator(atoms, energy=-10.0)
+
+    copy_calls = 0
+    real_copy = atoms.copy
+
+    def tracked_copy():
+        nonlocal copy_calls
+        copy_calls += 1
+        return real_copy()
+
+    atoms.copy = tracked_copy
+    with patch("NepTrainKit.ui.widgets.card_widget.deepcopy", wraps=__import__("copy").deepcopy) as dc_mock:
+        cloned = snapshot_card_dataset([atoms])
+
+    assert copy_calls == 1
+    assert dc_mock.call_count == 1
+    assert dc_mock.call_args.args[0] is atoms.info
+    assert len(cloned) == 1
+    assert cloned[0].calc is None
+    assert not np.shares_memory(cloned[0].positions, atoms.positions)
+    cloned[0].positions[0, 0] += 10.0
+    cloned[0].info["nested"]["tags"].append("c")
+    assert atoms.info["nested"]["tags"] == ["a", "b"]
+
+
 if __name__ == "__main__":
     unittest.main()

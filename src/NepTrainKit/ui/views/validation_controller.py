@@ -13,6 +13,7 @@ extraction (``tools/update_translations.py``) and translation audits
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
 import sys
 import time
@@ -360,12 +361,19 @@ class ValidationController:
     def service(self) -> ValidationService:
         if self.host._service is not None:
             return self.host._service
+        from NepTrainKit.core.types import get_configured_nep_backend
         from NepTrainKit.core.validation.library import get_library
 
         library = get_library()
+        configured_backend = get_configured_nep_backend().value
         cached = getattr(self.host, "_session_service", None)
         if cached is None or cached.library.root != library.root:
-            self.host._session_service = ValidationService(library=library)
+            self.host._session_service = ValidationService(
+                library=library,
+                backend=configured_backend,
+            )
+        elif self.host._run_task is None:
+            cached.backend = configured_backend
         return self.host._session_service
 
     def view_service(self) -> ValidationService | None:
@@ -1690,20 +1698,22 @@ class ValidationController:
                 options["force"] = True
             if cache_directory is not None:
                 options["cache_directory"] = cache_directory
-            for model_id, set_id in jobs:
-                if task.isInterruptionRequested():
-                    break
-                try:
-                    digest = host._run_hashes[model_id]
-                    if not digest:
-                        raise ModelRemovedDuringValidation()
-                    run = service.evaluate(
-                        model_id, set_id, expected_model_hash=digest, **options
-                    )
-                except ModelRemovedDuringValidation as error:
-                    run = {"status": "failed", "error": str(error), "retryable": False}
-                host._run_records.append(((model_id, set_id), run))
-                yield run
+            session_ctx = getattr(service, "predictor_session", None)
+            with session_ctx() if callable(session_ctx) else nullcontext():
+                for model_id, set_id in jobs:
+                    if task.isInterruptionRequested():
+                        break
+                    try:
+                        digest = host._run_hashes[model_id]
+                        if not digest:
+                            raise ModelRemovedDuringValidation()
+                        run = service.evaluate(
+                            model_id, set_id, expected_model_hash=digest, **options
+                        )
+                    except ModelRemovedDuringValidation as error:
+                        run = {"status": "failed", "error": str(error), "retryable": False}
+                    host._run_records.append(((model_id, set_id), run))
+                    yield run
 
         # Completion of a worker is not a successful scientific evaluation.
         task = BackgroundTask(host, show_tip=False, title=_tr("Running validation"))

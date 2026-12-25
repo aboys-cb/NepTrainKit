@@ -172,3 +172,73 @@ def test_incremental_fps_with_r2_delegates_to_native_trace_and_matches_fallback(
     )
     assert len(min_dist_idx) == len(set(min_dist_idx))
     assert 0.0 <= min_dist_r2 <= 1.0
+
+
+def test_chemical_sro_feature_row_uses_native_magnetism_and_matches_fallback(monkeypatch):
+    from ase import Atoms
+    from ase.build import bulk
+    import NepTrainKit.core.io.sampling_features as sf
+
+    if sf._native_magnetism is None or not hasattr(
+        sf._native_magnetism, "analyze_shell_sro_and_magnetism"
+    ):
+        pytest.skip("native magnetism module is unavailable")
+
+    # Periodic B2-like Fe-Cr alloy: 1NN is Fe-Cr, 2NN is Fe-Fe / Cr-Cr
+    periodic = bulk("Fe", "bcc", a=2.86, cubic=True).repeat((2, 2, 2))
+    frac = periodic.get_scaled_positions()
+    is_body = np.all(np.isclose((frac * 2.0) % 1.0, 0.5, atol=1e-3), axis=1)
+    periodic.set_chemical_symbols(["Cr" if b else "Fe" for b in is_body])
+    symbols = np.asarray(periodic.get_chemical_symbols())
+    unique_symbols = sorted(set(symbols.tolist()))
+
+    native_calls = 0
+    real_native = sf._native_magnetism.analyze_shell_sro_and_magnetism
+
+    def spy_native(*args, **kwargs):
+        nonlocal native_calls
+        native_calls += 1
+        return real_native(*args, **kwargs)
+
+    monkeypatch.setattr(sf._native_magnetism, "analyze_shell_sro_and_magnetism", spy_native)
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            sf,
+            "detect_neighbor_shells",
+            lambda *_a, **_k: (_ for _ in ()).throw(
+                AssertionError("detect_neighbor_shells must not run for periodic native SRO")
+            ),
+        )
+        native_row = sf._chemical_sro_feature_row(periodic, symbols, unique_symbols)
+
+    assert native_calls == 1
+    assert "input_chemical_sro:Cr-Fe" in native_row
+    native_vec = native_row["input_chemical_sro:Cr-Fe"]
+    assert native_vec.shape == (12,)
+    assert native_vec.dtype == np.float64
+
+    with monkeypatch.context() as mp:
+        mp.setattr(sf, "_native_magnetism", None)
+        py_row = sf._chemical_sro_feature_row(periodic, symbols, unique_symbols)
+    py_vec = py_row["input_chemical_sro:Cr-Fe"]
+    assert py_vec.shape == native_vec.shape
+    # 1NN/2NN alpha and pair probabilities match exactly between native and Python fallback
+    np.testing.assert_allclose(native_vec[:3], py_vec[:3], atol=1e-12)
+    np.testing.assert_allclose(native_vec[9:], py_vec[9:], atol=1e-12)
+
+    # Non-periodic cluster falls back cleanly and stacks with periodic frames
+    cluster = Atoms(
+        "FeCrFe",
+        positions=[[0.0, 0.0, 0.0], [2.4, 0.0, 0.0], [4.8, 0.0, 0.0]],
+        cell=[20.0, 20.0, 20.0],
+        pbc=[False, False, False],
+    )
+    blocks = sf.build_sampling_feature_blocks(
+        [periodic, cluster],
+        np.zeros((2, 2), dtype=np.float64),
+        spin_model=False,
+    )
+    assert "input_chemical_sro:Cr-Fe" in blocks.names
+    sro_block = blocks.values[blocks.names.index("input_chemical_sro:Cr-Fe")]
+    assert sro_block.shape == (2, 12)
+    assert np.isfinite(sro_block).all()

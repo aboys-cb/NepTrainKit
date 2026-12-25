@@ -785,7 +785,10 @@ class ShowNepWidget(QWidget):
         self._elide_path_label()
         summary_signal = getattr(self, "statusSummaryChanged", None)
         if summary_signal is not None:
-            summary_signal.emit()
+            try:
+                summary_signal.emit()
+            except RuntimeError:
+                pass
 
     def _elide_path_label(self) -> None:
         template, values = getattr(self, "_path_label_template", ("", {}))

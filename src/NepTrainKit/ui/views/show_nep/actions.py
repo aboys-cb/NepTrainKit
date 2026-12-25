@@ -736,7 +736,10 @@ def show_current_structure(viewer: Any, current_index) -> None:
     viewer.graph_widget.canvas.plot_current_point(current_index)
     summary_signal = getattr(viewer, "statusSummaryChanged", None)
     if summary_signal is not None:
-        summary_signal.emit()
+        try:
+            summary_signal.emit()
+        except RuntimeError:
+            pass
     viewer._pending_structure_index = int(current_index)
     if not viewer._structure_update_scheduled:
         viewer._structure_update_scheduled = True
@@ -1464,4 +1467,7 @@ def update_dataset_info(viewer: Any) -> None:
             canvas.clear_search_highlight()
     summary_signal = getattr(viewer, "statusSummaryChanged", None)
     if summary_signal is not None:
-        summary_signal.emit()
+        try:
+            summary_signal.emit()
+        except RuntimeError:
+            pass

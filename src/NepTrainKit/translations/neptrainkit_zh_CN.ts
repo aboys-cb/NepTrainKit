@@ -1809,6 +1809,38 @@ Fixed periodic reference structures; keep input magnetic order and moment magnit
         <source>No undoable selection!</source>
         <translation>没有可撤销的选择操作！</translation>
     </message>
+    <message>
+        <source>Reference BEC (e)</source>
+        <translation>参考玻恩有效电荷 (e)</translation>
+    </message>
+    <message>
+        <source>Predicted BEC (e)</source>
+        <translation>预测玻恩有效电荷 (e)</translation>
+    </message>
+    <message>
+        <source>Reference dipole (a.u./atom)</source>
+        <translation>参考偶极矩 (a.u./atom)</translation>
+    </message>
+    <message>
+        <source>Predicted dipole (a.u./atom)</source>
+        <translation>预测偶极矩 (a.u./atom)</translation>
+    </message>
+    <message>
+        <source>Reference polarizability (a.u./atom)</source>
+        <translation>参考极化率 (a.u./atom)</translation>
+    </message>
+    <message>
+        <source>Predicted polarizability (a.u./atom)</source>
+        <translation>预测极化率 (a.u./atom)</translation>
+    </message>
+    <message>
+        <source>Descriptor PC1</source>
+        <translation>描述符 PC1</translation>
+    </message>
+    <message>
+        <source>Descriptor PC2</source>
+        <translation>描述符 PC2</translation>
+    </message>
     </context>
 <context>
     <name>CardCatalog</name>
@@ -27945,7 +27977,7 @@ Do you want to load the new working path?</source>
     </message>
     <message>
         <source>Add filter condition</source>
-        <translation type="vanished">添加筛选条件</translation>
+        <translation>添加筛选条件</translation>
     </message>
     <message>
         <location filename="../ui/widgets/structure_filter_bar.py" line="1411" />
@@ -28211,6 +28243,74 @@ Elapsed: {elapsed:.1f} ms</source>
         <source>Quick filter expression</source>
         <translation>快速筛选表达式</translation>
     </message>
+    <message>
+        <source>Refresh preview</source>
+        <translation>刷新预览</translation>
+    </message>
+    <message>
+        <source>Select matches</source>
+        <translation>选中匹配项</translation>
+    </message>
+    <message>
+        <source>More selection actions</source>
+        <translation>更多选择操作</translation>
+    </message>
+    <message>
+        <source>Add filter condition (Ctrl+F)</source>
+        <translation>添加筛选条件（Ctrl+F）</translation>
+    </message>
+    <message>
+        <source>Clear all filter conditions</source>
+        <translation>清空全部筛选条件</translation>
+    </message>
+    <message>
+        <source>+ Add filter (Ctrl+F)</source>
+        <translation>+ 添加筛选（Ctrl+F）</translation>
+    </message>
+    <message>
+        <source>AND</source>
+        <translation>且</translation>
+    </message>
+    <message>
+        <source>OR</source>
+        <translation>或</translation>
+    </message>
+    <message>
+        <source>Match all conditions (AND) — click to switch to Any (OR)</source>
+        <translation>满足全部条件（且）— 点击切换为满足任一条件（或）</translation>
+    </message>
+    <message>
+        <source>Match any condition (OR) — click to switch to All (AND)</source>
+        <translation>满足任一条件（或）— 点击切换为满足全部条件（且）</translation>
+    </message>
+    <message>
+        <source>Live match count updates automatically as you edit conditions</source>
+        <translation>编辑条件时实时自动更新匹配数量</translation>
+    </message>
+    <message>
+        <source>Replace current selection with matching structures</source>
+        <translation>用匹配结构替换当前选择</translation>
+    </message>
+    <message>
+        <source>No structures match the current filter</source>
+        <translation>没有结构匹配当前筛选条件</translation>
+    </message>
+    <message>
+        <source>+{count} more conditions — click to edit</source>
+        <translation>另有 {count} 个条件 — 点击编辑</translation>
+    </message>
+    <message>
+        <source>0 matches</source>
+        <translation>0 项匹配</translation>
+    </message>
+    <message>
+        <source>Select ({count:,})</source>
+        <translation>选中（{count:,}）</translation>
+    </message>
+    <message>
+        <source>● {matched:,} matches</source>
+        <translation>● 匹配 {matched:,} 项</translation>
+    </message>
 </context>
 <context>
     <name>StructureFilterEditorPopup</name>
@@ -28435,6 +28535,18 @@ Elapsed: {elapsed:.1f} ms</source>
         <location filename="../ui/widgets/structure_filter_bar.py" line="1348" />
         <source>Not evaluated yet: {message}</source>
         <translation>暂未计算：{message}</translation>
+    </message>
+    <message>
+        <source>Quick add: config tag (slab), elements (Fe, O), or expression (natoms &gt; 100), press Enter…</source>
+        <translation>快速添加：构型标签（slab）、元素（Fe, O）或表达式（natoms &gt; 100），按回车添加…</translation>
+    </message>
+    <message>
+        <source>Quick add (Ctrl+F): type a config tag, element symbols (Fe, O), or expression (natoms &gt; 100) and press Enter to append</source>
+        <translation>快速添加（Ctrl+F）：输入构型标签、元素符号（Fe, O）或表达式（natoms &gt; 100），按回车追加条件</translation>
+    </message>
+    <message>
+        <source>Quick add filter</source>
+        <translation>快速添加筛选</translation>
     </message>
 </context>
 <context>
@@ -34432,6 +34544,10 @@ Baseline model: {baseline}</source>
         <source>Insert field</source>
         <translation>插入字段</translation>
     </message>
+    <message>
+        <source>Numeric property</source>
+        <translation>数值属性</translation>
+    </message>
 </context>
 <context>
     <name>_ExpressionGroupPanel</name>
@@ -36110,6 +36226,231 @@ Validation records to delete: {runs}</source>
         <location filename="../ui/pages/data_manager.py" line="229" />
         <source>Validation seeds</source>
         <translation>验证种子</translation>
+    </message>
+</context>
+<context>
+    <name>NumericFilterEditor</name>
+    <message>
+        <source>Atom count</source>
+        <translation>原子数</translation>
+    </message>
+    <message>
+        <source>Energy per atom</source>
+        <translation>单原子能量</translation>
+    </message>
+    <message>
+        <source>Total energy</source>
+        <translation>总能量</translation>
+    </message>
+    <message>
+        <source>Cell volume</source>
+        <translation>晶胞体积</translation>
+    </message>
+    <message>
+        <source>Active plot X</source>
+        <translation>当前图 X 轴</translation>
+    </message>
+    <message>
+        <source>Active plot Y</source>
+        <translation>当前图 Y 轴</translation>
+    </message>
+    <message>
+        <source>Frame index</source>
+        <translation>帧索引</translation>
+    </message>
+    <message>
+        <source>Lattice a</source>
+        <translation>晶格参数 a</translation>
+    </message>
+    <message>
+        <source>Lattice b</source>
+        <translation>晶格参数 b</translation>
+    </message>
+    <message>
+        <source>Lattice c</source>
+        <translation>晶格参数 c</translation>
+    </message>
+    <message>
+        <source>Property</source>
+        <translation>性质</translation>
+    </message>
+    <message>
+        <source>Comparison</source>
+        <translation>比较</translation>
+    </message>
+    <message>
+        <source>Value</source>
+        <translation>数值</translation>
+    </message>
+    <message>
+        <source>Min</source>
+        <translation>最小值</translation>
+    </message>
+    <message>
+        <source>Max</source>
+        <translation>最大值</translation>
+    </message>
+    <message>
+        <source>Maximum value</source>
+        <translation>最大值</translation>
+    </message>
+    <message>
+        <source>Range [min, max]</source>
+        <translation>范围 [最小, 最大]</translation>
+    </message>
+    <message>
+        <source>Greater than</source>
+        <translation>大于</translation>
+    </message>
+    <message>
+        <source>At least</source>
+        <translation>大于等于</translation>
+    </message>
+    <message>
+        <source>Less than</source>
+        <translation>小于</translation>
+    </message>
+    <message>
+        <source>At most</source>
+        <translation>小于等于</translation>
+    </message>
+    <message>
+        <source>Equal to</source>
+        <translation>等于</translation>
+    </message>
+    <message>
+        <source>Not equal to</source>
+        <translation>不等于</translation>
+    </message>
+    <message>
+        <source>Between [min, max]</source>
+        <translation>介于 [最小, 最大]</translation>
+    </message>
+    <message>
+        <source>Enter both minimum and maximum values.</source>
+        <translation>请同时输入最小值和最大值。</translation>
+    </message>
+    <message>
+        <source>Enter finite numeric bounds.</source>
+        <translation>请输入有限的数值上下界。</translation>
+    </message>
+    <message>
+        <source>Minimum value cannot exceed maximum value.</source>
+        <translation>最小值不能大于最大值。</translation>
+    </message>
+    <message>
+        <source>Enter a finite numeric value.</source>
+        <translation>请输入有限的数值。</translation>
+    </message>
+    <message>
+        <source>Matches structures where {field} is between Min and Max (inclusive).</source>
+        <translation>匹配 {field} 介于最小值与最大值之间（含边界）的结构。</translation>
+    </message>
+    <message>
+        <source>Filters structures by {field} ({token}).</source>
+        <translation>按 {field}（{token}）筛选结构。</translation>
+    </message>
+</context>
+<context>
+    <name>PlotStageHeaderBar</name>
+    <message>
+        <source>Smart Focus</source>
+        <translation>智能聚焦</translation>
+    </message>
+    <message>
+        <source>Auto-focus the 99.5% core cluster and show a callout pill when extreme outliers sit outside view.</source>
+        <translation>自动聚焦 99.5% 核心数据区，并在极端离群点位于视野外时显示提示胶囊。</translation>
+    </message>
+    <message>
+        <source>Full Range</source>
+        <translation>全范围</translation>
+    </message>
+    <message>
+        <source>Show 100% of the full min-max data range, including extreme outliers.</source>
+        <translation>显示 100% 完整最小-最大数据范围（包含极端离群点）。</translation>
+    </message>
+    <message>
+        <source>Bottom</source>
+        <translation>底部</translation>
+    </message>
+    <message>
+        <source>Dock thumbnail plots in a bottom horizontal strip.</source>
+        <translation>将缩略图停靠在底部横向栏。</translation>
+    </message>
+    <message>
+        <source>Right</source>
+        <translation>右侧</translation>
+    </message>
+    <message>
+        <source>Dock thumbnail plots in a right vertical column for a ~1:1 parity aspect ratio.</source>
+        <translation>将缩略图停靠在右侧纵向栏，以获得接近 1:1 的对角线纵横比。</translation>
+    </message>
+    <message>
+        <source>Descriptor Space (PCA)</source>
+        <translation>描述符空间 (PCA)</translation>
+    </message>
+    <message>
+        <source>2D structural projection</source>
+        <translation>二维结构投影</translation>
+    </message>
+    <message>
+        <source>Energy Parity</source>
+        <translation>能量对比</translation>
+    </message>
+    <message>
+        <source>Force Parity</source>
+        <translation>受力对比</translation>
+    </message>
+    <message>
+        <source>Virial Parity</source>
+        <translation>维里对比</translation>
+    </message>
+    <message>
+        <source>Stress Parity</source>
+        <translation>应力对比</translation>
+    </message>
+    <message>
+        <source>Magnetic Force Parity</source>
+        <translation>磁力对比</translation>
+    </message>
+    <message>
+        <source>Dipole Parity</source>
+        <translation>偶极矩对比</translation>
+    </message>
+    <message>
+        <source>Polarizability Parity (Diag)</source>
+        <translation>极化率对比（对角）</translation>
+    </message>
+    <message>
+        <source>Polarizability Parity (Off-Diag)</source>
+        <translation>极化率对比（非对角）</translation>
+    </message>
+    <message>
+        <source>Born Effective Charge Parity</source>
+        <translation>玻恩有效电荷对比</translation>
+    </message>
+</context>
+<context>
+    <name>OutlierCalloutPill</name>
+    <message>
+        <source>{arrow} {count} outlier frames outside view · Show all</source>
+        <translation>{arrow} 视野外有 {count} 个离群帧 · 显示全部</translation>
+    </message>
+    <message>
+        <source>{arrow} {count} outlier points outside view · Show all</source>
+        <translation>{arrow} 视野外有 {count} 个离群点 · 显示全部</translation>
+    </message>
+    <message>
+        <source>Smart Focus is zoomed into the 99.5% core cluster. Click to expand to 100% Full Range.</source>
+        <translation>智能聚焦已缩放至 99.5% 核心数据区。点击展开至 100% 全范围。</translation>
+    </message>
+    <message>
+        <source>100% full range · Focus core cluster</source>
+        <translation>100% 全范围 · 聚焦核心区</translation>
+    </message>
+    <message>
+        <source>Click to return to Smart Focus (99.5% core data cluster).</source>
+        <translation>点击返回智能聚焦（99.5% 核心数据区）。</translation>
     </message>
 </context>
 </TS>

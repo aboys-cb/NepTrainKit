@@ -1122,9 +1122,15 @@ def test_main_window_cross_page_active_learning_bridge_methods(tmp_path):
     m_win = main_module.NepTrainKitMainWindow.__new__(main_module.NepTrainKitMainWindow)
     m_win.switchTo = Mock()
     m_win.tr = lambda s: s
+    combo_mock = SimpleNamespace(
+        blockSignals=Mock(return_value=False),
+        setCurrentIndex=Mock(),
+    )
     viewer = SimpleNamespace(
         nep_result_data=None,
         _next_nep_file=None,
+        _available_nep_files=[None, object(), model_file.resolve()],
+        nep_model_combo=combo_mock,
         set_work_path=Mock(),
         _reload_with_nep_file=Mock(),
         _update_nep_model_combo=Mock(),
@@ -1138,16 +1144,26 @@ def test_main_window_cross_page_active_learning_bridge_methods(tmp_path):
     viewer.set_work_path.assert_called_once_with(str(ds_file))
     m_win.switchTo.assert_called_with(viewer)
 
-    # 3b. With active dataset loaded and no dataset_path -> _reload_with_nep_file
+    # 3b. With active dataset loaded and a ModelItem-like object as 2nd arg -> _reload_with_nep_file
+    model_item = SimpleNamespace(name="FeNi-v2")
     viewer.nep_result_data = SimpleNamespace(load_flag=True, data_xyz_path=ds_file)
-    main_module.NepTrainKitMainWindow.open_model_in_show_nep(m_win, str(model_file))
+    viewer.set_work_path.reset_mock()
+    main_module.NepTrainKitMainWindow.open_model_in_show_nep(m_win, str(model_file), model_item)
+    viewer.set_work_path.assert_not_called()
     viewer._reload_with_nep_file.assert_called_once_with(str(ds_file), model_file.resolve())
 
-    # 3c. With no active dataset and no dataset_path -> prompts open_file
+    # 3c. With no active dataset and a ModelItem-like 2nd arg -> non-blocking combo selection + info toast
     viewer.nep_result_data = None
-    main_module.NepTrainKitMainWindow.open_model_in_show_nep(m_win, str(model_file))
+    viewer._next_nep_file = None
+    with patch.object(main_module.MessageManager, "send_info_message") as info_mock:
+        main_module.NepTrainKitMainWindow.open_model_in_show_nep(m_win, str(model_file), model_item)
+    assert viewer._next_nep_file == model_file.resolve()
     viewer._update_nep_model_combo.assert_called_once()
-    viewer.open_file.assert_called_once()
+    combo_mock.setCurrentIndex.assert_called_once_with(2)
+    viewer.open_file.assert_not_called()
+    info_mock.assert_called_once_with(
+        "Selected potential FeNi-v2 in Dataset Display. Open a dataset to evaluate with it."
+    )
 
     # 4. Optional signal adapter methods unpack dict payloads and forward cleanly
     adapter_win = main_module.NepTrainKitMainWindow.__new__(main_module.NepTrainKitMainWindow)
@@ -1168,3 +1184,37 @@ def test_main_window_cross_page_active_learning_bridge_methods(tmp_path):
         [atoms_item], title="Seed", workflow=workflow_doc
     )
     adapter_win.open_model_in_show_nep.assert_called_once_with(str(model_file), dataset_path=str(ds_file))
+
+    # 5. _connect_page_handoff_signals skips signals already self-handled on the page
+    self_handled_page = SimpleNamespace(
+        inspectStructuresRequested=SimpleNamespace(connect=Mock()),
+        sendToMakeDatasetRequested=SimpleNamespace(connect=Mock()),
+        openModelInShowNepRequested=SimpleNamespace(connect=Mock()),
+        _handle_inspect_structures_requested=lambda *_a: None,
+        _handle_send_to_make_dataset_requested=lambda *_a: None,
+        _handle_open_model_in_show_nep=lambda *_a: None,
+    )
+    external_page = SimpleNamespace(
+        inspectStructuresRequested=SimpleNamespace(connect=Mock()),
+        sendToMakeDatasetRequested=SimpleNamespace(connect=Mock()),
+        openModelInShowNepRequested=SimpleNamespace(connect=Mock()),
+    )
+    wire_win = main_module.NepTrainKitMainWindow.__new__(main_module.NepTrainKitMainWindow)
+    wire_win._handle_inspect_structures_request = Mock()
+    wire_win._handle_send_to_make_dataset_request = Mock()
+    wire_win._handle_open_model_in_show_nep_request = Mock()
+    main_module.NepTrainKitMainWindow._connect_page_handoff_signals(
+        wire_win, self_handled_page, external_page
+    )
+    self_handled_page.inspectStructuresRequested.connect.assert_not_called()
+    self_handled_page.sendToMakeDatasetRequested.connect.assert_not_called()
+    self_handled_page.openModelInShowNepRequested.connect.assert_not_called()
+    external_page.inspectStructuresRequested.connect.assert_called_once_with(
+        wire_win._handle_inspect_structures_request
+    )
+    external_page.sendToMakeDatasetRequested.connect.assert_called_once_with(
+        wire_win._handle_send_to_make_dataset_request
+    )
+    external_page.openModelInShowNepRequested.connect.assert_called_once_with(
+        wire_win._handle_open_model_in_show_nep_request
+    )

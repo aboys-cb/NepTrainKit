@@ -236,16 +236,10 @@ class NepTrainKitMainWindow(FluentWindow):
         self.validation_page.samplingWorkflowRequested.connect(
             self.open_eos_sampling_workflow
         )
-        for page in (self.validation_page, self.data_manager_interface):
-            inspect_sig = getattr(page, "inspectStructuresRequested", None)
-            if inspect_sig is not None:
-                inspect_sig.connect(self._handle_inspect_structures_request)
-            send_sig = getattr(page, "sendToMakeDatasetRequested", None)
-            if send_sig is not None:
-                send_sig.connect(self._handle_send_to_make_dataset_request)
-            open_model_sig = getattr(page, "openModelInShowNepRequested", None)
-            if open_model_sig is not None:
-                open_model_sig.connect(self._handle_open_model_in_show_nep_request)
+        self._connect_page_handoff_signals(
+            self.validation_page,
+            self.data_manager_interface,
+        )
         self._audited_result_data = None
         self._audited_result_signature = None
         self._audited_result = None
@@ -264,6 +258,27 @@ class NepTrainKitMainWindow(FluentWindow):
         """Open the sampling draft within the third module, preserving other tabs."""
         self.make_data_workspace.open_sampling(payload)
         self.switchTo(self.make_data_workspace)
+
+    def _connect_page_handoff_signals(self, *pages) -> None:
+        """Connect optional cross-page handoff signals unless the page self-handles them."""
+        for page in pages:
+            if page is None:
+                continue
+            inspect_sig = getattr(page, "inspectStructuresRequested", None)
+            if inspect_sig is not None and not hasattr(
+                page, "_handle_inspect_structures_requested"
+            ):
+                inspect_sig.connect(self._handle_inspect_structures_request)
+            send_sig = getattr(page, "sendToMakeDatasetRequested", None)
+            if send_sig is not None and not hasattr(
+                page, "_handle_send_to_make_dataset_requested"
+            ):
+                send_sig.connect(self._handle_send_to_make_dataset_request)
+            open_model_sig = getattr(page, "openModelInShowNepRequested", None)
+            if open_model_sig is not None and not hasattr(
+                page, "_handle_open_model_in_show_nep"
+            ):
+                open_model_sig.connect(self._handle_open_model_in_show_nep_request)
 
     def _connect_training_set_audit_signals(self) -> None:
         """Wire Training Set Audit page actions back into the main window."""
@@ -591,7 +606,7 @@ class NepTrainKitMainWindow(FluentWindow):
     def _handle_open_model_in_show_nep_request(
         self,
         payload,
-        dataset_path: str | None = None,
+        dataset_path: str | Path | object | None = None,
     ) -> None:
         if isinstance(payload, Mapping):
             model_path = str(payload.get("model_path") or payload.get("path") or "")
@@ -796,7 +811,7 @@ class NepTrainKitMainWindow(FluentWindow):
     def open_model_in_show_nep(
         self,
         model_path: str,
-        dataset_path: str | None = None,
+        dataset_path: str | Path | object | None = None,
     ) -> None:
         """Switch to Show NEP and load/reload with the requested NEP model file."""
         raw_model = str(model_path or "").strip()
@@ -815,12 +830,21 @@ class NepTrainKitMainWindow(FluentWindow):
         viewer = self.show_nep_interface
         self.switchTo(viewer)
 
-        if dataset_path:
-            ds_path = Path(str(dataset_path)).expanduser()
-            if ds_path.exists():
-                viewer._next_nep_file = resolved_model
-                viewer.set_work_path(str(ds_path))
-                return
+        explicit_dataset_path: Path | None = None
+        label = resolved_model.name
+        if isinstance(dataset_path, (str, Path)):
+            raw_dataset = str(dataset_path).strip()
+            if raw_dataset:
+                explicit_dataset_path = Path(raw_dataset).expanduser()
+        elif dataset_path is not None:
+            model_name = getattr(dataset_path, "name", None)
+            if model_name is not None and str(model_name).strip():
+                label = str(model_name).strip()
+
+        if explicit_dataset_path is not None and explicit_dataset_path.exists():
+            viewer._next_nep_file = resolved_model
+            viewer.set_work_path(str(explicit_dataset_path))
+            return
 
         active_data = getattr(viewer, "nep_result_data", None)
         if active_data is not None and getattr(active_data, "load_flag", True):
@@ -835,9 +859,32 @@ class NepTrainKitMainWindow(FluentWindow):
         update_combo = getattr(viewer, "_update_nep_model_combo", None)
         if callable(update_combo):
             update_combo()
-        open_file = getattr(viewer, "open_file", None)
-        if callable(open_file):
-            open_file()
+        viewer._next_nep_file = resolved_model
+        available = getattr(viewer, "_available_nep_files", None)
+        combo = getattr(viewer, "nep_model_combo", None)
+        if available and combo is not None and callable(getattr(combo, "setCurrentIndex", None)):
+            matched_index = next(
+                (
+                    idx
+                    for idx, entry in enumerate(available)
+                    if isinstance(entry, (str, Path))
+                    and Path(entry).resolve() == resolved_model
+                ),
+                None,
+            )
+            if matched_index is not None:
+                block_signals = getattr(combo, "blockSignals", None)
+                blocked = block_signals(True) if callable(block_signals) else None
+                try:
+                    combo.setCurrentIndex(matched_index)
+                finally:
+                    if callable(block_signals) and blocked is not None:
+                        block_signals(blocked)
+        MessageManager.send_info_message(
+            self.tr(
+                "Selected potential {name} in Dataset Display. Open a dataset to evaluate with it."
+            ).format(name=label)
+        )
 
     def _training_set_audit_signature(self, result_data) -> tuple[object, ...]:
         """Return a cheap snapshot for safe reuse of an unchanged audit run."""

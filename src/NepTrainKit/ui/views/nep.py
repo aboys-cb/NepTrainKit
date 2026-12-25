@@ -264,7 +264,9 @@ class NepResultPlotWidget(QWidget):
             self._vispy_unavailable = True
         if fallback and not self._canvas_fallback_warned:
             MessageManager.send_warning_message(
-                "VisPy 2D scatter canvas failed to initialize; switched to read-only placeholder. Try enabling Software OpenGL rendering in Settings."
+                self.tr(
+                    "VisPy 2D scatter canvas failed to initialize; switched to read-only placeholder. Try enabling Software OpenGL rendering in Settings."
+                )
             )
             self._canvas_fallback_warned = True
         self._connect_canvas_toolbar(self.canvas)
@@ -483,21 +485,43 @@ class NepResultPlotWidget(QWidget):
         if candidate_count >= SPARSE_BACKGROUND_THRESHOLD:
             progress_dialog = QProgressDialog(
                 self.tr("Analyzing descriptor and physical coverage..."),
-                "",
+                self.tr("Cancel"),
                 0,
                 0,
                 self._parent,
             )
-            progress_dialog.setCancelButton(None)
             progress_dialog.setMinimumDuration(0)
             progress_dialog.setWindowModality(Qt.WindowModality.WindowModal)
             progress_dialog.setWindowTitle(
                 self.tr("Sampling representative structures")
             )
             task = BackgroundTask(self._parent, show_tip=False)
-            task.finished.connect(progress_dialog.accept)
+            canceled = False
+
+            def _cancel_sparse_task() -> None:
+                nonlocal canceled
+                canceled = True
+                task.stop_work()
+
+            progress_dialog.canceled.connect(_cancel_sparse_task)
+            task.finished.connect(
+                progress_dialog.accept,
+                Qt.ConnectionType.QueuedConnection,
+            )
             task.start_work(data.sparse_point_selection, **sampling_kwargs)
-            progress_dialog.exec()
+            try:
+                progress_dialog.exec()
+            finally:
+                try:
+                    task.finished.disconnect(progress_dialog.accept)
+                except Exception:
+                    pass
+            if canceled or progress_dialog.wasCanceled() or task.outcome == "canceled":
+                task.stop_work()
+                MessageManager.send_info_message(
+                    self.tr("Farthest point sampling was canceled.")
+                )
+                return
             if task.outcome == "failed":
                 MessageManager.send_warning_message(
                     self.tr("FPS sampling failed: {message}").format(
@@ -506,6 +530,7 @@ class NepResultPlotWidget(QWidget):
                 )
                 return
             if task.outcome != "succeeded" or task.result is None:
+                task.stop_work()
                 return
             structures, reverse = task.result
         else:
@@ -560,33 +585,91 @@ class NepResultPlotWidget(QWidget):
                 if evidence is not None:
                     MessageManager.send_info_message(format_sampling_coverage(evidence))
 
-            # Show training overlay if requested - pre-compute PCA then show dialog
+            # Show training overlay if requested - compute PCA off the GUI thread
             show_overlay = bool(getattr(box, "trainingOverlayCheck", None) and box.trainingOverlayCheck.isChecked())
             if show_overlay and training_path:
-                pca_data = TrainingOverlayDialog.compute_pca_data(
-                    training_path=training_path,
-                    result_data=data,
-                    selected_indices=structures,
+                self._launch_training_overlay(training_path, data, structures)
+
+    def _launch_training_overlay(self, training_path: str, data: Any, structures: list[int]) -> None:
+        """Compute training-overlay PCA in a cancelable background task and open the dialog."""
+        progress_dialog = QProgressDialog(
+            self.tr("Computing training overlay PCA..."),
+            self.tr("Cancel"),
+            0,
+            0,
+            self._parent,
+        )
+        progress_dialog.setMinimumDuration(0)
+        progress_dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        progress_dialog.setWindowTitle(self.tr("Training overlay"))
+
+        task = BackgroundTask(self._parent, show_tip=False)
+        canceled = False
+
+        def _cancel_overlay() -> None:
+            nonlocal canceled
+            canceled = True
+            task.stop_work()
+
+        progress_dialog.canceled.connect(_cancel_overlay)
+        task.finished.connect(
+            progress_dialog.accept,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        task.start_work(
+            TrainingOverlayDialog.compute_pca_data,
+            training_path=training_path,
+            result_data=data,
+            selected_indices=structures,
+        )
+        try:
+            progress_dialog.exec()
+        finally:
+            try:
+                task.finished.disconnect(progress_dialog.accept)
+            except Exception:
+                pass
+            progress_dialog.close()
+            progress_dialog.deleteLater()
+
+        if canceled or progress_dialog.wasCanceled() or task.outcome == "canceled":
+            task.stop_work()
+            MessageManager.send_info_message(
+                self.tr("Training overlay calculation was canceled.")
+            )
+            return
+        if task.outcome == "failed":
+            MessageManager.send_warning_message(
+                self.tr("Failed to compute training overlay PCA: {message}").format(
+                    message=task.error_message
                 )
-                if pca_data is not None:
-                    overlay_dialog = TrainingOverlayDialog(
-                        parent=None,
-                        pca_data=pca_data,
-                        canvas_type=CanvasMode.VISPY.value,
-                    )
-                    overlay_refs = getattr(self, "_overlay_dialog_refs", None)
-                    if overlay_refs is None:
-                        overlay_refs = []
-                        self._overlay_dialog_refs = overlay_refs
-                    overlay_refs.append(overlay_dialog)
-                    destroyed_signal = getattr(overlay_dialog, "destroyed", None)
-                    if destroyed_signal is not None:
-                        destroyed_signal.connect(
-                            lambda *_args, dlg=overlay_dialog, refs=overlay_refs: (
-                                refs.remove(dlg) if dlg in refs else None
-                            )
-                        )
-                    overlay_dialog.show()
+            )
+            return
+        pca_data = task.result
+        if pca_data is None:
+            MessageManager.send_warning_message(
+                self.tr("No descriptor data available for training overlay.")
+            )
+            return
+
+        overlay_dialog = TrainingOverlayDialog(
+            parent=None,
+            pca_data=pca_data,
+            canvas_type=CanvasMode.VISPY.value,
+        )
+        overlay_refs = getattr(self, "_overlay_dialog_refs", None)
+        if overlay_refs is None:
+            overlay_refs = []
+            self._overlay_dialog_refs = overlay_refs
+        overlay_refs.append(overlay_dialog)
+        destroyed_signal = getattr(overlay_dialog, "destroyed", None)
+        if destroyed_signal is not None:
+            destroyed_signal.connect(
+                lambda *_args, dlg=overlay_dialog, refs=overlay_refs: (
+                    refs.remove(dlg) if dlg in refs else None
+                )
+            )
+        overlay_dialog.show()
 
     def edit_structure_info(self):
         """Open the metadata editor for the current selection and apply the changes."""

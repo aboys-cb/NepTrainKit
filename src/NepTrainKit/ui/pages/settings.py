@@ -28,6 +28,7 @@ from NepTrainKit.logging_config import (
     set_log_level,
 )
 from NepTrainKit.runtime_package import MANAGED_RUNTIME_SPEC
+from NepTrainKit.ui.canvas import gl_probe
 from NepTrainKit.ui.canvas.canvas_factory import normalize_canvas_type
 from NepTrainKit.ui.messages import MessageManager
 from NepTrainKit.ui.threads import run_in_thread
@@ -130,6 +131,8 @@ class SettingsWidget(ScrollArea):
             parent=self.plot_group,
         )
         self.opengl_software_card.setValue(opengl_software)
+        self._opengl_probe = None
+        self._refresh_opengl_status_content()
 
         language_config = normalize_language(Config.get("ui", "language", "auto"))
         self.language_card = SettingCard(
@@ -795,6 +798,63 @@ class SettingsWidget(ScrollArea):
         Config.set("logging", "level", level)
         set_log_level(level)
 
+    def _format_opengl_status(self, probe: gl_probe.GLProbeResult | None) -> str:
+        """Return a concise localized OpenGL renderer/version summary when available."""
+        if probe is None or getattr(probe, "is_headless", False):
+            return ""
+        renderer = str(getattr(probe, "renderer", "") or "").strip()
+        version = str(getattr(probe, "version", "") or "").strip()
+        if probe.available:
+            mode = (
+                self.tr("software fallback")
+                if probe.is_software
+                else self.tr("hardware")
+            )
+            if renderer and version:
+                return self.tr("Detected OpenGL: {renderer} ({version}, {mode})").format(
+                    renderer=renderer,
+                    version=version,
+                    mode=mode,
+                )
+            if renderer:
+                return self.tr("Detected OpenGL: {renderer} ({mode})").format(
+                    renderer=renderer,
+                    mode=mode,
+                )
+            if version:
+                return self.tr("Detected OpenGL: {version} ({mode})").format(
+                    version=version,
+                    mode=mode,
+                )
+            return self.tr("Detected OpenGL: {mode}").format(mode=mode)
+
+        reason = str(getattr(probe, "reason", "") or "").strip()
+        if renderer and version:
+            detail = f"{renderer} ({version})"
+        else:
+            detail = renderer or version
+        if detail and reason:
+            return self.tr("OpenGL unavailable: {detail} — {reason}").format(
+                detail=detail,
+                reason=reason,
+            )
+        if reason:
+            return self.tr("OpenGL unavailable: {reason}").format(reason=reason)
+        if detail:
+            return self.tr("OpenGL unavailable: {detail}").format(detail=detail)
+        return self.tr("OpenGL unavailable")
+
+    def _refresh_opengl_status_content(self, *, force_refresh: bool = False) -> None:
+        """Update the software-OpenGL setting card subtitle with probe diagnostics."""
+        base_content = self.tr(
+            "Use software OpenGL fallback for remote desktop or unsupported GPUs (restart required)"
+        )
+        probe = gl_probe.get_cached_opengl_probe(force_refresh=force_refresh)
+        self._opengl_probe = probe
+        diagnostic = self._format_opengl_status(probe)
+        content = f"{base_content}\n{diagnostic}" if diagnostic else base_content
+        self.opengl_software_card.setContent(content)
+
     def _runtime_health_description(self, report: RuntimeHealth) -> str:
         """Return a compact localized capability summary."""
         available = self.tr("Available")
@@ -802,7 +862,7 @@ class SettingsWidget(ScrollArea):
         cpu_status = available if report.cpu.available else unavailable
         cuda_status = available if report.cuda.available else unavailable
         adapter_version = report.adapters_version or self.tr("not installed")
-        return self.tr(
+        summary = self.tr(
             "Native helpers: {available}/{total} · nep-adapters: {version} · "
             "CPU: {cpu} · CUDA: {cuda}"
         ).format(
@@ -812,6 +872,20 @@ class SettingsWidget(ScrollArea):
             cpu=cpu_status,
             cuda=cuda_status,
         )
+        probe = getattr(self, "_opengl_probe", None)
+        if probe is not None and not getattr(probe, "is_headless", False):
+            if probe.available:
+                gl_mode = self.tr("Software") if probe.is_software else self.tr("Hardware")
+                gl_detail = probe.version or probe.renderer or gl_mode
+                gl_status = (
+                    f"{gl_detail} ({gl_mode})"
+                    if (probe.version or probe.renderer)
+                    else gl_mode
+                )
+            else:
+                gl_status = unavailable
+            summary = f"{summary} · OpenGL: {gl_status}"
+        return summary
 
     def _refresh_runtime_health_content(self) -> None:
         """Render the latest runtime capability snapshot on the settings card."""
@@ -820,7 +894,8 @@ class SettingsWidget(ScrollArea):
         )
 
     def refresh_runtime_health(self) -> None:
-        """Recheck native helpers and NEP backends without restarting."""
+        """Recheck native helpers, NEP backends, and OpenGL diagnostics without restarting."""
+        self._refresh_opengl_status_content(force_refresh=True)
         self._runtime_health = inspect_runtime_health()
         self._refresh_runtime_health_content()
         if not self._runtime_health.native_complete:

@@ -537,3 +537,49 @@ def test_qpainter_distribution_labels_use_chinese_catalog(qt_app):
         assert dist_tr("Groups: {count}").format(count=3) == "组数：3"
     finally:
         i18n.install_translator(qt_app, "en_US")
+
+
+def test_curve_plot_save_respects_hidpi_dpr_without_resizing_live_widget(tmp_path, monkeypatch):
+    plot = QPainterCurvePlot()
+    plot.resize(480, 320)
+    plot.configure("Volume", "Energy", True)
+    plot.plot(
+        np.linspace(0.0, 10.0, 50),
+        np.sin(np.linspace(0.0, 10.0, 50)),
+        pen=QPen(QColor("#2563eb"), 2.0),
+        name="HiDPI Curve",
+    )
+    plot.finish()
+
+    original_size = plot.size()
+    resize_calls: list[object] = []
+    monkeypatch.setattr(plot, "devicePixelRatioF", lambda: 2.0)
+    monkeypatch.setattr(
+        plot,
+        "resize",
+        lambda *args, **kwargs: resize_calls.append((args, kwargs)),
+    )
+
+    out_png = tmp_path / "curve_hidpi.png"
+    assert plot.save(str(out_png), width=400, height=260)
+
+    # Live widget must never be resized during offscreen export.
+    assert resize_calls == []
+    assert plot.size() == original_size
+
+    saved = QImage(str(out_png))
+    assert not saved.isNull()
+    assert saved.width() == 800
+    assert saved.height() == 520
+
+    # Verify content is rendered into the HiDPI lower-right quadrant (not clipped to 1x corner).
+    bg_rgba = QColor("#ffffff").rgba()
+    bottom_right_non_bg = sum(
+        1
+        for y in range(260, 520, 4)
+        for x in range(400, 800, 4)
+        if saved.pixel(x, y) != bg_rgba
+    )
+    assert bottom_right_non_bg > 50
+    plot.close()
+    plot.deleteLater()

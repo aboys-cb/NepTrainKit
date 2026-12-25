@@ -4,10 +4,11 @@
 from __future__ import annotations
 
 from loguru import logger
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QCoreApplication, Qt, Signal
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from NepTrainKit.core.types import CanvasMode
+from NepTrainKit.ui.canvas import gl_probe
 
 
 class ResultCanvasPlaceholder(QWidget):
@@ -34,8 +35,10 @@ class ResultCanvasPlaceholder(QWidget):
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.message_label = QLabel(
-            "2D scatter canvas is unavailable because OpenGL could not be initialized. "
-            "Enable 'Software OpenGL rendering' in Settings and restart.",
+            self.tr(
+                "2D scatter canvas is unavailable because OpenGL could not be initialized. "
+                "Enable 'Software OpenGL rendering' in Settings and restart."
+            ),
             self,
         )
         self.message_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -136,7 +139,9 @@ class StructurePlotPlaceholder(QWidget):
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.message_label = QLabel(
-            "3D structure view is unavailable because OpenGL could not be initialized.",
+            self.tr(
+                "3D structure view is unavailable because OpenGL could not be initialized."
+            ),
             self,
         )
         self.message_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -248,13 +253,29 @@ def _create_structure_plot_placeholder(
     return StructurePlotPlaceholder(parent=parent, reason=reason)
 
 
+def _opengl_probe_failure_reason() -> str | None:
+    """Return a failure reason when the cached OpenGL probe rejects the driver.
+
+    Headless Qt platforms (``offscreen`` / ``minimal``) are treated as
+    non-blocking so offscreen widget tests can construct VisPy canvases or
+    exercise factory mocks normally.
+    """
+    probe = gl_probe.get_cached_opengl_probe()
+    if probe.available or getattr(probe, "is_headless", False):
+        return None
+    return str(probe.reason or "").strip() or QCoreApplication.translate(
+        "CanvasFactory",
+        "OpenGL >= 2.1 with framebuffer support is unavailable.",
+    )
+
+
 def create_result_canvas(
     canvas_type: object = CanvasMode.VISPY,
     parent: QWidget | None = None,
 ) -> tuple[object, bool]:
     """Create the unified VisPy 2D scatter canvas.
 
-    If VisPy cannot initialize (for example, when OpenGL is unavailable),
+    If OpenGL probing reports an unusable driver or VisPy cannot initialize,
     returns a lightweight read-only Qt placeholder widget and ``fallback=True``.
 
     Returns
@@ -264,6 +285,13 @@ def create_result_canvas(
         read-only Qt placeholder was used instead).
     """
     normalize_canvas_type(canvas_type)
+    probe_reason = _opengl_probe_failure_reason()
+    if probe_reason is not None:
+        logger.warning(
+            "OpenGL probe failed before VisPy result canvas creation; using read-only placeholder: {}",
+            probe_reason,
+        )
+        return _create_result_canvas_placeholder(parent, reason=probe_reason), True
     try:
         return _create_vispy_result_canvas(parent), False
     except Exception as exc:
@@ -277,9 +305,9 @@ def create_result_canvas(
 def create_structure_plot(canvas_type: object, parent: QWidget | None = None) -> tuple[object, bool]:
     """Create 3D structure viewer widget (unified on VisPy).
 
-    All canvas modes construct the VisPy :class:`StructurePlotWidget`. If VisPy
-    cannot initialize (for example, when OpenGL is unavailable), returns a
-    lightweight read-only Qt placeholder widget and ``fallback=True``.
+    All canvas modes construct the VisPy :class:`StructurePlotWidget`. If
+    OpenGL probing reports an unusable driver or VisPy cannot initialize,
+    returns a lightweight read-only Qt placeholder widget and ``fallback=True``.
 
     Returns
     -------
@@ -289,6 +317,13 @@ def create_structure_plot(canvas_type: object, parent: QWidget | None = None) ->
 
     """
     normalize_canvas_type(canvas_type)
+    probe_reason = _opengl_probe_failure_reason()
+    if probe_reason is not None:
+        logger.warning(
+            "OpenGL probe failed before VisPy 3D structure viewer creation; using read-only placeholder: {}",
+            probe_reason,
+        )
+        return _create_structure_plot_placeholder(parent, reason=probe_reason), True
     try:
         return _create_vispy_structure_plot(parent), False
     except Exception as exc:

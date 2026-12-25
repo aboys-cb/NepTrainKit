@@ -183,3 +183,34 @@ def test_settings_widget_opengl_software_switch_persists_and_links_with_gl_probe
             Config.set("widget", "opengl_software", previous_value)
         else:
             Config.delete("widget", "opengl_software")
+
+
+def test_settings_opengl_card_shows_detected_probe_summary_when_available():
+    _ensure_app()
+    probe = gl_probe.GLProbeResult(
+        available=True,
+        version="3.3 (Core Profile) Mesa 24.0",
+        renderer="llvmpipe (LLVM 15.0)",
+        is_software=True,
+        fbo_ok=True,
+        reason="Software OpenGL renderer active.",
+    )
+    with (
+        patch.object(
+            settings_module, "inspect_runtime_health", return_value=_fake_runtime_health()
+        ),
+        patch.object(gl_probe, "probe_opengl", return_value=probe),
+    ):
+        widget = SettingsWidget(None)
+    try:
+        content = widget.opengl_software_card.contentLabel.text()
+        assert (
+            "Use software OpenGL fallback for remote desktop or unsupported GPUs (restart required)"
+            in content
+        )
+        assert "llvmpipe (LLVM 15.0)" in content
+        assert "3.3 (Core Profile) Mesa 24.0" in content
+        assert "software fallback" in content.lower()
+    finally:
+        widget.close()
+        widget.deleteLater()

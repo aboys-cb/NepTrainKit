@@ -23,6 +23,15 @@ from vispy.color import Color, get_colormap
 
 
 AUTO_BAD_BOND_HIGHLIGHT_MAX_ATOMS = 500
+_ARROW_MAX_RADIAL_SCALE = 1.5
+_ARROW_SHAFT_FRACTION = 0.8
+_ARROW_HEAD_FRACTION = 0.2
+_DEFAULT_AXES_DIRECTIONS = (
+    np.array([1.0, 0.0, 0.0], dtype=np.float64),
+    np.array([0.0, 1.0, 0.0], dtype=np.float64),
+    np.array([0.0, 0.0, 1.0], dtype=np.float64),
+)
+_HIGHLIGHT_HALO_COLOR = np.array([1.0, 1.0, 0.0, 0.6], dtype=np.float32)
 
 _MAX_TABLE_ATOMIC_NUMBER = max(int(number) for number in table_info)
 # Theme accent, translucent: distinct from the yellow short-contact halos.
@@ -213,12 +222,73 @@ def create_arrow_mesh()->MeshData:
     vispy.geometry.MeshData
         Mesh combining a cylinder shaft and cone head.
     """
-    cyl = create_cylinder(20, 32, radius=[0.05, 0.05], length=0.8)
-    cone = create_cone(32, radius=0.1, length=0.2)
-    verts = np.vstack((cyl.get_vertices(), cone.get_vertices() + [0, 0, 0.8]))
+    cyl = create_cylinder(1, 16, radius=[0.05, 0.05], length=_ARROW_SHAFT_FRACTION)
+    cone = create_cone(16, radius=0.1, length=_ARROW_HEAD_FRACTION)
+    verts = np.vstack((cyl.get_vertices(), cone.get_vertices() + [0, 0, _ARROW_SHAFT_FRACTION]))
     faces = np.vstack((cyl.get_faces(),
                        cone.get_faces() + len(cyl.get_vertices())))
     return MeshData(vertices=verts, faces=faces)
+
+
+def _safe_axis_directions(cell) -> list[np.ndarray]:
+    """Return finite unit directions for lattice axes, falling back to XYZ for zero vectors."""
+    cell_arr = np.asarray(cell, dtype=np.float64)
+    if cell_arr.shape != (3, 3):
+        return [axis.copy() for axis in _DEFAULT_AXES_DIRECTIONS]
+    directions: list[np.ndarray] = []
+    for axis_vec, fallback in zip(cell_arr, _DEFAULT_AXES_DIRECTIONS):
+        norm = float(np.linalg.norm(axis_vec))
+        if np.isfinite(norm) and norm > 1e-12 and np.all(np.isfinite(axis_vec)):
+            directions.append(axis_vec / norm)
+        else:
+            directions.append(fallback.copy())
+    return directions
+
+
+def _arrow_scale_parameters(
+    lengths: np.ndarray,
+    *,
+    max_radial_scale: float = _ARROW_MAX_RADIAL_SCALE,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute ``(radial_scale, shaft_length, head_length)`` for arrow lengths.
+
+    Keeps shaft/head thickness bounded while scaling the shaft length along the
+    vector direction so high-force arrows stay slender and readable.
+    """
+    lengths_arr = np.asarray(lengths, dtype=np.float64)
+    radial_scale = np.minimum(lengths_arr, float(max_radial_scale))
+    head_length = _ARROW_HEAD_FRACTION * radial_scale
+    shaft_length = lengths_arr - head_length
+    return radial_scale, shaft_length, head_length
+
+
+def _arrow_rotations_from_z(directions: np.ndarray) -> np.ndarray:
+    """Return batch ``(N, 3, 3)`` SO(3) rotation matrices mapping ``+Z`` to ``directions``."""
+    dirs = np.asarray(directions, dtype=np.float64).reshape(-1, 3)
+    norms = np.linalg.norm(dirs, axis=1, keepdims=True)
+    safe_norms = np.where(norms > 1e-12, norms, 1.0)
+    unit = dirs / safe_norms
+
+    dx = unit[:, 0]
+    dy = unit[:, 1]
+    dz = unit[:, 2]
+    one_plus_dz = 1.0 + dz
+    antiparallel = one_plus_dz <= 1e-6
+    inv = np.where(antiparallel, 0.0, 1.0 / np.where(antiparallel, 1.0, one_plus_dz))
+
+    rot = np.empty((unit.shape[0], 3, 3), dtype=np.float64)
+    rot[:, 0, 0] = np.where(antiparallel, 1.0, 1.0 - dx * dx * inv)
+    rot[:, 0, 1] = np.where(antiparallel, 0.0, -dx * dy * inv)
+    rot[:, 0, 2] = np.where(antiparallel, 0.0, dx)
+
+    rot[:, 1, 0] = np.where(antiparallel, 0.0, -dx * dy * inv)
+    rot[:, 1, 1] = np.where(antiparallel, -1.0, 1.0 - dy * dy * inv)
+    rot[:, 1, 2] = np.where(antiparallel, 0.0, dy)
+
+    rot[:, 2, 0] = np.where(antiparallel, 0.0, -dx)
+    rot[:, 2, 1] = np.where(antiparallel, 0.0, -dy)
+    rot[:, 2, 2] = np.where(antiparallel, -1.0, dz)
+    return rot
 
 
 def _arrow_rotation_from_z(direction: np.ndarray) -> np.ndarray:
@@ -445,13 +515,25 @@ class StructurePlotWidget(scene.SceneCanvas):
         self.ortho = False
         self.atom_items = []  # Store atom meshes and metadata
         self.bond_items = []  # Store bond meshes
+        self._bond_mesh = None
+        self._bond_meshdata = None
+        self._bond_shading_filter = None
         self.arrow_items = []
         self.arrow_colorbar = None
         self._arrow_mesh = None
-        self._arrow_base_vertices_h = None
+        self._arrow_meshdata = None
+        self._arrow_shading_filter = None
+        self._arrow_base_xy = None
+        self._arrow_shaft_z_norm = None
+        self._arrow_head_z_norm = None
+        self._arrow_base_normals = None
         self._arrow_base_faces = None
         self._arrow_base_vertex_count = 0
         self._arrow_colorbar_signature = None
+        self._highlighted_atoms: set[int] = set()
+        self._highlight_halo_mesh = None
+        self._highlight_halo_meshdata = None
+        self._highlight_halo_shading_filter = None
         self._rotation_center_marker = None
         self._atom_mesh = None
         self._atom_meshdata = None
@@ -480,7 +562,7 @@ class StructurePlotWidget(scene.SceneCanvas):
 
 
         # Precompute cylinder template
-        self.cylinder_meshdata = create_cylinder(10,10, radius=[0.1,0.1],offset=False)
+        self.cylinder_meshdata = create_cylinder(1, 10, radius=[0.1, 0.1], offset=False)
 
 
 
@@ -762,14 +844,20 @@ class StructurePlotWidget(scene.SceneCanvas):
             self.show_structure(self.structure)
 
     def update_lighting(self):
-        """Update the shading filter to align lighting with the current camera orientation.
+        """Update shading filters to align lighting with the current camera orientation.
         """
-        # return
         transform = self.view.camera.transform
         dir = np.concatenate((self.initial_light_dir, [0]))
-        light_dir = transform.map(dir)[:3]
-        # Update shading filter for atoms, bonds, and halos
-        self.shading_filter.light_dir  = tuple(light_dir)
+        light_dir = tuple(transform.map(dir)[:3])
+        # Update shading filters for atoms, bonds, arrows, and halos
+        for shading_filter in (
+            self.shading_filter,
+            self._bond_shading_filter,
+            self._arrow_shading_filter,
+            self._highlight_halo_shading_filter,
+        ):
+            if shading_filter is not None:
+                shading_filter.light_dir = light_dir
         self.update()
 
         return
@@ -859,7 +947,7 @@ class StructurePlotWidget(scene.SceneCanvas):
         #         update_axis_visual()
         #
         #
-        directions = [a1 / np.linalg.norm(a1),a2/ np.linalg.norm(a2), a3 / np.linalg.norm(a3)]
+        directions = _safe_axis_directions(structure.cell)
         axes_signature = tuple(np.round(np.asarray(directions, dtype=np.float64).ravel(), 8))
         if self.axes is None:
             self.axes = ArrowAxes(
@@ -877,95 +965,134 @@ class StructurePlotWidget(scene.SceneCanvas):
             self.axes.update_directions(directions)
             self._axes_signature = axes_signature
 
+    def _clear_bond_visuals(self):
+        """Remove any existing bond meshes from the scene."""
+        if self._bond_mesh is not None:
+            self._bond_mesh.parent = None
+            self._bond_mesh = None
+        self._bond_meshdata = None
+        self._bond_shading_filter = None
+        self.bond_items = []
+
     def show_bond(self, structure):
-        """Draw bonds as cylinders between atom pairs.
+        """Draw bonds as vectorized half-cylinders between atom pairs.
         
         Parameters
         ----------
         structure : Any
             Structure containing atom positions and metadata.
         """
-        for item in self.bond_items:
-            item.parent = None
-        self.bond_items = []
         if not self.show_bond_flag:
+            self._clear_bond_visuals()
             return
         bond_pairs = structure.get_bond_pairs()
+        if bond_pairs is None or len(bond_pairs) == 0:
+            self._clear_bond_visuals()
+            return
 
-        # Use precomputed cylinder template
-        z_axis = np.array([0, 0, 1], dtype=float)
+        pairs = np.asarray(bond_pairs, dtype=np.intp).reshape(-1, 2)
+        if pairs.shape[0] == 0:
+            self._clear_bond_visuals()
+            return
 
-        all_vertices = []
-        all_faces = []
-        all_colors = []
-        offset = 0
-        base_faces=self.cylinder_meshdata.get_faces()
-        base_vertices=self.cylinder_meshdata.get_vertices()
-        for pair in bond_pairs:
-            elem0 = str(structure.numbers[pair[0]])
-            elem1 = str(structure.numbers[pair[1]])
-            pos1 = structure.positions[pair[0]]
-            pos2 = structure.positions[pair[1]]
-            color1 = Color(table_info.get(elem0, {'color': '#808080'})['color']).rgba
-            color2 = Color(table_info.get(elem1, {'color': '#808080'})['color']).rgba
-            radius1 = table_info.get(elem0, {'color': '#808080'})['radii'] / 150 * self.scale_factor
-            radius2 = table_info.get(elem1, {'radii': 70})['radii'] / 150 * self.scale_factor
-            bond_radius = 0.12
+        positions = np.asarray(structure.positions, dtype=np.float32)
+        numbers = np.asarray(structure.numbers, dtype=np.intp)
+        idx0 = pairs[:, 0]
+        idx1 = pairs[:, 1]
 
-            vector = pos2 - pos1
-            full_length = np.linalg.norm(vector)
-            if full_length == 0:
-                continue
-            direction = vector / full_length
+        pos1 = positions[idx0]
+        pos2 = positions[idx1]
+        vectors = pos2 - pos1
+        full_lengths = np.linalg.norm(vectors, axis=1)
 
-            bond_length = full_length - radius1 - radius2
+        z0 = numbers[idx0]
+        z1 = numbers[idx1]
+        style0 = np.where((z0 >= 0) & (z0 <= _MAX_TABLE_ATOMIC_NUMBER), z0, 0)
+        style1 = np.where((z1 >= 0) & (z1 <= _MAX_TABLE_ATOMIC_NUMBER), z1, 0)
 
-            start1 = pos1 + direction * radius1
-            mid = start1 + direction * (bond_length / 2)
-            length1 = bond_length / 2
-            length2 = bond_length / 2
-            # Compute orthogonal vectors (as in show_bond)
-            if abs(direction[2]) < 0.999:
-                v1 = np.cross(direction, [0, 0, 1])
-            else:
-                v1 = np.cross(direction, [0, 1, 0])
-            v1 = v1 / np.linalg.norm(v1)
-            v2 = np.cross(direction, v1)
-            v2 = v2 / np.linalg.norm(v2)
+        scale_factor = np.float32(self.scale_factor)
+        radius1 = _ATOM_RADIUS_LOOKUP[style0] * scale_factor
+        radius2 = _ATOM_RADIUS_LOOKUP[style1] * scale_factor
+        bond_lengths = full_lengths - radius1 - radius2
 
-            # Construct rotation matrix to align Z-axis with direction
-            rot = np.eye(4)
-            rot[:3, 0] = v1  # X-axis maps to v1
-            rot[:3, 1] = v2  # Y-axis maps to v2
-            rot[:3, 2] = direction  # Z-axis maps to bond direction
-            base_vertices_size=base_vertices.shape[0]
-            for start, length, color in [(start1, length1, color1), (mid, length2, color2)]:
-                scale = np.diag([1.0, 1.0, length, 1.0])
-                transform = rot @ scale
-                transform[:3, 3] = start
-                verts = np.c_[base_vertices, np.ones(base_vertices_size)]
-                verts = (transform @ verts.T).T[:, :3]
-                faces = base_faces + offset
-                offset +=base_vertices_size
+        valid = (
+            np.isfinite(full_lengths)
+            & (full_lengths > 1e-12)
+            & np.isfinite(bond_lengths)
+            & (bond_lengths > 1e-12)
+        )
+        if not np.any(valid):
+            self._clear_bond_visuals()
+            return
 
-                color_array = np.tile(color, (base_vertices_size, 1))
-                all_vertices.append(verts)
-                all_faces.append(faces)
-                all_colors.append(color_array)
+        pos1 = pos1[valid]
+        vectors = vectors[valid]
+        full_lengths = full_lengths[valid]
+        radius1 = radius1[valid]
+        half_lengths = (bond_lengths[valid] * np.float32(0.5)).astype(np.float32, copy=False)
+        color1 = _ATOM_COLOR_LOOKUP[style0[valid]]
+        color2 = _ATOM_COLOR_LOOKUP[style1[valid]]
 
-        # Merge all cylinders
-        if all_vertices:
-            vertices = np.vstack(all_vertices)
-            faces = np.vstack(all_faces)
-            colors = np.vstack(all_colors)
-            mesh_data = MeshData(vertices=vertices, faces=faces, vertex_colors=colors)
-            mesh = Mesh(
-                meshdata=mesh_data,
-                # shading='smooth',
-                parent=self.view.scene
+        directions = (vectors / full_lengths[:, None]).astype(np.float32, copy=False)
+        start1 = pos1 + directions * radius1[:, None]
+        mid = start1 + directions * half_lengths[:, None]
+
+        # Vectorized orthonormal frame (v1, v2, direction) per bond.
+        use_z = np.abs(directions[:, 2]) < 0.999
+        ref = np.where(
+            use_z[:, None],
+            np.array([0.0, 0.0, 1.0], dtype=np.float32),
+            np.array([0.0, 1.0, 0.0], dtype=np.float32),
+        )
+        v1 = np.cross(directions, ref)
+        v1_norm = np.linalg.norm(v1, axis=1, keepdims=True)
+        v1 = v1 / np.where(v1_norm > 1e-12, v1_norm, 1.0)
+        v2 = np.cross(directions, v1)
+        v2_norm = np.linalg.norm(v2, axis=1, keepdims=True)
+        v2 = v2 / np.where(v2_norm > 1e-12, v2_norm, 1.0)
+
+        base_vertices = np.asarray(self.cylinder_meshdata.get_vertices(), dtype=np.float32)
+        base_faces = np.asarray(self.cylinder_meshdata.get_faces(), dtype=np.uint32)
+        base_normals = np.asarray(self.cylinder_meshdata.get_vertex_normals(), dtype=np.float32)
+        base_vertex_count = int(base_vertices.shape[0])
+        bond_count = int(directions.shape[0])
+
+        basis_rot = np.stack((v1, v2, directions), axis=1).astype(np.float32, copy=False)
+        basis_scaled = basis_rot.copy()
+        basis_scaled[:, 2, :] *= half_lengths[:, None]
+
+        local_cyl = np.matmul(base_vertices, basis_scaled)
+        verts1 = local_cyl + start1[:, None, :]
+        verts2 = local_cyl + mid[:, None, :]
+        vertices = np.concatenate((verts1, verts2), axis=0).reshape(-1, 3)
+
+        cyl_normals = np.matmul(base_normals, basis_rot)
+        normals = np.concatenate((cyl_normals, cyl_normals), axis=0).reshape(-1, 3)
+
+        offsets = np.arange(2 * bond_count, dtype=np.uint32) * base_vertex_count
+        faces = (base_faces[None, :, :] + offsets[:, None, None]).reshape(-1, 3)
+        colors = np.repeat(np.concatenate((color1, color2), axis=0), base_vertex_count, axis=0)
+
+        self._bond_meshdata = _ReusableSphereMeshData(
+            vertices=vertices,
+            faces=faces,
+            vertex_colors=colors,
+            vertex_normals=normals,
+        )
+        if self._bond_mesh is None:
+            self._bond_mesh = Mesh(
+                meshdata=self._bond_meshdata,
+                parent=self.view.scene,
             )
-            # mesh.attach(self.shading_filter)
-            self.bond_items.append(mesh)
+            self._bond_shading_filter = ShadingFilter(
+                shading="smooth",
+                ambient_light=(1, 1, 1, 0.5),
+            )
+            self._bond_shading_filter.light_dir = self.shading_filter.light_dir
+            self._bond_mesh.attach(self._bond_shading_filter)
+        else:
+            self._bond_mesh.set_data(meshdata=self._bond_meshdata)
+        self.bond_items = [self._bond_mesh]
 
     def show_elem(self, structure):
         """Render atom spheres for the current structure and mark problematic bonds.
@@ -975,9 +1102,6 @@ class StructurePlotWidget(scene.SceneCanvas):
         structure : Any
             Structure instance providing ``numbers`` and ``positions`` arrays.
         """
-        for item in self.atom_items:
-            if item['halo']:
-                item['halo'].parent = None
         self.atom_items = []
 
         sphere_vertices=self.sphere_meshdata.get_vertices()
@@ -1014,6 +1138,7 @@ class StructurePlotWidget(scene.SceneCanvas):
                 self._atom_mesh.parent = None
                 self._atom_mesh = None
             self._atom_meshdata = None
+            self.highlight_atoms((), replace=True)
             return
 
         vertices = (self._atom_template_vertices + positions[:, None, :]).reshape(-1, 3)
@@ -1052,18 +1177,19 @@ class StructurePlotWidget(scene.SceneCanvas):
                 'vertex_range': idx * sphere_vertices_size
             })
 
-        # Highlight bad bonds
-
+        # Highlight bad bonds in one batched mesh update.
         radius_coefficient = Config.getfloat("widget", "radius_coefficient", 0.7)
 
         bond_pairs = structure.get_bad_bond_pairs(
             radius_coefficient,
             max_atoms=AUTO_BAD_BOND_HIGHLIGHT_MAX_ATOMS,
         )
-
-        for pair in bond_pairs:
-            self.highlight_atom(pair[0])
-            self.highlight_atom(pair[1])
+        highlighted = [
+            atom_idx
+            for pair in bond_pairs
+            for atom_idx in (pair[0], pair[1])
+        ]
+        self.highlight_atoms(highlighted, replace=True)
 
     def _clear_arrow_visuals(self):
         """Remove any existing arrow visuals from the scene.
@@ -1071,6 +1197,8 @@ class StructurePlotWidget(scene.SceneCanvas):
         if self._arrow_mesh is not None:
             self._arrow_mesh.parent = None
             self._arrow_mesh = None
+        self._arrow_meshdata = None
+        self._arrow_shading_filter = None
         self.arrow_items = []
         if self.arrow_colorbar:
             self.arrow_colorbar.parent = None
@@ -1079,17 +1207,50 @@ class StructurePlotWidget(scene.SceneCanvas):
             self.arrow_colorbar = None
         self._arrow_colorbar_signature = None
 
+    def _ensure_arrow_template(self):
+        """Precompute base shaft/head arrow geometry and normals once."""
+        if self._arrow_base_xy is not None:
+            return
+        cyl = create_cylinder(1, 16, radius=[0.05, 0.05], length=_ARROW_SHAFT_FRACTION)
+        cone = create_cone(16, radius=0.1, length=_ARROW_HEAD_FRACTION)
+        cyl_verts = np.asarray(cyl.get_vertices(), dtype=np.float32)
+        cone_verts = np.asarray(cone.get_vertices(), dtype=np.float32)
+        cyl_normals = np.asarray(cyl.get_vertex_normals(), dtype=np.float32)
+        cone_normals = np.asarray(cone.get_vertex_normals(), dtype=np.float32)
+
+        self._arrow_base_xy = np.vstack((cyl_verts[:, :2], cone_verts[:, :2])).astype(
+            np.float32, copy=False
+        )
+        self._arrow_shaft_z_norm = (cyl_verts[:, 2] / np.float32(_ARROW_SHAFT_FRACTION)).astype(
+            np.float32, copy=False
+        )
+        self._arrow_head_z_norm = (cone_verts[:, 2] / np.float32(_ARROW_HEAD_FRACTION)).astype(
+            np.float32, copy=False
+        )
+        self._arrow_base_normals = np.vstack((cyl_normals, cone_normals)).astype(
+            np.float32, copy=False
+        )
+        self._arrow_base_faces = np.vstack(
+            (
+                np.asarray(cyl.get_faces(), dtype=np.uint32),
+                np.asarray(cone.get_faces(), dtype=np.uint32) + np.uint32(cyl_verts.shape[0]),
+            )
+        )
+        self._arrow_base_vertex_count = int(self._arrow_base_xy.shape[0])
+
     def show_arrow(self, prop_name="spin", scale=1.0, cmap="viridis", label: str | None = None):
         """Render directional arrows that indicate per-atom vector data.
         
         Parameters
         ----------
-        arrow_array : ndarray
-            Array of vectors to draw as arrows.
-        colors : Sequence or None
-            Colours applied to arrow shafts.
-        color_map : str or None
-            Colormap name used when ``colors`` is ``None``.
+        prop_name : str, optional
+            Atomic property key containing per-atom 3D vectors.
+        scale : float, optional
+            Multiplicative scale applied to vector lengths.
+        cmap : str, optional
+            VisPy colormap name mapped from vector magnitudes.
+        label : str or None, optional
+            Colorbar label override.
         """
         self.arrow_config = {"prop_name": prop_name, "scale": scale, "cmap": cmap, "label": label}
         if self.structure is None:
@@ -1098,91 +1259,113 @@ class StructurePlotWidget(scene.SceneCanvas):
         if prop_name not in self.structure.atomic_properties:
             self._clear_arrow_visuals()
             return
-        vectors = self.structure.atomic_properties[prop_name]
-        if vectors.ndim != 2 or vectors.shape[1] != 3:
+        vectors = np.asarray(self.structure.atomic_properties[prop_name], dtype=np.float64)
+        positions = np.asarray(self.structure.positions, dtype=np.float32)
+        if vectors.ndim != 2 or vectors.shape[1] != 3 or vectors.shape[0] != positions.shape[0]:
             self._clear_arrow_visuals()
             return
-        vectors = vectors * scale
+        vectors = vectors * float(scale)
 
         mags = np.linalg.norm(vectors, axis=1)
-        max_mag = mags.max() if np.any(mags) else 1.0
-        min_mag = mags.min() if np.any(mags) else 0
+        finite_mags = mags[np.isfinite(mags)]
+        max_mag = float(finite_mags.max()) if finite_mags.size and np.any(finite_mags) else 1.0
+        min_mag = float(finite_mags.min()) if finite_mags.size and np.any(finite_mags) else 0.0
+
+        valid = np.isfinite(mags) & (mags > 1e-12) & np.all(np.isfinite(positions), axis=1)
+        if not np.any(valid):
+            self._clear_arrow_visuals()
+            return
 
         cmap_obj = get_colormap(cmap)
-        color_values = cmap_obj.map(mags / max_mag if max_mag > 0 else mags)
+        safe_mags = np.where(np.isfinite(mags), mags, 0.0)
+        color_values = np.asarray(
+            cmap_obj.map(safe_mags / max_mag if max_mag > 0 else safe_mags),
+            dtype=np.float32,
+        )
 
-        if self._arrow_base_vertices_h is None:
-            arrow_meshdata = create_arrow_mesh()
-            base_vertices = np.asarray(arrow_meshdata.get_vertices(), dtype=np.float32)
-            self._arrow_base_vertices_h = np.c_[base_vertices, np.ones(base_vertices.shape[0], dtype=np.float32)]
-            self._arrow_base_faces = np.asarray(arrow_meshdata.get_faces(), dtype=np.uint32)
-            self._arrow_base_vertex_count = int(base_vertices.shape[0])
-        base_vertices_h = self._arrow_base_vertices_h
+        self._ensure_arrow_template()
+        base_xy = self._arrow_base_xy
+        shaft_z_norm = self._arrow_shaft_z_norm
+        head_z_norm = self._arrow_head_z_norm
+        base_normals = self._arrow_base_normals
         base_faces = self._arrow_base_faces
-        base_vertices_size = self._arrow_base_vertex_count
+        base_vertex_count = self._arrow_base_vertex_count
 
-        all_vertices = []
-        all_faces = []
-        all_colors = []
-        offset = 0
+        valid_positions = positions[valid]
+        valid_vectors = vectors[valid]
+        valid_mags = mags[valid]
+        valid_colors = color_values[valid]
 
-        for index, (pos, vec, color) in enumerate(zip(self.structure.positions, vectors, color_values)):
-            length = np.linalg.norm(vec)
-            radius = self.atom_items[index]['size']
-            if length == 0:
-                continue
-            length += radius
-            direction = vec / np.linalg.norm(vec)
-            rot = _arrow_rotation_from_z(direction)
-
-            scale_mat = np.diag([length, length, length, 1.0])
-            transform = rot @ scale_mat
-            transform[:3, 3] = pos
-            verts = (transform @ base_vertices_h.T).T[:, :3]
-
-            faces = base_faces + offset
-            offset += base_vertices_size
-
-            all_vertices.append(verts)
-            all_faces.append(faces)
-            all_colors.append(np.repeat([color], base_vertices_size, axis=0))
-
-        if all_vertices:
-            vertices = np.vstack(all_vertices)
-            faces = np.vstack(all_faces)
-            colors = np.vstack(all_colors)
-            if self._arrow_mesh is None:
-                self._arrow_mesh = Mesh(
-                    vertices=vertices,
-                    faces=faces,
-                    vertex_colors=colors,
-                    parent=self.view.scene,
-                )
-                self._arrow_mesh.set_gl_state(depth_test=True, cull_face=False)
-                self.arrow_items = [self._arrow_mesh]
-            else:
-                self._arrow_mesh.set_data(vertices=vertices, faces=faces, vertex_colors=colors)
-
-            signature = (cmap, label or prop_name)
-            clim = (round(float(min_mag), 2), round(float(max_mag), 2))
-            if self.arrow_colorbar is None or self._arrow_colorbar_signature != signature:
-                if self.arrow_colorbar is not None:
-                    self.arrow_colorbar.parent = None
-                self.arrow_colorbar = scene.ColorBar(cmap=cmap_obj, orientation='right',
-                                                     pos=(self.size[0]-50,self.size[1]-150),
-                                                     size=(200,10),
-                                                     label=label or prop_name,clim=clim,parent=self.scene)
-                self._arrow_colorbar_signature = signature
-            else:
-                self.arrow_colorbar.clim = clim
-            # self.arrow_colorbar.transform = STTransform(translate=(-25, -25, 0))
-            # self.arrow_colorbar.update()
-
-            # self.arrow_colorbar.height_max = 100
-            # self.arrow_colorbar.width_max = 5
-            # self.grid.add_widget(self.arrow_colorbar,row=0, col=9,row_span=10,col_span=1 )
+        if self._atom_sizes is not None and len(self._atom_sizes) == positions.shape[0]:
+            atom_radii = np.asarray(self._atom_sizes, dtype=np.float64)[valid]
         else:
-            self._clear_arrow_visuals()
+            atom_radii = np.array(
+                [self.atom_items[i]['size'] for i in np.flatnonzero(valid)],
+                dtype=np.float64,
+            )
+
+        lengths = valid_mags + atom_radii
+        directions = valid_vectors / valid_mags[:, None]
+        radial_scale, shaft_length, head_length = _arrow_scale_parameters(lengths)
+
+        radial_f32 = radial_scale.astype(np.float32)
+        shaft_f32 = shaft_length.astype(np.float32)
+        head_f32 = head_length.astype(np.float32)
+
+        scaled_xy = radial_f32[:, None, None] * base_xy[None, :, :]
+        scaled_z_shaft = shaft_f32[:, None] * shaft_z_norm[None, :]
+        scaled_z_head = shaft_f32[:, None] + head_f32[:, None] * head_z_norm[None, :]
+        scaled_z = np.concatenate((scaled_z_shaft, scaled_z_head), axis=1)
+        local_verts = np.concatenate((scaled_xy, scaled_z[:, :, None]), axis=2)
+
+        rot_t = _arrow_rotations_from_z(directions).swapaxes(1, 2).astype(np.float32, copy=False)
+        vertices = (np.matmul(local_verts, rot_t) + valid_positions[:, None, :]).reshape(-1, 3)
+        normals = np.matmul(base_normals, rot_t).reshape(-1, 3)
+
+        arrow_count = int(valid_positions.shape[0])
+        offsets = np.arange(arrow_count, dtype=np.uint32) * base_vertex_count
+        faces = (base_faces[None, :, :] + offsets[:, None, None]).reshape(-1, 3)
+        colors = np.repeat(valid_colors, base_vertex_count, axis=0)
+
+        self._arrow_meshdata = _ReusableSphereMeshData(
+            vertices=vertices,
+            faces=faces,
+            vertex_colors=colors,
+            vertex_normals=normals,
+        )
+        if self._arrow_mesh is None:
+            self._arrow_mesh = Mesh(
+                meshdata=self._arrow_meshdata,
+                parent=self.view.scene,
+            )
+            self._arrow_mesh.set_gl_state(depth_test=True, cull_face=False)
+            self._arrow_shading_filter = ShadingFilter(
+                shading="smooth",
+                ambient_light=(1, 1, 1, 0.5),
+            )
+            self._arrow_shading_filter.light_dir = self.shading_filter.light_dir
+            self._arrow_mesh.attach(self._arrow_shading_filter)
+            self.arrow_items = [self._arrow_mesh]
+        else:
+            self._arrow_mesh.set_data(meshdata=self._arrow_meshdata)
+
+        signature = (cmap, label or prop_name)
+        clim = (round(float(min_mag), 2), round(float(max_mag), 2))
+        if self.arrow_colorbar is None or self._arrow_colorbar_signature != signature:
+            if self.arrow_colorbar is not None:
+                self.arrow_colorbar.parent = None
+            self.arrow_colorbar = scene.ColorBar(
+                cmap=cmap_obj,
+                orientation='right',
+                pos=(self.size[0] - 50, self.size[1] - 150),
+                size=(200, 10),
+                label=label or prop_name,
+                clim=clim,
+                parent=self.scene,
+            )
+            self._arrow_colorbar_signature = signature
+        else:
+            self.arrow_colorbar.clim = clim
 
     def clear_arrow(self):
         """Remove arrow visuals and associated colourbars from the scene.
@@ -1190,8 +1373,97 @@ class StructurePlotWidget(scene.SceneCanvas):
         self._clear_arrow_visuals()
         self.arrow_config = None
 
+    def _clear_highlight_halos(self):
+        """Remove the batched highlight halo mesh from the scene."""
+        if self._highlight_halo_mesh is not None:
+            self._highlight_halo_mesh.parent = None
+            self._highlight_halo_mesh = None
+        self._highlight_halo_meshdata = None
+        self._highlight_halo_shading_filter = None
+
+    def _rebuild_highlight_halos(self):
+        """Rebuild the single batched highlight halo mesh for all highlighted atoms."""
+        valid_indices = sorted(
+            idx for idx in self._highlighted_atoms if 0 <= idx < len(self.atom_items)
+        )
+        self._highlighted_atoms = set(valid_indices)
+        if not valid_indices:
+            self._clear_highlight_halos()
+            for atom in self.atom_items:
+                atom['halo'] = None
+            return
+
+        indices_arr = np.asarray(valid_indices, dtype=np.intp)
+        halo_positions = np.array(
+            [self.atom_items[i]['position'] for i in valid_indices],
+            dtype=np.float32,
+        )
+        if self._atom_sizes is not None and len(self._atom_sizes) == len(self.atom_items):
+            halo_sizes = np.asarray(self._atom_sizes, dtype=np.float32)[indices_arr] * np.float32(1.2)
+        else:
+            halo_sizes = np.array(
+                [float(self.atom_items[i]['size']) * 1.2 for i in valid_indices],
+                dtype=np.float32,
+            )
+
+        sphere_verts = np.asarray(self.sphere_meshdata.get_vertices(), dtype=np.float32)
+        sphere_faces = np.asarray(self.sphere_meshdata.get_faces(), dtype=np.uint32)
+        sphere_normals = np.asarray(self.sphere_meshdata.get_vertex_normals(), dtype=np.float32)
+        sphere_vertex_count = int(sphere_verts.shape[0])
+
+        vertices = (
+            sphere_verts[None, :, :] * halo_sizes[:, None, None] + halo_positions[:, None, :]
+        ).reshape(-1, 3)
+        offsets = np.arange(indices_arr.size, dtype=np.uint32) * sphere_vertex_count
+        faces = (sphere_faces[None, :, :] + offsets[:, None, None]).reshape(-1, 3)
+        vertex_normals = np.tile(sphere_normals, (indices_arr.size, 1))
+        vertex_colors = np.broadcast_to(
+            _HIGHLIGHT_HALO_COLOR,
+            (vertices.shape[0], 4),
+        ).copy()
+
+        self._highlight_halo_meshdata = _ReusableSphereMeshData(
+            vertices=vertices,
+            faces=faces,
+            vertex_colors=vertex_colors,
+            vertex_normals=vertex_normals,
+        )
+        if self._highlight_halo_mesh is None:
+            self._highlight_halo_mesh = Mesh(
+                meshdata=self._highlight_halo_meshdata,
+                parent=self.view.scene,
+            )
+            self._highlight_halo_shading_filter = ShadingFilter(
+                shading="smooth",
+                ambient_light=(1, 1, 1, 0.5),
+            )
+            self._highlight_halo_shading_filter.light_dir = self.shading_filter.light_dir
+            self._highlight_halo_mesh.attach(self._highlight_halo_shading_filter)
+        else:
+            self._highlight_halo_mesh.set_data(meshdata=self._highlight_halo_meshdata)
+
+        highlighted_set = self._highlighted_atoms
+        for idx, atom in enumerate(self.atom_items):
+            atom['halo'] = self._highlight_halo_mesh if idx in highlighted_set else None
+
+    def highlight_atoms(self, atom_indices, *, replace: bool = False):
+        """Highlight multiple atoms in a single batched mesh update."""
+        had_halos = bool(self._highlighted_atoms) or self._highlight_halo_mesh is not None
+        valid = {
+            int(idx)
+            for idx in (atom_indices or ())
+            if 0 <= int(idx) < len(self.atom_items)
+        }
+        if replace:
+            self._highlighted_atoms = valid
+        else:
+            self._highlighted_atoms.update(valid)
+        self._rebuild_highlight_halos()
+        if had_halos or self._highlighted_atoms:
+            self.update()
+
     def highlight_atom(self, atom_index):
-        """Emphasise an atom by adding a halo mesh.
+        """Emphasise an atom by adding it to the batched highlight halo mesh.
         
         Parameters
         ----------
@@ -1199,21 +1471,8 @@ class StructurePlotWidget(scene.SceneCanvas):
             Index of the atom to highlight.
         """
         if 0 <= atom_index < len(self.atom_items):
-            atom = self.atom_items[atom_index]
-            if atom['halo']:
-                atom['halo'].parent = None
-            halo_size = atom['size'] * 1.2
-            halo_color = [1, 1, 0, 0.6]
-            vertices = self.sphere_meshdata.get_vertices() * halo_size + atom['position']
-            mesh_data = MeshData(vertices=vertices, faces=self.sphere_meshdata.get_faces())
-            halo = Mesh(
-                meshdata=mesh_data,
-                color=halo_color,
-                shading='smooth',
-                parent=self.view.scene
-            )
-
-            self.atom_items[atom_index]['halo'] = halo
+            self._highlighted_atoms.add(int(atom_index))
+            self._rebuild_highlight_halos()
             self.update()
 
     def reset_atom(self, atom_index):
@@ -1225,10 +1484,8 @@ class StructurePlotWidget(scene.SceneCanvas):
             Index of the atom whose highlight should be cleared.
         """
         if 0 <= atom_index < len(self.atom_items):
-            atom = self.atom_items[atom_index]
-            if atom['halo']:
-                atom['halo'].parent = None
-                self.atom_items[atom_index]['halo'] = None
+            self._highlighted_atoms.discard(int(atom_index))
+            self._rebuild_highlight_halos()
             self.update()
 
 

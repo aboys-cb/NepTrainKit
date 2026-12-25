@@ -112,6 +112,68 @@ def test_unprotected_owner_destruction_reproduces_reported_qthread_abort(tmp_pat
     assert 'Destroyed while thread' in result.stderr
 
 
+def test_unparented_background_task_survives_python_gc_while_running(tmp_path):
+    gc_script = r'''
+import gc, os, sys, threading, time
+from pathlib import Path
+import NepTrainKit.paths as paths
+paths.get_user_config_path = lambda **kwargs: paths.ensure_directory(
+    Path(os.environ['NEPTRAINKIT_LIBRARY']).parent / 'config')
+from PySide6.QtCore import QTimer, qInstallMessageHandler
+from PySide6.QtWidgets import QApplication
+from NepTrainKit.ui.threads import BackgroundTask, _active_threads
+
+def qt_message(kind, context, message):
+    print(message, file=sys.stderr, flush=True)
+qInstallMessageHandler(qt_message)
+
+app = QApplication([])
+entered, completed = threading.Event(), threading.Event()
+
+def launch():
+    task = BackgroundTask(parent=None, show_tip=False)
+    def work():
+        entered.set()
+        time.sleep(0.15)
+        completed.set()
+    task.start_work(work)
+    # Drop the local reference immediately while the native thread is running.
+
+launch()
+assert entered.wait(2.0)
+gc.collect()
+assert len(_active_threads) >= 1
+
+def check_done():
+    if completed.is_set() and not _active_threads:
+        app.quit()
+
+timer = QTimer()
+timer.setInterval(10)
+timer.timeout.connect(check_done)
+timer.start()
+QTimer.singleShot(5000, app.quit)
+app.exec()
+assert completed.is_set(), 'worker did not complete'
+assert not _active_threads, 'finished worker remained in _active_threads'
+print('gc survival clean', flush=True)
+'''
+    script = tmp_path / 'gc_probe.py'
+    script.write_text(gc_script)
+    env = dict(os.environ, QT_QPA_PLATFORM='offscreen')
+    env['PYTHONPATH'] = str(Path(__file__).resolve().parents[1] / 'src')
+    result = subprocess.run(
+        [sys.executable, str(script)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'gc survival clean' in result.stdout
+    assert 'Destroyed while thread' not in result.stderr
+
+
 def test_shutdown_does_not_launch_deferred_audits_or_update_checks():
     from types import SimpleNamespace
 

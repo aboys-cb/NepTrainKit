@@ -1670,3 +1670,165 @@ def test_clipboard_paste_supports_valid_legacy_workflow_atomically():
     assert page.workspace_card_widget.cards[0].get_params().super_scale == (2, 2, 1)
     assert page.workspace_card_widget.cards[1].get_params().max_num == 4
     _dispose(page)
+
+
+def test_unmerged_fork_branch_header_view_export_and_folder_export(tmp_path):
+    from unittest.mock import Mock
+    from ase.io import read
+
+    app = _app()
+    page = MakeDataWidget()
+    fork = page.add_card("WorkflowFork", at_workflow_root=True)
+    assert fork is not None
+    branch_a, branch_b = fork.branches
+    branch_a.name_edit.setText("Surface path")
+    branch_a.name_edit.editingFinished.emit()
+    branch_b.name_edit.setText("Bulk")
+    branch_b.name_edit.editingFinished.emit()
+
+    card_a1 = _OperationCard(_HistoryOperation("A1"))
+    card_a2 = _OperationCard(_HistoryOperation("A2"))
+    card_b1 = _OperationCard(_HistoryOperation("B1"))
+    fork.add_card(card_a1, branch_a)
+    fork.add_card(card_a2, branch_a)
+    fork.add_card(card_b1, branch_b)
+    page.dataset = [Atoms("H")]
+
+    # Before running, all branch actions and folder export stay disabled.
+    assert not branch_a.view_output_button.isEnabled()
+    assert not branch_a.export_button.isEnabled()
+    assert not branch_b.view_output_button.isEnabled()
+    assert not branch_b.export_button.isEnabled()
+    assert not fork.export_branches_button.isEnabled()
+
+    page.run_card()
+    assert _wait_until(lambda: fork.run_outcome == "succeeded")
+    app.processEvents()
+
+    assert branch_a.view_output_button.isEnabled()
+    assert branch_a.export_button.isEnabled()
+    assert branch_b.view_output_button.isEnabled()
+    assert branch_b.export_button.isEnabled()
+    assert fork.export_branches_button.isVisibleTo(fork)
+    assert fork.export_branches_button.isEnabled()
+
+    # Clicking branch A's View output emits ONLY branch A's terminal result.
+    viewed: list[list] = []
+    page.finalOutputRequestedSignal.connect(viewed.append)
+    branch_a.view_output_button.click()
+    assert len(viewed) == 1
+    assert [atoms.info["history"] for atoms in viewed[0]] == [["A1", "A2"]]
+
+    # Clicking branch B's Export button exports ONLY branch B atomically.
+    single_out = tmp_path / "bulk_branch.xyz"
+    worker = Mock()
+    with (
+        patch("NepTrainKit.ui.views._card.workflow_fork.BackgroundTask", return_value=worker),
+        patch("NepTrainKit.ui.views._card.workflow_fork.call_path_dialog", return_value=str(single_out)) as dlg,
+    ):
+        branch_b.export_button.click()
+    assert dlg.call_args.args[3] == "Bulk.xyz"
+    fn, *args = worker.start_work.call_args.args
+    fn(*args)
+    exported_b = read(single_out, index=":")
+    assert len(exported_b) == 1
+    assert exported_b[0].info["history"] == ["B1"]
+
+    # Clicking "Export branches to folder..." writes one atomic .xyz per branch.
+    folder_out = tmp_path / "exported_branches"
+    folder_worker = Mock()
+    with (
+        patch("NepTrainKit.ui.views._card.workflow_fork.BackgroundTask", return_value=folder_worker),
+        patch("NepTrainKit.ui.views._card.workflow_fork.call_path_dialog", return_value=str(folder_out)),
+    ):
+        fork.export_branches_button.click()
+    fn, *args = folder_worker.start_work.call_args.args
+    fn(*args)
+    assert sorted(p.name for p in folder_out.iterdir()) == ["Bulk.xyz", "Surface_path.xyz"]
+    assert read(folder_out / "Surface_path.xyz", index=":")[0].info["history"] == ["A1", "A2"]
+    assert read(folder_out / "Bulk.xyz", index=":")[0].info["history"] == ["B1"]
+
+    # Invalidating workflow results disables every branch action and folder export.
+    page._invalidate_workflow_results()
+    app.processEvents()
+    assert not branch_a.view_output_button.isEnabled()
+    assert not branch_a.export_button.isEnabled()
+    assert not branch_b.view_output_button.isEnabled()
+    assert not branch_b.export_button.isEnabled()
+    assert not fork.export_branches_button.isEnabled()
+    _dispose(page)
+
+
+def test_unmerged_fork_partial_failure_enables_only_successful_branch_actions():
+    app = _app()
+    page = MakeDataWidget()
+    fork = page.add_card("WorkflowFork", at_workflow_root=True)
+    assert fork is not None
+    branch_a, branch_b = fork.branches
+    fork.add_card(_OperationCard(_FailOperation()), branch_a)
+    fork.add_card(_OperationCard(_HistoryOperation("B")), branch_b)
+    page.dataset = [Atoms("H")]
+
+    with patch("NepTrainKit.ui.widgets.card_widget.MessageManager.send_error_message"):
+        page.run_card()
+        assert _wait_until(lambda: fork.run_outcome == "partial_failed")
+    app.processEvents()
+
+    assert not branch_a.view_output_button.isEnabled()
+    assert not branch_a.export_button.isEnabled()
+    assert branch_b.view_output_button.isEnabled()
+    assert branch_b.export_button.isEnabled()
+    assert fork.export_branches_button.isEnabled()
+    assert page._last_completed_card_index == 0
+    assert page.setting_group.view_output_button.isEnabled()
+    _dispose(page)
+
+
+def test_inspector_shows_unmerged_fork_branch_actions_without_horizontal_scroll():
+    app = _app()
+    page = MakeDataWidget()
+    area = page.workspace_card_widget
+    page.resize(1024, 640)
+    page.show()
+
+    fork = page.add_card("WorkflowFork", at_workflow_root=True)
+    assert fork is not None
+    branch_a, branch_b = fork.branches
+    card_a = _OperationCard(_HistoryOperation("A"))
+    card_b = _OperationCard(_HistoryOperation("B"))
+    fork.add_card(card_a, branch_a)
+    fork.add_card(card_b, branch_b)
+    page.dataset = [Atoms("H")]
+
+    page.run_card()
+    assert _wait_until(lambda: fork.run_outcome == "succeeded")
+    app.processEvents()
+
+    area.select_card(fork, expand=True)
+    app.processEvents()
+    panel = area.guidance_panel
+    assert panel.branch_actions_widget.isVisibleTo(area)
+    assert panel.export_branches_button.isVisibleTo(area)
+    assert panel.branch_view_output_button.isHidden()
+    assert panel.parameter_scroll.horizontalScrollBar().maximum() == 0
+
+    area.select_card(card_a, expand=True)
+    app.processEvents()
+    assert panel.branch_actions_widget.isVisibleTo(area)
+    assert panel.branch_view_output_button.isVisibleTo(area)
+    assert panel.branch_export_button.isVisibleTo(area)
+    assert panel.export_branches_button.isVisibleTo(area)
+    assert panel.parameter_scroll.horizontalScrollBar().maximum() == 0
+
+    viewed: list[list] = []
+    page.finalOutputRequestedSignal.connect(viewed.append)
+    panel.branch_view_output_button.click()
+    assert len(viewed) == 1
+    assert [atoms.info["history"] for atoms in viewed[0]] == [["A"]]
+
+    normal = page.add_card("PerturbCard", at_workflow_root=True)
+    assert normal is not None
+    area.select_card(normal)
+    app.processEvents()
+    assert panel.branch_actions_widget.isHidden()
+    _dispose(page)

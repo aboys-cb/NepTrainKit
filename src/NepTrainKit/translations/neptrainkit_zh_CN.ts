@@ -8531,16 +8531,40 @@ Fixed periodic reference structures; keep input magnetic order and moment magnit
         <translation type="vanished">复制当前工作流卡片 JSON</translation>
     </message>
     <message>
-        <location filename="../ui/views/cards.py" line="86" />
-        <location filename="../ui/views/cards.py" line="97" />
-        <location filename="../ui/views/cards.py" line="102" />
         <source>View all outputs</source>
-        <translation>查看全部输出</translation>
+        <translation type="vanished">查看全部输出</translation>
     </message>
     <message>
-        <location filename="../ui/views/cards.py" line="90" />
         <source>Open outputs from all checked cards in NEP Dataset Display</source>
-        <translation>在 NEP 数据集查看中打开所有已勾选卡片的输出</translation>
+        <translation type="vanished">在 NEP 数据集查看中打开所有已勾选卡片的输出</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/cards.py" line="89" />
+        <location filename="../ui/views/cards.py" line="100" />
+        <location filename="../ui/views/cards.py" line="105" />
+        <source>View final output</source>
+        <translation>查看最终输出</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/cards.py" line="93" />
+        <source>Open the final workflow output in NEP Dataset Display</source>
+        <translation>在 NEP 数据集查看中打开工作流最终输出</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/cards.py" line="109" />
+        <source>View all stage outputs</source>
+        <translation>查看全部阶段输出</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/cards.py" line="113" />
+        <source>Open outputs from all checked stages in NEP Dataset Display</source>
+        <translation>在 NEP 数据集查看中打开所有已勾选阶段的输出</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/cards.py" line="128" />
+        <location filename="../ui/views/cards.py" line="130" />
+        <source>More view output options</source>
+        <translation>更多查看输出选项</translation>
     </message>
     <message>
         <location filename="../ui/views/cards.py" line="106" />
@@ -16180,6 +16204,11 @@ Baseline model: {baseline}</source>
         <location filename="../ui/pages/makedata.py" line="287" />
         <source>Generate a prompt pack or validate and import an AI workflow reply</source>
         <translation>生成提示包，或校验并导入 AI 返回的工作流</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="1236" />
+        <source>Showing terminal outputs from {count} branches with branch tags. Use a branch header button to view one branch alone.</source>
+        <translation>已显示 {count} 条分支的终端输出（带分支标签）。如需单独查看某条分支，请使用分支标题栏按钮。</translation>
     </message>
 </context>
 <context>
@@ -32901,6 +32930,18 @@ Baseline model: {baseline}</source>
         <source>{count} structures</source>
         <translation>{count} 个结构</translation>
     </message>
+    <message>
+        <location filename="../ui/views/_card/workflow_fork.py" line="229" />
+        <location filename="../ui/views/_card/workflow_fork.py" line="230" />
+        <source>View branch output</source>
+        <translation>查看分支输出</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/_card/workflow_fork.py" line="245" />
+        <location filename="../ui/views/_card/workflow_fork.py" line="246" />
+        <source>Export branch output</source>
+        <translation>导出分支输出</translation>
+    </message>
 </context>
 <context>
     <name>WorkflowFork</name>
@@ -33115,6 +33156,38 @@ Baseline model: {baseline}</source>
         <source>Invalid card in permanent branch: {name}</source>
         <translation>永久分支中存在无效卡片：{name}</translation>
     </message>
+    <message>
+        <location filename="../ui/views/_card/workflow_fork.py" line="712" />
+        <location filename="../ui/views/_card/workflow_fork.py" line="721" />
+        <source>Export branches to folder...</source>
+        <translation>导出各分支到文件夹...</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/_card/workflow_fork.py" line="718" />
+        <source>Write each completed branch output as a separate EXTXYZ file in a folder</source>
+        <translation>将每条已完成分支的输出分别保存为文件夹中的独立 EXTXYZ 文件</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/_card/workflow_fork.py" line="1023" />
+        <location filename="../ui/views/_card/workflow_fork.py" line="1035" />
+        <source>This branch has no available output. Run the workflow first.</source>
+        <translation>该分支暂无可用输出，请先运行工作流。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/_card/workflow_fork.py" line="1080" />
+        <source>No completed branch outputs to export. Run the workflow first.</source>
+        <translation>暂无已完成的分支输出可导出，请先运行工作流。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/_card/workflow_fork.py" line="1086" />
+        <source>Choose a folder to export branch outputs</source>
+        <translation>选择用于导出分支输出的文件夹</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/_card/workflow_fork.py" line="1097" />
+        <source>Exporting branch outputs</source>
+        <translation>正在导出分支输出</translation>
+    </message>
 </context>
 <context>
     <name>WorkflowGuidancePanel</name>
@@ -33276,6 +33349,40 @@ Baseline model: {baseline}</source>
         <location filename="../ui/widgets/docker.py" line="404" />
         <source>This workflow container is edited directly on the canvas.</source>
         <translation>此工作流容器直接在画布中编辑。</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="284" />
+        <source>Branch outputs</source>
+        <translation>分支输出</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="289" />
+        <location filename="../ui/widgets/docker.py" line="293" />
+        <location filename="../ui/widgets/docker.py" line="294" />
+        <source>View branch output</source>
+        <translation>查看分支输出</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="299" />
+        <location filename="../ui/widgets/docker.py" line="304" />
+        <source>Export branch</source>
+        <translation>导出分支</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="303" />
+        <source>Export branch output</source>
+        <translation>导出分支输出</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="309" />
+        <location filename="../ui/widgets/docker.py" line="317" />
+        <source>Export branches to folder...</source>
+        <translation>导出各分支到文件夹...</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="314" />
+        <source>Write each completed branch output as a separate EXTXYZ file in a folder</source>
+        <translation>将每条已完成分支的输出分别保存为文件夹中的独立 EXTXYZ 文件</translation>
     </message>
 </context>
 <context>

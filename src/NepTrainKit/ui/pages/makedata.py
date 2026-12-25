@@ -311,6 +311,7 @@ class MakeDataWidget(QWidget):
         self.setting_group.stopSignal.connect(self.stop_run_card)
         self.setting_group.newCardSignal.connect(self.add_card)
         self.setting_group.viewOutputSignal.connect(self.request_selected_outputs)
+        self.setting_group.viewAllOutputsSignal.connect(self.request_all_outputs)
         self.ai_assistant_button = self.setting_group.setting_command.addAction(
             self.ai_assistant_action
         )
@@ -434,12 +435,28 @@ class MakeDataWidget(QWidget):
     def _track_card_parameter_changes(self, card) -> None:
         """Mark named workflows dirty when an editable card control changes."""
         card._tracked_workflow_params = self._card_parameter_snapshot(card)
+        ignored_buttons = {
+            getattr(card, attr, None)
+            for attr in (
+                "view_output_button",
+                "export_button",
+                "collapse_button",
+                "close_button",
+                "copy_json_button",
+                "doc_button",
+                "info_button",
+            )
+        }
         widgets = [card, *card.findChildren(QWidget)]
         editor = getattr(card, "setting_widget", None)
         if editor is not None and editor not in widgets:
             widgets.extend([editor, *editor.findChildren(QWidget)])
         for widget in widgets:
-            if bool(widget.property("workflowDirtyTracked")):
+            if (
+                widget in ignored_buttons
+                or bool(widget.property("workflowDirtyTracked"))
+                or bool(widget.property("workflowOutputAction"))
+            ):
                 continue
             connected = False
             for signal_name in (
@@ -586,6 +603,10 @@ class MakeDataWidget(QWidget):
         self._last_completed_card_index = None
         self.setting_group.set_output_available(False)
         self._lock_sampling_controls(False)
+        guidance_panel = getattr(self.workspace_card_widget, "guidance_panel", None)
+        refresh_branch_actions = getattr(guidance_panel, "_refresh_branch_actions", None)
+        if callable(refresh_branch_actions):
+            refresh_branch_actions()
 
     def _on_sampling_output_finished(self, card):
         if not self._sampling_attached:
@@ -879,6 +900,29 @@ class MakeDataWidget(QWidget):
         if path:
             self.load_base_structure(path)
 
+    @staticmethod
+    def _final_workflow_card(page):
+        """Return the final completed enabled top-level card for ``page``, if any."""
+        enabled_cards = [
+            card
+            for card in page.workspace_card_widget.cards
+            if card.check_state
+        ]
+        if not enabled_cards:
+            return None
+        if hasattr(page, "_last_completed_card_index"):
+            completed_index = page._last_completed_card_index
+            if completed_index is None:
+                return None
+            cards = page.workspace_card_widget.cards
+            if not 0 <= completed_index < len(cards):
+                return None
+            final_card = cards[completed_index]
+            if not final_card.check_state:
+                return None
+            return final_card
+        return enabled_cards[-1]
+
     def _cards_for_export(self, include_all: bool):
         """Return available outputs for the requested workflow export scope."""
         if self._sampling_attached and self._sampling_run_revision != self._sampling_revision:
@@ -891,18 +935,9 @@ class MakeDataWidget(QWidget):
         if not enabled_cards:
             return []
         if not include_all:
-            if hasattr(self, "_last_completed_card_index"):
-                completed_index = self._last_completed_card_index
-                if completed_index is None:
-                    return []
-                cards = self.workspace_card_widget.cards
-                if not 0 <= completed_index < len(cards):
-                    return []
-                final_card = cards[completed_index]
-                if not final_card.check_state:
-                    return []
-            else:
-                final_card = enabled_cards[-1]
+            final_card = MakeDataWidget._final_workflow_card(self)
+            if final_card is None:
+                return []
             return MakeDataWidget._available_output_cards(final_card)
         outputs = []
         for card in enabled_cards:
@@ -973,6 +1008,14 @@ class MakeDataWidget(QWidget):
             MessageManager.send_info_message(message)
             return
         if not include_all and len(cards) > 1:
+            final_card = MakeDataWidget._final_workflow_card(self)
+            if (
+                final_card is not None
+                and not bool(getattr(final_card, "merge_enabled", False))
+                and callable(getattr(final_card, "export_branches_to_folder", None))
+            ):
+                final_card.export_branches_to_folder()
+                return
             MessageManager.send_info_message(
                 self.tr(
                     "The workflow has multiple independent branch outputs. Export each branch separately or insert an explicit Merge."
@@ -1039,6 +1082,9 @@ class MakeDataWidget(QWidget):
                 )
                 return
             first_card.set_dataset(self.dataset or [])
+
+            for node in self.workspace_card_widget.all_cards():
+                node._tracked_workflow_params = self._card_parameter_snapshot(node)
 
             self._sampling_run_revision = self._sampling_revision
             self._lock_sampling_controls(True)
@@ -1115,13 +1161,18 @@ class MakeDataWidget(QWidget):
             return
         current_card=cards[current_card_index]
         current_card.runFinishedSignal.disconnect(self._run_next_card)
-        if getattr(current_card, "run_outcome", "succeeded") != "succeeded":
+        outcome = getattr(current_card, "run_outcome", "succeeded")
+        if outcome == "partial_failed" and MakeDataWidget._available_output_cards(current_card):
+            self._last_completed_card_index = current_card_index
+            self._lock_sampling_controls(False)
+            self.setting_group.set_running(False)
+            self._refresh_selected_output_available()
+            return
+        if outcome != "succeeded":
             self._lock_sampling_controls(False)
             self.setting_group.set_running(False)
             self._last_completed_card_index = None
-            self.setting_group.set_output_available(
-                bool(self._cards_for_export(include_all=True))
-            )
+            self._refresh_selected_output_available()
             return
 
         self._last_completed_card_index = current_card_index
@@ -1135,10 +1186,8 @@ class MakeDataWidget(QWidget):
         else:
             self._lock_sampling_controls(False)
             self.setting_group.set_running(False)
-            self.setting_group.set_output_available(
-                bool(self._cards_for_export(include_all=True))
-            )
-            if current_card.result_dataset:
+            self._refresh_selected_output_available()
+            if current_card.result_dataset or MakeDataWidget._available_output_cards(current_card):
                 MessageManager.send_success_message(
                     self.tr("Training structures generated.")
                 )
@@ -1147,19 +1196,68 @@ class MakeDataWidget(QWidget):
                     self.tr("Workflow completed with 0 output structures.")
                 )
 
-    def request_selected_outputs(self) -> None:
-        """Send all checked card outputs to the main-window handoff."""
-        cards = self._cards_for_export(include_all=True)
+    @staticmethod
+    def _collect_unmerged_fork_view_outputs(fork) -> list:
+        """Return tagged copies of terminal branch outputs for Dataset Display."""
+        tagged: list = []
+        for branch, card in fork.available_branch_outputs():
+            raw_name = str(getattr(branch.spec, "name", "") or "").strip()
+            branch_id = str(getattr(branch.spec, "branch_id", "") or "").strip()
+            tag = (
+                f"Branch({branch_id}:{raw_name})"
+                if raw_name and raw_name != branch_id
+                else f"Branch({branch_id})"
+            )
+            for atoms in getattr(card, "result_dataset", None) or []:
+                copied = atoms.copy() if hasattr(atoms, "copy") else atoms
+                info = getattr(copied, "info", None)
+                if isinstance(info, dict):
+                    info["workflow_branch"] = raw_name or branch_id
+                    info["workflow_branch_id"] = branch_id
+                    append_config_tag(copied, tag)
+                tagged.append(copied)
+        return tagged
+
+    def request_all_outputs(self) -> None:
+        """Send outputs from all checked workflow stages to Dataset Display."""
+        self.request_selected_outputs(include_all=True)
+
+    def request_selected_outputs(self, *, include_all: bool = False) -> None:
+        """Send final workflow output (or all checked stages when requested)."""
+        cards = self._cards_for_export(include_all=include_all)
         if not cards:
             if any(card.check_state for card in self.workspace_card_widget.cards):
-                message = self.tr(
-                    "No checked card has output. Run the workflow first."
-                )
+                if include_all:
+                    message = self.tr(
+                        "No checked card has output. Run the workflow first."
+                    )
+                else:
+                    message = self.tr(
+                        "The final enabled card has no output. Run the workflow first."
+                    )
             else:
                 message = self.tr("No checked cards to view.")
             MessageManager.send_info_message(message)
-            self.setting_group.set_output_available(False)
+            self._refresh_selected_output_available()
             return
+        if not include_all:
+            final_card = MakeDataWidget._final_workflow_card(self)
+            if (
+                final_card is not None
+                and not bool(getattr(final_card, "merge_enabled", False))
+                and callable(getattr(final_card, "available_branch_outputs", None))
+            ):
+                branch_outputs = final_card.available_branch_outputs()
+                outputs = MakeDataWidget._collect_unmerged_fork_view_outputs(final_card)
+                if outputs:
+                    if len(branch_outputs) > 1:
+                        MessageManager.send_info_message(
+                            self.tr(
+                                "Showing terminal outputs from {count} branches with branch tags. Use a branch header button to view one branch alone."
+                            ).format(count=len(branch_outputs))
+                        )
+                    self.finalOutputRequestedSignal.emit(outputs)
+                    return
         outputs = [
             structure
             for card in cards
@@ -1168,9 +1266,10 @@ class MakeDataWidget(QWidget):
         self.finalOutputRequestedSignal.emit(outputs)
 
     def _refresh_selected_output_available(self, *_args) -> None:
-        """Refresh the workflow-level view action after selection changes."""
+        """Refresh the workflow-level view actions after selection or run changes."""
         self.setting_group.set_output_available(
-            bool(self._cards_for_export(include_all=True))
+            bool(self._cards_for_export(include_all=False)),
+            all_available=bool(self._cards_for_export(include_all=True)),
         )
 
     def _connect_card_output_actions(self, card) -> None:
@@ -1181,6 +1280,9 @@ class MakeDataWidget(QWidget):
             card.state_checkbox.stateChanged.connect(
                 self._refresh_selected_output_available
             )
+            structure_changed = getattr(card, "structureChanged", None)
+            if structure_changed is not None and hasattr(structure_changed, "connect"):
+                structure_changed.connect(self._refresh_selected_output_available)
             card._output_actions_owner = self
         for child in getattr(card, "card_list", []):
             self._connect_card_output_actions(child)

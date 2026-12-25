@@ -19,6 +19,7 @@ from PySide6.QtGui import (
     QDesktopServices,
     QDragEnterEvent,
     QDropEvent,
+    QIcon,
     QPainter,
     QPen,
     QPolygonF,
@@ -40,6 +41,7 @@ from qfluentwidgets import (
     FluentIcon,
     Flyout,
     FlyoutAnimationType,
+    PushButton,
     ScrollArea,
     ScrollBarHandleDisplayMode,
     StrongBodyLabel,
@@ -274,6 +276,54 @@ class WorkflowGuidancePanel(QFrame):
         context_layout.addWidget(self.recommend_label)
         self.context_widget.hide()
 
+        self.branch_actions_widget = QWidget(self.parameter_host)
+        branch_actions_layout = QVBoxLayout(self.branch_actions_widget)
+        branch_actions_layout.setContentsMargins(0, 4, 0, 4)
+        branch_actions_layout.setSpacing(6)
+        self.branch_actions_caption = CaptionLabel(
+            self.tr("Branch outputs"),
+            self.branch_actions_widget,
+        )
+        self.branch_view_output_button = PushButton(
+            QIcon(":/images/src/images/show_nep.svg"),
+            self.tr("View branch output"),
+            self.branch_actions_widget,
+        )
+        self.branch_view_output_button.setMinimumWidth(0)
+        self.branch_view_output_button.setToolTip(self.tr("View branch output"))
+        self.branch_view_output_button.setAccessibleName(self.tr("View branch output"))
+        self.branch_view_output_button.clicked.connect(self._on_view_branch_output)
+
+        self.branch_export_button = PushButton(
+            QIcon(":/images/src/images/export1.svg"),
+            self.tr("Export branch"),
+            self.branch_actions_widget,
+        )
+        self.branch_export_button.setMinimumWidth(0)
+        self.branch_export_button.setToolTip(self.tr("Export branch output"))
+        self.branch_export_button.setAccessibleName(self.tr("Export branch"))
+        self.branch_export_button.clicked.connect(self._on_export_branch)
+
+        self.export_branches_button = PushButton(
+            QIcon(":/images/src/images/export1.svg"),
+            self.tr("Export branches to folder..."),
+            self.branch_actions_widget,
+        )
+        self.export_branches_button.setMinimumWidth(0)
+        self.export_branches_button.setToolTip(
+            self.tr("Write each completed branch output as a separate EXTXYZ file in a folder")
+        )
+        self.export_branches_button.setAccessibleName(
+            self.tr("Export branches to folder...")
+        )
+        self.export_branches_button.clicked.connect(self._on_export_branches_to_folder)
+
+        branch_actions_layout.addWidget(self.branch_actions_caption)
+        branch_actions_layout.addWidget(self.branch_view_output_button)
+        branch_actions_layout.addWidget(self.branch_export_button)
+        branch_actions_layout.addWidget(self.export_branches_button)
+        self.branch_actions_widget.hide()
+
         self.parameter_placeholder = BodyLabel(
             self.tr("Select a parameter card to edit it here."),
             self.parameter_host,
@@ -281,6 +331,7 @@ class WorkflowGuidancePanel(QFrame):
         self.parameter_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.parameter_placeholder.setWordWrap(True)
         self.parameter_layout.addWidget(self.context_widget)
+        self.parameter_layout.addWidget(self.branch_actions_widget)
         self.parameter_layout.addWidget(self.parameter_placeholder)
         self.parameter_layout.addStretch(1)
         self.parameter_scroll.setWidget(self.parameter_host)
@@ -318,6 +369,7 @@ class WorkflowGuidancePanel(QFrame):
             self.info_button.setEnabled(False)
             self.copy_card_button.setEnabled(False)
             self.context_widget.hide()
+            self.branch_actions_widget.hide()
             self.parameter_placeholder.setText(
                 self.tr("Select a parameter card to edit it here.")
             )
@@ -362,6 +414,7 @@ class WorkflowGuidancePanel(QFrame):
         card = self._card
         if card is None or not isValid(card):
             return
+        self._refresh_branch_actions()
         summary_getter = getattr(card, "get_summary_text", None)
         guidance_getter = getattr(card, "get_guidance_text", None)
         try:
@@ -391,6 +444,62 @@ class WorkflowGuidancePanel(QFrame):
         self.recommend_label.setVisible(bool(guidance))
         if getattr(card, "setting_widget", None) is None:
             self._set_container_overview(card)
+
+    @staticmethod
+    def _resolve_fork_branch_context(card: MakeDataCardWidget | None):
+        """Return ``(fork, branch)`` if ``card`` is a WorkflowFork or inside one."""
+        if card is None or not isValid(card):
+            return None, None
+        if hasattr(card, "available_branch_outputs") and hasattr(card, "export_branches_to_folder"):
+            return card, None
+        branch = None
+        parent = card.parentWidget()
+        while parent is not None and isValid(parent):
+            if (
+                branch is None
+                and hasattr(parent, "spec")
+                and hasattr(parent, "available_output_card")
+            ):
+                branch = parent
+            if (
+                hasattr(parent, "available_branch_outputs")
+                and hasattr(parent, "export_branches_to_folder")
+            ):
+                return parent, branch
+            parent = parent.parentWidget()
+        return None, None
+
+    def _refresh_branch_actions(self) -> None:
+        """Show per-branch/folder export controls for unmerged WorkflowFork selections."""
+        fork, branch = self._resolve_fork_branch_context(self._card)
+        if fork is None:
+            self.branch_actions_widget.hide()
+            return
+        unmerged = not bool(getattr(fork, "merge_enabled", False))
+        has_any_branch_output = unmerged and bool(fork.available_branch_outputs())
+        has_branch_output = (
+            branch is not None
+            and fork.available_branch_output_card(branch) is not None
+        )
+        self.branch_view_output_button.setVisible(has_branch_output)
+        self.branch_export_button.setVisible(has_branch_output)
+        self.export_branches_button.setVisible(has_any_branch_output)
+        self.branch_actions_widget.setVisible(has_branch_output or has_any_branch_output)
+
+    def _on_view_branch_output(self) -> None:
+        fork, branch = self._resolve_fork_branch_context(self._card)
+        if fork is not None and branch is not None:
+            fork.request_branch_output(branch)
+
+    def _on_export_branch(self) -> None:
+        fork, branch = self._resolve_fork_branch_context(self._card)
+        if fork is not None and branch is not None:
+            fork.export_branch(branch)
+
+    def _on_export_branches_to_folder(self) -> None:
+        fork, _branch = self._resolve_fork_branch_context(self._card)
+        if fork is not None:
+            fork.export_branches_to_folder()
 
     def _set_container_overview(self, card: MakeDataCardWidget) -> None:
         overview_getter = getattr(card, "get_inspector_overview_text", None)

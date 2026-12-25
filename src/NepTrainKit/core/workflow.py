@@ -16,7 +16,9 @@ instead of only the final one.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Sequence
+import re
+import time
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path
@@ -39,6 +41,8 @@ __all__ = [
     "CARD_REGISTRY",
     "CONTAINER_CARDS",
     "SUPPORTED_WORKFLOW_SCHEMAS",
+    "WORKFLOW_OUTPUT_SCOPES",
+    "BranchOutput",
     "CardOutput",
     "CardSpec",
     "CardStage",
@@ -48,6 +52,7 @@ __all__ = [
     "WorkflowRun",
     "WorkflowValidationIssue",
     "WorkflowValidationResult",
+    "branch_export_filename",
     "card_operation_type",
     "load_workflow",
     "run_workflow",
@@ -59,6 +64,9 @@ CONTAINER_CARDS = frozenset({"CardGroup", "WorkflowFork"})
 
 #: Accepted ``workflow_schema`` integer versions.
 SUPPORTED_WORKFLOW_SCHEMAS = frozenset({1, 2})
+#: Accepted output scope names for :meth:`WorkflowResult.select`.
+WORKFLOW_OUTPUT_SCOPES = frozenset({"final", "all", "branches"})
+_BRANCH_SLUG_RE = re.compile(r"[^\w\-]+", re.UNICODE)
 _DEFAULT_WORKFLOW_SCHEMA = 2
 _SUPPORTED_LIBRARY_SCHEMAS = frozenset({1})
 _MAX_FORK_BRANCHES = 3
@@ -257,6 +265,30 @@ def _card_params_type(card_class: str) -> type:
     return getattr(import_module(params_module), params_name)
 
 
+def branch_export_filename(
+    name: str,
+    branch_id: str,
+    used: set[str] | None = None,
+) -> str:
+    """Build a filesystem-safe, unique ``.xyz`` filename for a fork branch."""
+    raw_name = str(name or "").strip()
+    raw_id = _BRANCH_SLUG_RE.sub("_", str(branch_id or "").strip()).strip("._-") or "branch"
+    stem = _BRANCH_SLUG_RE.sub("_", raw_name).strip("._-")
+    if not stem or stem in {".", ".."}:
+        stem = f"branch_{raw_id}"
+    if used is None:
+        return f"{stem}.xyz"
+    candidate = stem
+    if candidate.lower() in used:
+        candidate = f"{stem}_{raw_id}"
+    suffix = 2
+    while candidate.lower() in used:
+        candidate = f"{stem}_{raw_id}_{suffix}"
+        suffix += 1
+    used.add(candidate.lower())
+    return f"{candidate}.xyz"
+
+
 class WorkflowError(ValueError):
     """Report a workflow that cannot be parsed, planned, or executed."""
 
@@ -296,6 +328,7 @@ class CardSpec:
     params: dict[str, Any] = field(default_factory=dict)
     children: tuple[CardSpec, ...] = ()
     branches: tuple[tuple[CardSpec, ...], ...] = ()
+    branch_metadata: tuple[tuple[str, str], ...] = ()
     filter_card: CardSpec | None = None
     merge_enabled: bool = False
 
@@ -425,15 +458,39 @@ class CardOutput:
         return len(self.structures)
 
 
+@dataclass
+class BranchOutput:
+    """Terminal output produced by one enabled branch of a ``WorkflowFork``."""
+
+    index: int
+    branch_id: str
+    name: str
+    stage_index: int | None
+    structures: list[Any]
+    input_count: int = 0
+
+    def __len__(self) -> int:
+        return len(self.structures)
+
+
 class WorkflowResult:
-    """Collected outputs with per-card access.
+    """Collected outputs with per-card and per-branch access.
 
     A workflow usually ends in a single dataset, but callers often want one
-    intermediate stage. Every stage is retained here instead of only the last.
+    intermediate stage or separate branch outputs from a ``WorkflowFork``.
+    Every stage is retained here instead of only the last.
     """
 
-    def __init__(self, outputs: Sequence[CardOutput]) -> None:
+    def __init__(
+        self,
+        outputs: Sequence[CardOutput],
+        *,
+        branch_outputs: Sequence[BranchOutput] = (),
+        terminal_unmerged_fork: bool = False,
+    ) -> None:
         self.card_outputs: list[CardOutput] = list(outputs)
+        self.branch_outputs: list[BranchOutput] = list(branch_outputs)
+        self.terminal_unmerged_fork: bool = bool(terminal_unmerged_fork)
 
     def all(self) -> list[Any]:
         """Return the concatenation of every stage output."""
@@ -447,6 +504,53 @@ class WorkflowResult:
         if not self.card_outputs:
             return []
         return list(self.card_outputs[-1].structures)
+
+    def branches(self) -> list[BranchOutput]:
+        """Return ordered terminal branch outputs when the workflow ends in a fork."""
+        return list(self.branch_outputs)
+
+    def branch_map(self) -> dict[str, list[Any]]:
+        """Return terminal branch structures keyed by branch id."""
+        mapping: dict[str, list[Any]] = {}
+        for branch in self.branch_outputs:
+            key = branch.branch_id or str(branch.index)
+            if key in mapping:
+                key = f"{key}_{branch.index}"
+            mapping[key] = list(branch.structures)
+        return mapping
+
+    def select(self, scope: str = "final") -> list[Any]:
+        """Select structures according to ``scope`` (``final``, ``all``, ``branches``).
+
+        - ``final`` returns the final executed top-level card's output, or when
+          the workflow ends in an unmerged ``WorkflowFork(merge=False)``, the
+          concatenation of each enabled branch's terminal output.
+        - ``branches`` returns the concatenation of each enabled branch's
+          terminal output for a workflow ending in a ``WorkflowFork``.
+        - ``all`` preserves diagnostic concatenation of every executed stage.
+        """
+        if scope == "final":
+            if self.terminal_unmerged_fork:
+                return [
+                    structure
+                    for branch in self.branch_outputs
+                    for structure in branch.structures
+                ]
+            return self.final()
+        if scope == "all":
+            return self.all()
+        if scope == "branches":
+            if not self.branch_outputs:
+                raise WorkflowError(
+                    "scope 'branches' requires a workflow ending in a WorkflowFork with enabled branches"
+                )
+            return [
+                structure
+                for branch in self.branch_outputs
+                for structure in branch.structures
+            ]
+        valid = ", ".join(sorted(WORKFLOW_OUTPUT_SCOPES))
+        raise WorkflowError(f"unknown output scope '{scope}'; expected one of: {valid}")
 
     def outputs(
         self,
@@ -494,26 +598,61 @@ class WorkflowRun:
         """Report whether the workflow needs an input dataset."""
         return next((spec.requires_input() for spec in self.plan.cards if spec.enabled), False)
 
-    def run(self, structures: Iterable[Any] | None = None) -> WorkflowResult:
+    def run(
+        self,
+        structures: Iterable[Any] | None = None,
+        *,
+        on_stage: Callable[[CardOutput, int, float], None] | None = None,
+    ) -> WorkflowResult:
         """Execute the workflow and return every stage output.
 
         Parameters
         ----------
         structures : Iterable, optional
             Input structures. Cards that only generate ignore it.
+        on_stage : callable, optional
+            Optional callback invoked after each completed stage as
+            ``on_stage(card_output, total_stages, elapsed_seconds)``.
 
         Returns
         -------
         WorkflowResult
-            Per-card outputs plus merged accessors.
+            Per-card outputs plus scope/branch accessors.
         """
         current = list(structures or [])
         outputs: list[CardOutput] = []
+        total_stages = len(self.plan.stages())
+        branch_outputs: list[BranchOutput] = []
+        terminal_unmerged_fork = False
         for spec in self.plan.cards:
             if not spec.enabled:
                 continue
-            current = _run_spec(spec, current, outputs)
-        return WorkflowResult(outputs)
+            if spec.kind == "fork":
+                branch_outputs = []
+                terminal_unmerged_fork = not spec.merge_enabled
+                current = _run_fork(
+                    spec,
+                    current,
+                    outputs,
+                    total_stages=total_stages,
+                    on_stage=on_stage,
+                    branch_outputs_out=branch_outputs,
+                )
+            else:
+                branch_outputs = []
+                terminal_unmerged_fork = False
+                current = _run_spec(
+                    spec,
+                    current,
+                    outputs,
+                    total_stages=total_stages,
+                    on_stage=on_stage,
+                )
+        return WorkflowResult(
+            outputs,
+            branch_outputs=branch_outputs,
+            terminal_unmerged_fork=terminal_unmerged_fork,
+        )
 
 
 def validate_workflow(payload: str | Path | dict[str, Any]) -> WorkflowValidationResult:
@@ -1217,6 +1356,7 @@ def _parse_fork_checked(
         raw_branches = []
 
     parsed_branches: list[tuple[CardSpec, ...]] = []
+    parsed_branch_metadata: list[tuple[str, str]] = []
     for branch_index, branch in enumerate(raw_branches):
         branch_path = f"{path}.branches[{branch_index}]"
         if not isinstance(branch, dict):
@@ -1235,6 +1375,19 @@ def _parse_fork_checked(
             path=branch_path,
             card="WorkflowFork",
             collector=collector,
+        )
+
+        raw_id = branch.get("id")
+        branch_id = (
+            str(raw_id).strip()
+            if isinstance(raw_id, str) and raw_id.strip()
+            else chr(ord("A") + branch_index)
+        )
+        raw_name = branch.get("name")
+        branch_name = (
+            str(raw_name).strip()
+            if isinstance(raw_name, str) and raw_name.strip()
+            else f"Branch {branch_id}"
         )
 
         if "cards" in branch:
@@ -1264,6 +1417,7 @@ def _parse_fork_checked(
 
         if branch_enabled:
             parsed_branches.append(tuple(branch_specs))
+            parsed_branch_metadata.append((branch_id, branch_name))
             if enabled and not any(child.enabled for child in branch_specs):
                 collector.warning(
                     "empty-branch",
@@ -1284,6 +1438,7 @@ def _parse_fork_checked(
         card_class="WorkflowFork",
         enabled=enabled,
         branches=tuple(parsed_branches),
+        branch_metadata=tuple(parsed_branch_metadata),
         merge_enabled=merge_enabled,
     )
 
@@ -1363,28 +1518,67 @@ def _collect_card_safety_warnings(
         )
 
 
+def _record_stage(
+    outputs: list[CardOutput],
+    card_class: str,
+    structures: list[Any],
+    input_count: int,
+    elapsed: float,
+    *,
+    total_stages: int = 0,
+    on_stage: Callable[[CardOutput, int, float], None] | None = None,
+) -> CardOutput:
+    stage = CardOutput(
+        index=len(outputs) + 1,
+        card_class=card_class,
+        structures=structures,
+        input_count=input_count,
+    )
+    outputs.append(stage)
+    if on_stage is not None:
+        on_stage(stage, total_stages, elapsed)
+    return stage
+
+
 def _run_spec(
     spec: CardSpec,
     incoming: list[Any],
     outputs: list[CardOutput],
+    *,
+    total_stages: int = 0,
+    on_stage: Callable[[CardOutput, int, float], None] | None = None,
 ) -> list[Any]:
     """Execute one spec, appending every produced stage to ``outputs``."""
     kind = spec.kind
 
     if kind == "group":
-        return _run_group(spec, incoming, outputs)
+        return _run_group(
+            spec,
+            incoming,
+            outputs,
+            total_stages=total_stages,
+            on_stage=on_stage,
+        )
 
     if kind == "fork":
-        return _run_fork(spec, incoming, outputs)
-
-    produced = _execute_card(spec, incoming)
-    outputs.append(
-        CardOutput(
-            index=len(outputs) + 1,
-            card_class=spec.card_class,
-            structures=produced,
-            input_count=len(incoming),
+        return _run_fork(
+            spec,
+            incoming,
+            outputs,
+            total_stages=total_stages,
+            on_stage=on_stage,
         )
+
+    start = time.perf_counter()
+    produced = _execute_card(spec, incoming)
+    _record_stage(
+        outputs,
+        spec.card_class,
+        produced,
+        len(incoming),
+        time.perf_counter() - start,
+        total_stages=total_stages,
+        on_stage=on_stage,
     )
     return produced
 
@@ -1431,24 +1625,43 @@ def _run_group(
     spec: CardSpec,
     incoming: list[Any],
     outputs: list[CardOutput],
+    *,
+    total_stages: int = 0,
+    on_stage: Callable[[CardOutput, int, float], None] | None = None,
 ) -> list[Any]:
     """Run every enabled child on the shared input and merge the results."""
+    start = time.perf_counter()
     merged: list[Any] = []
     for child in spec.children:
         if not child.enabled:
             continue
-        merged.extend(_run_spec(child, list(incoming), outputs))
+        merged.extend(
+            _run_spec(
+                child,
+                list(incoming),
+                outputs,
+                total_stages=total_stages,
+                on_stage=on_stage,
+            )
+        )
 
     if spec.filter_card is not None and spec.filter_card.enabled:
-        merged = _run_spec(spec.filter_card, merged, outputs)
-
-    outputs.append(
-        CardOutput(
-            index=len(outputs) + 1,
-            card_class=spec.card_class,
-            structures=merged,
-            input_count=len(incoming),
+        merged = _run_spec(
+            spec.filter_card,
+            merged,
+            outputs,
+            total_stages=total_stages,
+            on_stage=on_stage,
         )
+
+    _record_stage(
+        outputs,
+        spec.card_class,
+        merged,
+        len(incoming),
+        time.perf_counter() - start,
+        total_stages=total_stages,
+        on_stage=on_stage,
     )
     return merged
 
@@ -1457,39 +1670,80 @@ def _run_fork(
     spec: CardSpec,
     incoming: list[Any],
     outputs: list[CardOutput],
+    *,
+    total_stages: int = 0,
+    on_stage: Callable[[CardOutput, int, float], None] | None = None,
+    branch_outputs_out: list[BranchOutput] | None = None,
 ) -> list[Any]:
     """Run each branch independently; merge only when the fork asks for it."""
-    branch_outputs: list[list[Any]] = []
-    for branch in spec.branches:
+    start = time.perf_counter()
+    branch_results: list[list[Any]] = []
+    for branch_pos, branch in enumerate(spec.branches):
+        if branch_pos < len(spec.branch_metadata):
+            branch_id, branch_name = spec.branch_metadata[branch_pos]
+        else:
+            branch_id = chr(ord("A") + branch_pos)
+            branch_name = f"Branch {branch_id}"
         enabled = [child for child in branch if child.enabled]
         if not enabled:
+            if branch_outputs_out is not None:
+                branch_outputs_out.append(
+                    BranchOutput(
+                        index=len(branch_outputs_out) + 1,
+                        branch_id=branch_id,
+                        name=branch_name,
+                        stage_index=None,
+                        structures=[],
+                        input_count=len(incoming),
+                    )
+                )
             continue
         terminal = list(incoming)
         for child in enabled:
-            terminal = _run_spec(child, terminal, outputs)
-        branch_outputs.append(terminal)
+            terminal = _run_spec(
+                child,
+                terminal,
+                outputs,
+                total_stages=total_stages,
+                on_stage=on_stage,
+            )
+        terminal_stage_index = outputs[-1].index if outputs else None
+        branch_results.append(terminal)
+        if branch_outputs_out is not None:
+            branch_outputs_out.append(
+                BranchOutput(
+                    index=len(branch_outputs_out) + 1,
+                    branch_id=branch_id,
+                    name=branch_name,
+                    stage_index=terminal_stage_index,
+                    structures=list(terminal),
+                    input_count=len(incoming),
+                )
+            )
 
     if not spec.merge_enabled:
-        # Independent terminal outputs remain accessible in their stage records.
-        outputs.append(
-            CardOutput(
-                index=len(outputs) + 1,
-                card_class=spec.card_class,
-                structures=[],
-                input_count=len(incoming),
-            )
+        # Independent terminal outputs remain accessible via branch_outputs and stage records.
+        _record_stage(
+            outputs,
+            spec.card_class,
+            [],
+            len(incoming),
+            time.perf_counter() - start,
+            total_stages=total_stages,
+            on_stage=on_stage,
         )
         return []
 
     merged: list[Any] = []
-    for produced in branch_outputs:
+    for produced in branch_results:
         merged.extend(produced)
-    outputs.append(
-        CardOutput(
-            index=len(outputs) + 1,
-            card_class=spec.card_class,
-            structures=merged,
-            input_count=len(incoming),
-        )
+    _record_stage(
+        outputs,
+        spec.card_class,
+        merged,
+        len(incoming),
+        time.perf_counter() - start,
+        total_stages=total_stages,
+        on_stage=on_stage,
     )
     return merged

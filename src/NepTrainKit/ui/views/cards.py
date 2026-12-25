@@ -1,6 +1,6 @@
 """Console toolbar for creating and executing card instances."""
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QPoint, QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QAction
 from PySide6.QtWidgets import QGridLayout, QSizePolicy, QWidget
 from qfluentwidgets import (
@@ -8,8 +8,10 @@ from qfluentwidgets import (
     PushButton,
     CommandBar,
     FluentIcon,
+    RoundMenu,
     ToolTipFilter,
     ToolTipPosition,
+    TransparentToolButton,
 )
 
 from NepTrainKit.paths import get_user_config_path, ensure_directory
@@ -44,6 +46,7 @@ class ConsoleWidget(QWidget):
 
     newCardSignal = Signal(str)
     viewOutputSignal = Signal()
+    viewAllOutputsSignal = Signal()
     stopSignal = Signal()
     runSignal = Signal()
 
@@ -83,23 +86,55 @@ class ConsoleWidget(QWidget):
 
         self.view_output_action = QAction(
             QIcon(r":/images/src/images/show_nep.svg"),
-            self.tr("View all outputs"),
+            self.tr("View final output"),
             self,
         )
         self.view_output_action.setToolTip(
-            self.tr("Open outputs from all checked cards in NEP Dataset Display")
+            self.tr("Open the final workflow output in NEP Dataset Display")
         )
         self.view_output_action.setEnabled(False)
         self.view_output_action.triggered.connect(self.view_output)
         self.view_output_button = self.setting_command.addAction(
             self.view_output_action
         )
-        self.view_output_button.setText(self.tr("View all outputs"))
+        self.view_output_button.setText(self.tr("View final output"))
         self.view_output_button.setToolButtonStyle(
             Qt.ToolButtonStyle.ToolButtonTextBesideIcon
         )
         self.view_output_button.adjustSize()
-        self.view_output_button.setAccessibleName(self.tr("View all outputs"))
+        self.view_output_button.setAccessibleName(self.tr("View final output"))
+
+        self.view_all_outputs_action = QAction(
+            QIcon(r":/images/src/images/show_nep.svg"),
+            self.tr("View all stage outputs"),
+            self,
+        )
+        self.view_all_outputs_action.setToolTip(
+            self.tr("Open outputs from all checked stages in NEP Dataset Display")
+        )
+        self.view_all_outputs_action.setEnabled(False)
+        self.view_all_outputs_action.triggered.connect(self.view_all_outputs)
+
+        self.view_output_menu = RoundMenu(parent=self)
+        self.view_output_menu.addAction(self.view_output_action)
+        self.view_output_menu.addAction(self.view_all_outputs_action)
+
+        self.view_output_menu_button = TransparentToolButton(
+            FluentIcon.CHEVRON_DOWN_MED,
+            self,
+        )
+        self.view_output_menu_button.setFixedSize(24, 32)
+        self.view_output_menu_button.setIconSize(QSize(11, 11))
+        self.view_output_menu_button.setToolTip(self.tr("More view output options"))
+        self.view_output_menu_button.setAccessibleName(
+            self.tr("More view output options")
+        )
+        self.view_output_menu_button.setEnabled(False)
+        self.view_output_menu_button.installEventFilter(
+            ToolTipFilter(self.view_output_menu_button, 300, ToolTipPosition.TOP)
+        )
+        self.view_output_menu_button.clicked.connect(self._show_view_output_menu)
+        self.setting_command.addWidget(self.view_output_menu_button)
 
         self.run_button = PushButton(
             QIcon(r":/images/src/images/run.svg"),
@@ -144,12 +179,32 @@ class ConsoleWidget(QWidget):
         self.runSignal.emit()
 
     def view_output(self, *args, **kwargs):
-        """Request opening outputs from all checked workflow cards."""
+        """Request opening the final workflow output."""
         self.viewOutputSignal.emit()
 
-    def set_output_available(self, available: bool) -> None:
-        """Keep the output handoff action aligned with workflow state."""
-        self.view_output_action.setEnabled(bool(available))
+    def view_all_outputs(self, *args, **kwargs):
+        """Request opening outputs from all checked workflow stages."""
+        self.viewAllOutputsSignal.emit()
+
+    def _show_view_output_menu(self) -> None:
+        """Show the secondary dropdown with final and all-stage view scopes."""
+        pos = self.view_output_menu_button.mapToGlobal(
+            QPoint(0, self.view_output_menu_button.height())
+        )
+        self.view_output_menu.exec(pos)
+
+    def set_output_available(
+        self,
+        available: bool,
+        *,
+        all_available: bool | None = None,
+    ) -> None:
+        """Keep the output handoff actions aligned with workflow state."""
+        final_available = bool(available)
+        any_available = final_available if all_available is None else bool(all_available)
+        self.view_output_action.setEnabled(final_available)
+        self.view_all_outputs_action.setEnabled(any_available)
+        self.view_output_menu_button.setEnabled(final_available or any_available)
 
     def stop(self, *args, **kwargs):
         """Emit the stop signal to abort card execution."""

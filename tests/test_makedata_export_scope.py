@@ -132,28 +132,153 @@ class TestMakeDataExportScope(unittest.TestCase):
                 widget.export_all_outputs_action.text(), "导出全部可用卡片输出"
             )
             self.assertEqual(
-                widget.setting_group.view_output_button.text(), "查看全部输出"
+                widget.setting_group.view_output_button.text(), "查看最终输出"
             )
             self.assertEqual(
-                widget.setting_group.view_output_action.text(), "查看全部输出"
+                widget.setting_group.view_output_action.text(), "查看最终输出"
+            )
+            self.assertEqual(
+                widget.setting_group.view_all_outputs_action.text(), "查看全部阶段输出"
             )
         finally:
             self._app.removeTranslator(translator)
 
-    def test_all_checked_outputs_are_emitted_for_dataset_display(self):
+    def test_primary_view_output_emits_only_final_workflow_output(self):
         widget = MakeDataWidget()
-        first_structures = [object()]
-        final_structures = [object(), object()]
-        first = SimpleNamespace(result_dataset=first_structures)
-        final = SimpleNamespace(result_dataset=final_structures)
-        widget._cards_for_export = MagicMock(return_value=[first, final])
+        first_structures = [Atoms("H")]
+        final_structures = [Atoms("He"), Atoms("Li")]
+        first = SimpleNamespace(
+            check_state=True,
+            run_outcome="succeeded",
+            result_dataset=first_structures,
+        )
+        final = SimpleNamespace(
+            check_state=True,
+            run_outcome="succeeded",
+            result_dataset=final_structures,
+        )
+        widget.workspace_card_widget._cards = [first, final]
+        widget._last_completed_card_index = 1
         requested = []
         widget.finalOutputRequestedSignal.connect(requested.append)
 
         widget.request_selected_outputs()
 
-        widget._cards_for_export.assert_called_once_with(include_all=True)
+        self.assertEqual(requested, [final_structures])
+
+    def test_secondary_view_all_stage_outputs_emits_all_checked_stages(self):
+        widget = MakeDataWidget()
+        first_structures = [Atoms("H")]
+        final_structures = [Atoms("He"), Atoms("Li")]
+        first = SimpleNamespace(
+            check_state=True,
+            run_outcome="succeeded",
+            result_dataset=first_structures,
+        )
+        final = SimpleNamespace(
+            check_state=True,
+            run_outcome="succeeded",
+            result_dataset=final_structures,
+        )
+        widget.workspace_card_widget._cards = [first, final]
+        widget._last_completed_card_index = 1
+        requested = []
+        widget.finalOutputRequestedSignal.connect(requested.append)
+
+        widget.request_all_outputs()
+
         self.assertEqual(requested, [first_structures + final_structures])
+
+    def test_view_output_menu_keeps_all_stage_option_available_when_final_is_empty(self):
+        widget = MakeDataWidget()
+        first = SimpleNamespace(
+            check_state=True,
+            run_outcome="succeeded",
+            result_dataset=[Atoms("H")],
+        )
+        final = SimpleNamespace(
+            check_state=True,
+            run_outcome="succeeded",
+            result_dataset=[],
+        )
+        widget.workspace_card_widget._cards = [first, final]
+        widget._last_completed_card_index = 1
+
+        widget._refresh_selected_output_available()
+
+        self.assertFalse(widget.setting_group.view_output_action.isEnabled())
+        self.assertTrue(widget.setting_group.view_all_outputs_action.isEnabled())
+        self.assertTrue(widget.setting_group.view_output_menu_button.isEnabled())
+
+    def test_primary_view_output_on_unmerged_fork_tags_terminal_branches_only(self):
+        widget = MakeDataWidget()
+        fork = widget.add_card("WorkflowFork", at_workflow_root=True)
+        branch_a, branch_b = fork.branches
+        branch_a.spec.name = "Surface"
+        branch_b.spec.name = "Bulk"
+        intermediate_a = MakeDataCard(widget)
+        intermediate_a.result_dataset = [Atoms("C")]
+        intermediate_a.run_outcome = "succeeded"
+        terminal_a = MakeDataCard(widget)
+        terminal_a.result_dataset = [Atoms("Si")]
+        terminal_a.run_outcome = "succeeded"
+        terminal_b = MakeDataCard(widget)
+        terminal_b.result_dataset = [Atoms("Ge")]
+        terminal_b.run_outcome = "succeeded"
+        fork.add_card(intermediate_a, branch_a)
+        fork.add_card(terminal_a, branch_a)
+        fork.add_card(terminal_b, branch_b)
+        fork.run_outcome = "succeeded"
+        fork._results_invalidated = False
+        widget._last_completed_card_index = 0
+
+        requested = []
+        widget.finalOutputRequestedSignal.connect(requested.append)
+        with patch("NepTrainKit.ui.pages.makedata.MessageManager.send_info_message") as info:
+            widget.request_selected_outputs()
+
+        self.assertEqual(len(requested), 1)
+        emitted = requested[0]
+        self.assertEqual([a.get_chemical_formula() for a in emitted], ["Si", "Ge"])
+        self.assertIn("Branch(A:Surface)", emitted[0].info["Config_type"])
+        self.assertEqual(emitted[0].info["workflow_branch"], "Surface")
+        self.assertIn("Branch(B:Bulk)", emitted[1].info["Config_type"])
+        self.assertEqual(emitted[1].info["workflow_branch"], "Bulk")
+        # Original stored results must remain unmutated.
+        self.assertNotIn("workflow_branch", terminal_a.result_dataset[0].info)
+        info.assert_called_once()
+
+    def test_global_final_export_on_unmerged_fork_delegates_to_folder_export(self):
+        widget = MakeDataWidget()
+        fork = widget.add_card("WorkflowFork", at_workflow_root=True)
+        branch_a, branch_b = fork.branches
+        branch_a.spec.name = "Surface"
+        branch_b.spec.name = "Bulk"
+        terminal_a = MakeDataCard(widget)
+        terminal_a.result_dataset = [Atoms("Si")]
+        terminal_a.run_outcome = "succeeded"
+        terminal_b = MakeDataCard(widget)
+        terminal_b.result_dataset = [Atoms("Ge")]
+        terminal_b.run_outcome = "succeeded"
+        fork.add_card(terminal_a, branch_a)
+        fork.add_card(terminal_b, branch_b)
+        fork.run_outcome = "succeeded"
+        fork._results_invalidated = False
+        widget._last_completed_card_index = 0
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            worker = MagicMock()
+            with (
+                patch("NepTrainKit.ui.views._card.workflow_fork.BackgroundTask", return_value=worker),
+                patch("NepTrainKit.ui.views._card.workflow_fork.call_path_dialog", return_value=tmp_dir),
+            ):
+                widget.export_file()
+            fn, *args = worker.start_work.call_args.args
+            fn(*args)
+            out_dir = Path(tmp_dir)
+            self.assertEqual(sorted(p.name for p in out_dir.iterdir()), ["Bulk.xyz", "Surface.xyz"])
+            self.assertEqual(read(out_dir / "Surface.xyz").get_chemical_formula(), "Si")
+            self.assertEqual(read(out_dir / "Bulk.xyz").get_chemical_formula(), "Ge")
 
     def test_card_output_action_emits_only_that_card_result(self):
         widget = MakeDataWidget()

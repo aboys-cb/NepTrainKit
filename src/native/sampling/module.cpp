@@ -8,39 +8,25 @@
 #include <cstddef>
 #include <cstdlib>
 #include <limits>
-#include <thread>
 #include <vector>
+#include "neptrainkit/native/parallel.hpp"
 #include "neptrainkit/native/periodic_neighbors.hpp"
 
 namespace py = pybind11;
 
 namespace {
 
+constexpr py::ssize_t kFpsParallelStepThreshold = 4096;
+
 // NEPKIT_SAMPLING_THREADS, then OMP_NUM_THREADS, then the hardware count.
 int sampling_threads() {
-    for (const char* name : {"NEPKIT_SAMPLING_THREADS", "OMP_NUM_THREADS"}) {
-        const char* value = std::getenv(name);
-        if (value && *value) {
+    if (const char* value = std::getenv("NEPKIT_SAMPLING_THREADS")) {
+        if (*value) {
             const long parsed = std::strtol(value, nullptr, 10);
             if (parsed > 0) return static_cast<int>(std::min<long>(parsed, 256));
         }
     }
-    const unsigned hardware = std::thread::hardware_concurrency();
-    return hardware ? static_cast<int>(hardware) : 1;
-}
-
-// Static partition of independent iterations; work(begin, end, worker).
-// Results never depend on the thread count. Runs inline for small ranges.
-template <class Work>
-void parallel_ranges(py::ssize_t count, py::ssize_t grain, int threads, Work work) {
-    const py::ssize_t parts = std::max<py::ssize_t>(1, std::min<py::ssize_t>(threads, count/std::max<py::ssize_t>(grain, 1)));
-    if (parts <= 1) { work(0, count, 0); return; }
-    std::vector<std::thread> pool;
-    pool.reserve(parts-1);
-    for (py::ssize_t part=1; part<parts; ++part)
-        pool.emplace_back(work, count*part/parts, count*(part+1)/parts, static_cast<int>(part));
-    work(0, count/parts, 0);
-    for (auto& worker : pool) worker.join();
+    return neptrainkit::native::default_worker_count();
 }
 
 template <typename Scalar>
@@ -81,83 +67,220 @@ std::vector<py::ssize_t> farthest_point_sampling_impl(
     const Scalar threshold = static_cast<Scalar>(
         min_distance < 0.0 ? 0.0 : min_distance);
     const Scalar threshold_squared = threshold * threshold;
+    const Scalar* point_data = points.data();
+    const std::size_t n_points = static_cast<std::size_t>(point_count);
+    const int threads = sampling_threads();
+    const int step_threads = point_count >= kFpsParallelStepThreshold ? threads : 1;
     std::vector<Scalar> nearest_squared(
-        static_cast<std::size_t>(point_count),
+        n_points,
         std::numeric_limits<Scalar>::infinity());
     std::vector<py::ssize_t> sampled_indices;
     sampled_indices.reserve(static_cast<std::size_t>(requested_samples));
 
+    auto reduce_argmax = [](
+        const std::vector<py::ssize_t>& best_idx,
+        const std::vector<Scalar>& best_val,
+        const std::vector<unsigned char>& has_best
+    ) -> std::pair<py::ssize_t, Scalar> {
+        py::ssize_t farthest = 0;
+        Scalar farthest_squared = -std::numeric_limits<Scalar>::infinity();
+        bool initialized = false;
+        for (std::size_t w = 0; w < best_idx.size(); ++w) {
+            if (!has_best[w]) continue;
+            if (!initialized || best_val[w] > farthest_squared) {
+                initialized = true;
+                farthest_squared = best_val[w];
+                farthest = best_idx[w];
+            }
+        }
+        return {farthest, farthest_squared};
+    };
+
+    py::ssize_t next_farthest = 0;
+    Scalar next_farthest_squared = -std::numeric_limits<Scalar>::infinity();
+
     if (has_warm_start) {
-        const auto selected_view = selected_data.template unchecked<2>();
-        const py::ssize_t selected_count = selected_view.shape(0);
+        const py::ssize_t selected_count = selected_data.shape(0);
         if (selected_count == 0) {
             throw py::value_error("selected_data must contain at least one row");
         }
+        const Scalar* selected_ptr = selected_data.data();
         py::gil_scoped_release release;
-        for (py::ssize_t point = 0; point < point_count; ++point) {
-            Scalar best = std::numeric_limits<Scalar>::infinity();
-            for (py::ssize_t center = 0; center < selected_count; ++center) {
-                Scalar distance_squared = Scalar{0};
-                for (py::ssize_t feature = 0; feature < dimensions; ++feature) {
-                    const Scalar difference =
-                        point_view(point, feature) - selected_view(center, feature);
-                    distance_squared += difference * difference;
+        const std::size_t work_per_point =
+            static_cast<std::size_t>(selected_count) *
+            static_cast<std::size_t>(std::max<py::ssize_t>(dimensions, 1));
+        const std::size_t warm_min_chunk = std::max<std::size_t>(
+            1, 32768 / std::max<std::size_t>(work_per_point, 1)
+        );
+        const int warm_workers = neptrainkit::native::resolve_worker_count(
+            n_points, threads, warm_min_chunk
+        );
+        std::vector<py::ssize_t> best_idx(static_cast<std::size_t>(warm_workers), 0);
+        std::vector<Scalar> best_val(
+            static_cast<std::size_t>(warm_workers),
+            -std::numeric_limits<Scalar>::infinity()
+        );
+        std::vector<unsigned char> has_best(static_cast<std::size_t>(warm_workers), 0);
+
+        neptrainkit::native::parallel_for_chunks(
+            n_points,
+            warm_workers,
+            [&](std::size_t begin, std::size_t end, int worker) {
+                if (begin >= end) return;
+                py::ssize_t local_idx = static_cast<py::ssize_t>(begin);
+                Scalar local_val = -std::numeric_limits<Scalar>::infinity();
+                for (std::size_t point_idx = begin; point_idx < end; ++point_idx) {
+                    const Scalar* row_ptr = point_data + point_idx * static_cast<std::size_t>(dimensions);
+                    Scalar best = std::numeric_limits<Scalar>::infinity();
+                    for (py::ssize_t center = 0; center < selected_count; ++center) {
+                        const Scalar* center_ptr =
+                            selected_ptr + static_cast<std::size_t>(center) * static_cast<std::size_t>(dimensions);
+                        Scalar distance_squared = Scalar{0};
+                        for (py::ssize_t feature = 0; feature < dimensions; ++feature) {
+                            const Scalar difference = row_ptr[feature] - center_ptr[feature];
+                            distance_squared += difference * difference;
+                        }
+                        if (distance_squared < best) {
+                            best = distance_squared;
+                        }
+                    }
+                    nearest_squared[point_idx] = best;
+                    if (point_idx == begin || best > local_val) {
+                        local_val = best;
+                        local_idx = static_cast<py::ssize_t>(point_idx);
+                    }
                 }
-                if (distance_squared < best) {
-                    best = distance_squared;
-                }
-            }
-            nearest_squared[static_cast<std::size_t>(point)] = best;
-        }
+                const std::size_t w = static_cast<std::size_t>(worker);
+                best_idx[w] = local_idx;
+                best_val[w] = local_val;
+                has_best[w] = 1;
+            },
+            warm_min_chunk
+        );
+        const auto next = reduce_argmax(best_idx, best_val, has_best);
+        next_farthest = next.first;
+        next_farthest_squared = next.second;
     } else {
         sampled_indices.push_back(0);
-        py::gil_scoped_release release;
-        for (py::ssize_t point = 0; point < point_count; ++point) {
-            Scalar distance_squared = Scalar{0};
-            for (py::ssize_t feature = 0; feature < dimensions; ++feature) {
-                const Scalar difference =
-                    point_view(point, feature) - point_view(0, feature);
-                distance_squared += difference * difference;
-            }
-            nearest_squared[static_cast<std::size_t>(point)] = distance_squared;
+        if (static_cast<py::ssize_t>(sampled_indices.size()) < requested_samples) {
+            py::gil_scoped_release release;
+            const Scalar* seed_ptr = point_data;
+            nearest_squared[0] = -std::numeric_limits<Scalar>::infinity();
+            const int init_workers = neptrainkit::native::resolve_worker_count(
+                n_points, step_threads, 512
+            );
+            std::vector<py::ssize_t> best_idx(static_cast<std::size_t>(init_workers), 0);
+            std::vector<Scalar> best_val(
+                static_cast<std::size_t>(init_workers),
+                -std::numeric_limits<Scalar>::infinity()
+            );
+            std::vector<unsigned char> has_best(static_cast<std::size_t>(init_workers), 0);
+
+            neptrainkit::native::parallel_for_chunks(
+                n_points,
+                init_workers,
+                [&](std::size_t begin, std::size_t end, int worker) {
+                    if (begin >= end) return;
+                    py::ssize_t local_idx = static_cast<py::ssize_t>(begin);
+                    Scalar local_val = -std::numeric_limits<Scalar>::infinity();
+                    for (std::size_t point_idx = begin; point_idx < end; ++point_idx) {
+                        Scalar value = -std::numeric_limits<Scalar>::infinity();
+                        if (point_idx != 0) {
+                            const Scalar* row_ptr =
+                                point_data + point_idx * static_cast<std::size_t>(dimensions);
+                            Scalar distance_squared = Scalar{0};
+                            for (py::ssize_t feature = 0; feature < dimensions; ++feature) {
+                                const Scalar difference = row_ptr[feature] - seed_ptr[feature];
+                                distance_squared += difference * difference;
+                            }
+                            nearest_squared[point_idx] = distance_squared;
+                            value = distance_squared;
+                        }
+                        if (point_idx == begin || value > local_val) {
+                            local_val = value;
+                            local_idx = static_cast<py::ssize_t>(point_idx);
+                        }
+                    }
+                    const std::size_t w = static_cast<std::size_t>(worker);
+                    best_idx[w] = local_idx;
+                    best_val[w] = local_val;
+                    has_best[w] = 1;
+                },
+                512
+            );
+            const auto next = reduce_argmax(best_idx, best_val, has_best);
+            next_farthest = next.first;
+            next_farthest_squared = next.second;
         }
-        nearest_squared[0] = -std::numeric_limits<Scalar>::infinity();
     }
 
     {
         py::gil_scoped_release release;
+        const int step_workers = neptrainkit::native::resolve_worker_count(
+            n_points, step_threads, 512
+        );
+        std::vector<py::ssize_t> best_idx(static_cast<std::size_t>(step_workers), 0);
+        std::vector<Scalar> best_val(
+            static_cast<std::size_t>(step_workers),
+            -std::numeric_limits<Scalar>::infinity()
+        );
+        std::vector<unsigned char> has_best(static_cast<std::size_t>(step_workers), 0);
+
         while (static_cast<py::ssize_t>(sampled_indices.size()) < requested_samples) {
-            py::ssize_t farthest = 0;
-            Scalar farthest_squared = nearest_squared[0];
-            for (py::ssize_t point = 1; point < point_count; ++point) {
-                const Scalar value = nearest_squared[static_cast<std::size_t>(point)];
-                if (value > farthest_squared) {
-                    farthest_squared = value;
-                    farthest = point;
-                }
-            }
+            const py::ssize_t farthest = next_farthest;
+            const Scalar farthest_squared = next_farthest_squared;
             if (!std::isfinite(farthest_squared)
                 || farthest_squared < threshold_squared) {
                 break;
             }
 
             sampled_indices.push_back(farthest);
-            nearest_squared[static_cast<std::size_t>(farthest)] =
-                -std::numeric_limits<Scalar>::infinity();
-            for (py::ssize_t point = 0; point < point_count; ++point) {
-                Scalar distance_squared = Scalar{0};
-                for (py::ssize_t feature = 0; feature < dimensions; ++feature) {
-                    const Scalar difference =
-                        point_view(point, feature) - point_view(farthest, feature);
-                    distance_squared += difference * difference;
-                }
-                Scalar& nearest = nearest_squared[static_cast<std::size_t>(point)];
-                if (distance_squared < nearest) {
-                    nearest = distance_squared;
-                }
+            if (static_cast<py::ssize_t>(sampled_indices.size()) >= requested_samples) {
+                break;
             }
-            nearest_squared[static_cast<std::size_t>(farthest)] =
-                -std::numeric_limits<Scalar>::infinity();
+
+            const std::size_t farthest_u = static_cast<std::size_t>(farthest);
+            nearest_squared[farthest_u] = -std::numeric_limits<Scalar>::infinity();
+            const Scalar* center_ptr =
+                point_data + farthest_u * static_cast<std::size_t>(dimensions);
+            std::fill(has_best.begin(), has_best.end(), 0);
+
+            neptrainkit::native::parallel_for_chunks(
+                n_points,
+                step_workers,
+                [&](std::size_t begin, std::size_t end, int worker) {
+                    if (begin >= end) return;
+                    py::ssize_t local_idx = static_cast<py::ssize_t>(begin);
+                    Scalar local_val = -std::numeric_limits<Scalar>::infinity();
+                    for (std::size_t point_idx = begin; point_idx < end; ++point_idx) {
+                        Scalar& nearest = nearest_squared[point_idx];
+                        if (point_idx != farthest_u) {
+                            const Scalar* row_ptr =
+                                point_data + point_idx * static_cast<std::size_t>(dimensions);
+                            Scalar distance_squared = Scalar{0};
+                            for (py::ssize_t feature = 0; feature < dimensions; ++feature) {
+                                const Scalar difference = row_ptr[feature] - center_ptr[feature];
+                                distance_squared += difference * difference;
+                            }
+                            if (distance_squared < nearest) {
+                                nearest = distance_squared;
+                            }
+                        }
+                        if (point_idx == begin || nearest > local_val) {
+                            local_val = nearest;
+                            local_idx = static_cast<py::ssize_t>(point_idx);
+                        }
+                    }
+                    const std::size_t w = static_cast<std::size_t>(worker);
+                    best_idx[w] = local_idx;
+                    best_val[w] = local_val;
+                    has_best[w] = 1;
+                },
+                512
+            );
+            const auto next = reduce_argmax(best_idx, best_val, has_best);
+            next_farthest = next.first;
+            next_farthest_squared = next.second;
         }
     }
     return sampled_indices;
@@ -207,104 +330,190 @@ CoverageTraceResult farthest_point_sampling_trace_impl(
         }
     }
 
-    std::vector<Scalar> mean(static_cast<std::size_t>(dimensions), Scalar{0});
-    for (py::ssize_t point = 0; point < point_count; ++point) {
-        for (py::ssize_t feature = 0; feature < dimensions; ++feature) {
-            mean[static_cast<std::size_t>(feature)] += point_view(point, feature);
-        }
-    }
-    for (Scalar& value : mean) {
-        value /= static_cast<Scalar>(point_count);
-    }
-    double total_variance = 0.0;
-    for (py::ssize_t point = 0; point < point_count; ++point) {
-        for (py::ssize_t feature = 0; feature < dimensions; ++feature) {
-            const double difference = static_cast<double>(point_view(point, feature))
-                - static_cast<double>(mean[static_cast<std::size_t>(feature)]);
-            total_variance += difference * difference;
-        }
-    }
+    const Scalar* point_data = points.data();
+    const Scalar* selected_ptr = has_warm_start ? selected_data.data() : nullptr;
+    const py::ssize_t selected_count = has_warm_start ? selected_data.shape(0) : 0;
+    const std::size_t n_points = static_cast<std::size_t>(point_count);
+    const int threads = sampling_threads();
+    const int step_threads = point_count >= kFpsParallelStepThreshold ? threads : 1;
 
     std::vector<Scalar> nearest_squared(
-        static_cast<std::size_t>(point_count),
+        n_points,
         std::numeric_limits<Scalar>::infinity());
-    std::vector<unsigned char> selected_mask(
-        static_cast<std::size_t>(point_count), 0);
+    std::vector<unsigned char> selected_mask(n_points, 0);
     result.sampled_indices.reserve(static_cast<std::size_t>(requested_samples));
     result.coverage.reserve(static_cast<std::size_t>(requested_samples));
     result.radii.reserve(static_cast<std::size_t>(requested_samples));
 
-    auto summarize = [&]() -> std::pair<double, double> {
-        double residual = 0.0;
-        Scalar farthest_squared = Scalar{0};
-        for (py::ssize_t point = 0; point < point_count; ++point) {
-            if (selected_mask[static_cast<std::size_t>(point)]) continue;
-            const Scalar value = std::max(
-                nearest_squared[static_cast<std::size_t>(point)], Scalar{0});
-            residual += static_cast<double>(value);
-            farthest_squared = std::max(farthest_squared, value);
-        }
-        const double coverage = total_variance <= std::numeric_limits<double>::epsilon()
-            ? 1.0
-            : std::max(0.0, std::min(1.0, 1.0 - residual / total_variance));
-        return {coverage, std::sqrt(static_cast<double>(farthest_squared))};
-    };
-
     {
         py::gil_scoped_release release;
-        if (has_warm_start) {
-            const auto selected_view = selected_data.template unchecked<2>();
-            const py::ssize_t selected_count = selected_view.shape(0);
-            for (py::ssize_t point = 0; point < point_count; ++point) {
-                Scalar best = std::numeric_limits<Scalar>::infinity();
-                for (py::ssize_t center = 0; center < selected_count; ++center) {
-                    Scalar distance_squared = Scalar{0};
-                    for (py::ssize_t feature = 0; feature < dimensions; ++feature) {
-                        const Scalar difference =
-                            point_view(point, feature) - selected_view(center, feature);
-                        distance_squared += difference * difference;
-                    }
-                    best = std::min(best, distance_squared);
-                }
-                nearest_squared[static_cast<std::size_t>(point)] = best;
+        std::vector<Scalar> mean(static_cast<std::size_t>(dimensions), Scalar{0});
+        for (std::size_t point_idx = 0; point_idx < n_points; ++point_idx) {
+            const Scalar* row_ptr = point_data + point_idx * static_cast<std::size_t>(dimensions);
+            for (py::ssize_t feature = 0; feature < dimensions; ++feature) {
+                mean[static_cast<std::size_t>(feature)] += row_ptr[feature];
             }
-            result.initial_coverage = summarize().first;
+        }
+        for (Scalar& value : mean) {
+            value /= static_cast<Scalar>(point_count);
+        }
+        double total_variance = 0.0;
+        for (std::size_t point_idx = 0; point_idx < n_points; ++point_idx) {
+            const Scalar* row_ptr = point_data + point_idx * static_cast<std::size_t>(dimensions);
+            for (py::ssize_t feature = 0; feature < dimensions; ++feature) {
+                const double difference = static_cast<double>(row_ptr[feature])
+                    - static_cast<double>(mean[static_cast<std::size_t>(feature)]);
+                total_variance += difference * difference;
+            }
+        }
+
+        struct TraceWorkerSummary {
+            double residual = 0.0;
+            Scalar radius_sq = Scalar{0};
+            py::ssize_t farthest_idx = -1;
+            Scalar farthest_sq = Scalar{-1};
+        };
+
+        struct TraceStepSummary {
+            double coverage = 1.0;
+            double radius = 0.0;
+            py::ssize_t next_farthest = -1;
+            Scalar next_farthest_sq = Scalar{-1};
+        };
+
+        auto reduce_trace = [&](const std::vector<TraceWorkerSummary>& partials) -> TraceStepSummary {
+            double residual = 0.0;
+            Scalar radius_sq = Scalar{0};
+            py::ssize_t next_farthest = -1;
+            Scalar next_farthest_sq = Scalar{-1};
+            for (const auto& part : partials) {
+                residual += part.residual;
+                radius_sq = std::max(radius_sq, part.radius_sq);
+                if (part.farthest_idx >= 0 && part.farthest_sq > next_farthest_sq) {
+                    next_farthest_sq = part.farthest_sq;
+                    next_farthest = part.farthest_idx;
+                }
+            }
+            const double coverage = total_variance <= std::numeric_limits<double>::epsilon()
+                ? 1.0
+                : std::max(0.0, std::min(1.0, 1.0 - residual / total_variance));
+            return {
+                coverage,
+                std::sqrt(static_cast<double>(radius_sq)),
+                next_farthest,
+                next_farthest_sq,
+            };
+        };
+
+        const int step_workers = neptrainkit::native::resolve_worker_count(
+            n_points, step_threads, 512
+        );
+        std::vector<TraceWorkerSummary> step_partials(static_cast<std::size_t>(step_workers));
+
+        auto update_from_center = [&](py::ssize_t center_index) -> TraceStepSummary {
+            const Scalar* center_ptr =
+                point_data + static_cast<std::size_t>(center_index) * static_cast<std::size_t>(dimensions);
+            std::fill(step_partials.begin(), step_partials.end(), TraceWorkerSummary{});
+            neptrainkit::native::parallel_for_chunks(
+                n_points,
+                step_workers,
+                [&](std::size_t begin, std::size_t end, int worker) {
+                    TraceWorkerSummary local;
+                    for (std::size_t point_idx = begin; point_idx < end; ++point_idx) {
+                        if (selected_mask[point_idx]) continue;
+                        const Scalar* row_ptr =
+                            point_data + point_idx * static_cast<std::size_t>(dimensions);
+                        Scalar distance_squared = Scalar{0};
+                        for (py::ssize_t feature = 0; feature < dimensions; ++feature) {
+                            const Scalar difference = row_ptr[feature] - center_ptr[feature];
+                            distance_squared += difference * difference;
+                        }
+                        Scalar& nearest = nearest_squared[point_idx];
+                        if (distance_squared < nearest) {
+                            nearest = distance_squared;
+                        }
+                        const Scalar clamped = std::max(nearest, Scalar{0});
+                        local.residual += static_cast<double>(clamped);
+                        local.radius_sq = std::max(local.radius_sq, clamped);
+                        if (nearest > local.farthest_sq) {
+                            local.farthest_sq = nearest;
+                            local.farthest_idx = static_cast<py::ssize_t>(point_idx);
+                        }
+                    }
+                    step_partials[static_cast<std::size_t>(worker)] = local;
+                },
+                512
+            );
+            return reduce_trace(step_partials);
+        };
+
+        TraceStepSummary current_summary;
+        if (has_warm_start) {
+            const std::size_t work_per_point =
+                static_cast<std::size_t>(selected_count) *
+                static_cast<std::size_t>(std::max<py::ssize_t>(dimensions, 1));
+            const std::size_t warm_min_chunk = std::max<std::size_t>(
+                1, 32768 / std::max<std::size_t>(work_per_point, 1)
+            );
+            const int warm_workers = neptrainkit::native::resolve_worker_count(
+                n_points, threads, warm_min_chunk
+            );
+            std::vector<TraceWorkerSummary> warm_partials(static_cast<std::size_t>(warm_workers));
+            neptrainkit::native::parallel_for_chunks(
+                n_points,
+                warm_workers,
+                [&](std::size_t begin, std::size_t end, int worker) {
+                    TraceWorkerSummary local;
+                    for (std::size_t point_idx = begin; point_idx < end; ++point_idx) {
+                        const Scalar* row_ptr =
+                            point_data + point_idx * static_cast<std::size_t>(dimensions);
+                        Scalar best = std::numeric_limits<Scalar>::infinity();
+                        for (py::ssize_t center = 0; center < selected_count; ++center) {
+                            const Scalar* center_ptr =
+                                selected_ptr + static_cast<std::size_t>(center) * static_cast<std::size_t>(dimensions);
+                            Scalar distance_squared = Scalar{0};
+                            for (py::ssize_t feature = 0; feature < dimensions; ++feature) {
+                                const Scalar difference = row_ptr[feature] - center_ptr[feature];
+                                distance_squared += difference * difference;
+                            }
+                            if (distance_squared < best) {
+                                best = distance_squared;
+                            }
+                        }
+                        nearest_squared[point_idx] = best;
+                        const Scalar clamped = std::max(best, Scalar{0});
+                        local.residual += static_cast<double>(clamped);
+                        local.radius_sq = std::max(local.radius_sq, clamped);
+                        if (best > local.farthest_sq) {
+                            local.farthest_sq = best;
+                            local.farthest_idx = static_cast<py::ssize_t>(point_idx);
+                        }
+                    }
+                    warm_partials[static_cast<std::size_t>(worker)] = local;
+                },
+                warm_min_chunk
+            );
+            current_summary = reduce_trace(warm_partials);
+            result.initial_coverage = current_summary.coverage;
             if (result.initial_coverage >= target_coverage) {
                 return result;
             }
         } else {
             result.sampled_indices.push_back(0);
             selected_mask[0] = 1;
-            for (py::ssize_t point = 0; point < point_count; ++point) {
-                Scalar distance_squared = Scalar{0};
-                for (py::ssize_t feature = 0; feature < dimensions; ++feature) {
-                    const Scalar difference =
-                        point_view(point, feature) - point_view(0, feature);
-                    distance_squared += difference * difference;
-                }
-                nearest_squared[static_cast<std::size_t>(point)] = distance_squared;
-            }
             nearest_squared[0] = Scalar{0};
-            const auto summary = summarize();
-            result.coverage.push_back(summary.first);
-            result.radii.push_back(summary.second);
-            if (summary.first >= target_coverage) {
+            current_summary = update_from_center(0);
+            result.coverage.push_back(current_summary.coverage);
+            result.radii.push_back(current_summary.radius);
+            if (current_summary.coverage >= target_coverage) {
                 return result;
             }
         }
 
         while (static_cast<py::ssize_t>(result.sampled_indices.size())
                < requested_samples) {
-            py::ssize_t farthest = -1;
-            Scalar farthest_squared = Scalar{-1};
-            for (py::ssize_t point = 0; point < point_count; ++point) {
-                if (selected_mask[static_cast<std::size_t>(point)]) continue;
-                const Scalar value = nearest_squared[static_cast<std::size_t>(point)];
-                if (value > farthest_squared) {
-                    farthest_squared = value;
-                    farthest = point;
-                }
-            }
+            const py::ssize_t farthest = current_summary.next_farthest;
+            const Scalar farthest_squared = current_summary.next_farthest_sq;
             if (farthest < 0 || !std::isfinite(farthest_squared)
                 || farthest_squared <= Scalar{0}) {
                 break;
@@ -313,21 +522,10 @@ CoverageTraceResult farthest_point_sampling_trace_impl(
             result.sampled_indices.push_back(farthest);
             selected_mask[static_cast<std::size_t>(farthest)] = 1;
             nearest_squared[static_cast<std::size_t>(farthest)] = Scalar{0};
-            for (py::ssize_t point = 0; point < point_count; ++point) {
-                if (selected_mask[static_cast<std::size_t>(point)]) continue;
-                Scalar distance_squared = Scalar{0};
-                for (py::ssize_t feature = 0; feature < dimensions; ++feature) {
-                    const Scalar difference =
-                        point_view(point, feature) - point_view(farthest, feature);
-                    distance_squared += difference * difference;
-                }
-                Scalar& nearest = nearest_squared[static_cast<std::size_t>(point)];
-                nearest = std::min(nearest, distance_squared);
-            }
-            const auto summary = summarize();
-            result.coverage.push_back(summary.first);
-            result.radii.push_back(summary.second);
-            if (summary.first >= target_coverage) {
+            current_summary = update_from_center(farthest);
+            result.coverage.push_back(current_summary.coverage);
+            result.radii.push_back(current_summary.radius);
+            if (current_summary.coverage >= target_coverage) {
                 break;
             }
         }
@@ -603,28 +801,34 @@ public:
         const auto* offsets = offsets_.data(); const auto* species = species_.data();
         py::gil_scoped_release release;
         const int threads = sampling_threads();
-        parallel_ranges(count_, 2048, threads, [&](py::ssize_t first, py::ssize_t last, int) {
-        for (py::ssize_t row=first; row<last; ++row) {
-            if (chosen_[row] || elements[row] != elements[center]) continue;
-            double joint = 0.0;
-            py::ssize_t start = 0;
-            for (py::ssize_t block=0; block<blocks_; ++block) {
-                double squared = 0.0;
-                const double bound = std::max(nearest_[row*(blocks_+1)+block],
-                                              nearest_[row*(blocks_+1)+blocks_]);
-                for (py::ssize_t col=start; col<ends[block] && squared < bound; ++col) {
-                    double delta = points[row*dimensions_+col] - points[center*dimensions_+col];
-                    squared += delta*delta;
+        neptrainkit::native::parallel_for_chunks(
+            static_cast<std::size_t>(count_),
+            threads,
+            [&](std::size_t first, std::size_t last) {
+                for (std::size_t row_idx = first; row_idx < last; ++row_idx) {
+                    const py::ssize_t row = static_cast<py::ssize_t>(row_idx);
+                    if (chosen_[row] || elements[row] != elements[center]) continue;
+                    double joint = 0.0;
+                    py::ssize_t start = 0;
+                    for (py::ssize_t block=0; block<blocks_; ++block) {
+                        double squared = 0.0;
+                        const double bound = std::max(nearest_[row*(blocks_+1)+block],
+                                                      nearest_[row*(blocks_+1)+blocks_]);
+                        for (py::ssize_t col=start; col<ends[block] && squared < bound; ++col) {
+                            double delta = points[row*dimensions_+col] - points[center*dimensions_+col];
+                            squared += delta*delta;
+                        }
+                        double& best = nearest_[row*(blocks_+1)+block];
+                        if (squared<best) best=squared;
+                        joint = std::max(joint, squared);
+                        start = ends[block];
+                    }
+                    double& best = nearest_[row*(blocks_+1)+blocks_];
+                    if (joint<best) best=joint;
                 }
-                double& best = nearest_[row*(blocks_+1)+block];
-                if (squared<best) best=squared;
-                joint = std::max(joint, squared);
-                start = ends[block];
-            }
-            double& best = nearest_[row*(blocks_+1)+blocks_];
-            if (joint<best) best=joint;
-        }
-        });
+            },
+            2048
+        );
         if (center < count_) {
             chosen_[center] = 1;
             std::fill(nearest_.begin()+center*(blocks_+1), nearest_.begin()+(center+1)*(blocks_+1), 0.0);
@@ -642,12 +846,19 @@ public:
             centers.push_back(std::move(local));
             collect_atom_nodes(root.second,static_cast<int>(centers.size())-1,leaves,internal,centers.back());
         }
-        std::vector<std::vector<py::ssize_t>> changed(threads);
-        parallel_ranges(static_cast<py::ssize_t>(leaves.size()), 8, threads,
-            [&](py::ssize_t first, py::ssize_t last, int worker) {
-                for (auto k=first; k<last; ++k)
-                    update_atom_leaf(leaves[k].first,centers[leaves[k].second],changed[worker]);
-            });
+        const int leaf_workers = neptrainkit::native::resolve_worker_count(
+            leaves.size(), threads, 8
+        );
+        std::vector<std::vector<py::ssize_t>> changed(static_cast<std::size_t>(leaf_workers));
+        neptrainkit::native::parallel_for_chunks(
+            leaves.size(),
+            leaf_workers,
+            [&](std::size_t first, std::size_t last, int worker) {
+                for (std::size_t k = first; k < last; ++k)
+                    update_atom_leaf(leaves[k].first, centers[leaves[k].second], changed[static_cast<std::size_t>(worker)]);
+            },
+            8
+        );
         for (auto index:internal) {
             AtomNode& node=atom_nodes_[index];
             node.radius=std::max(atom_nodes_[node.left].radius,atom_nodes_[node.right].radius);

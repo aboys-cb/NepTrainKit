@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -10,6 +11,8 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+#include "neptrainkit/native/parallel.hpp"
 
 namespace neptrainkit {
 namespace native {
@@ -46,15 +49,16 @@ public:
     using NeighborRows = std::vector<std::vector<NeighborType>>;
     using RadiusResult = RadiusNeighbors<Scalar>;
 
+    template <typename PosScalar, typename CellScalar>
     PeriodicNeighborSearch(
-        const Scalar* positions,
+        const PosScalar* positions,
         std::int64_t atom_count,
-        const Scalar* cell,
+        const CellScalar* cell,
         const bool* pbc
     )
         : atom_count_(atom_count), periodic_(pbc[0] || pbc[1] || pbc[2]) {
         if (atom_count < 0) throw std::invalid_argument("atom_count must be non-negative");
-        for (int value = 0; value < 9; ++value) cell_[value] = cell[value];
+        for (int value = 0; value < 9; ++value) cell_[value] = static_cast<Scalar>(cell[value]);
         for (int axis = 0; axis < 3; ++axis) pbc_[axis] = pbc[axis];
 
         const Scalar det = determinant(cell_.data());
@@ -72,17 +76,18 @@ public:
 
         wrapped_.resize(static_cast<std::size_t>(atom_count_));
         for (std::int64_t atom = 0; atom < atom_count_; ++atom) {
-            const Scalar* position = positions + 3 * atom;
+            const PosScalar* position = positions + 3 * atom;
+            const Scalar px = static_cast<Scalar>(position[0]);
+            const Scalar py = static_cast<Scalar>(position[1]);
+            const Scalar pz = static_cast<Scalar>(position[2]);
             if (!periodic_) {
-                wrapped_[static_cast<std::size_t>(atom)] = {
-                    position[0], position[1], position[2]
-                };
+                wrapped_[static_cast<std::size_t>(atom)] = {px, py, pz};
                 continue;
             }
             Scalar fractional[3] = {
-                position[0] * inverse_[0] + position[1] * inverse_[3] + position[2] * inverse_[6],
-                position[0] * inverse_[1] + position[1] * inverse_[4] + position[2] * inverse_[7],
-                position[0] * inverse_[2] + position[1] * inverse_[5] + position[2] * inverse_[8],
+                px * inverse_[0] + py * inverse_[3] + pz * inverse_[6],
+                px * inverse_[1] + py * inverse_[4] + pz * inverse_[7],
+                px * inverse_[2] + py * inverse_[5] + pz * inverse_[8],
             };
             for (int axis = 0; axis < 3; ++axis) {
                 if (pbc_[axis]) fractional[axis] -= std::floor(fractional[axis]);
@@ -105,46 +110,51 @@ public:
         Scalar cutoff = initial_knn_cutoff(requested_neighbors);
         for (int attempt = 0; attempt < 8; ++attempt) {
             const SpatialIndex index(this, cutoff);
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static)
-#endif
-            for (std::int64_t center = 0; center < atom_count_; ++center) {
-                std::vector<NeighborType> candidates;
-                candidates.reserve(static_cast<std::size_t>(requested_neighbors) * 3);
-                index.visit(center, [&](
-                    const ImagePoint& point,
-                    Scalar dx,
-                    Scalar dy,
-                    Scalar dz,
-                    Scalar squared
-                ) {
-                    candidates.push_back({
-                        dx, dy, dz, std::sqrt(squared), point.source
-                    });
-                    return true;
-                });
-                const std::size_t keep = std::min<std::size_t>(
-                    static_cast<std::size_t>(requested_neighbors), candidates.size()
-                );
-                std::partial_sort(
-                    candidates.begin(), candidates.begin() + keep, candidates.end(),
-                    neighbor_less<Scalar>
-                );
-                if (complete_shell && keep > 0) {
-                    // Keep distance ties at the outer shell. Arbitrarily cutting
-                    // a symmetric shell creates orientation-dependent features.
-                    const Scalar boundary = candidates[keep - 1].distance;
-                    const Scalar tolerance = std::max(Scalar(1), boundary) * Scalar(1e-7);
-                    candidates.erase(std::remove_if(candidates.begin() + keep,
-                        candidates.end(), [boundary, tolerance](const NeighborType& item) {
-                            return item.distance > boundary + tolerance;
-                        }), candidates.end());
-                    std::sort(candidates.begin(), candidates.end(), neighbor_less<Scalar>);
-                } else {
-                    candidates.resize(keep);
-                }
-                selected[static_cast<std::size_t>(center)] = std::move(candidates);
-            }
+            parallel_for_chunks(
+                static_cast<std::size_t>(atom_count_),
+                0,
+                [&](std::size_t begin, std::size_t end) {
+                    for (std::size_t center_idx = begin; center_idx < end; ++center_idx) {
+                        const std::int64_t center = static_cast<std::int64_t>(center_idx);
+                        std::vector<NeighborType> candidates;
+                        candidates.reserve(static_cast<std::size_t>(requested_neighbors) * 3);
+                        index.visit(center, [&](
+                            const ImagePoint& point,
+                            Scalar dx,
+                            Scalar dy,
+                            Scalar dz,
+                            Scalar squared
+                        ) {
+                            candidates.push_back({
+                                dx, dy, dz, std::sqrt(squared), point.source
+                            });
+                            return true;
+                        });
+                        const std::size_t keep = std::min<std::size_t>(
+                            static_cast<std::size_t>(requested_neighbors), candidates.size()
+                        );
+                        std::partial_sort(
+                            candidates.begin(), candidates.begin() + keep, candidates.end(),
+                            neighbor_less<Scalar>
+                        );
+                        if (complete_shell && keep > 0) {
+                            // Keep distance ties at the outer shell. Arbitrarily cutting
+                            // a symmetric shell creates orientation-dependent features.
+                            const Scalar boundary = candidates[keep - 1].distance;
+                            const Scalar tolerance = std::max(Scalar(1), boundary) * Scalar(1e-7);
+                            candidates.erase(std::remove_if(candidates.begin() + keep,
+                                candidates.end(), [boundary, tolerance](const NeighborType& item) {
+                                    return item.distance > boundary + tolerance;
+                                }), candidates.end());
+                            std::sort(candidates.begin(), candidates.end(), neighbor_less<Scalar>);
+                        } else {
+                            candidates.resize(keep);
+                        }
+                        selected[center_idx] = std::move(candidates);
+                    }
+                },
+                64
+            );
 
             bool complete = !periodic_;
             if (periodic_) {
@@ -173,27 +183,32 @@ public:
         const SpatialIndex index(this, cutoff);
         const Scalar cutoff_squared = cutoff * cutoff;
         NeighborRows rows(static_cast<std::size_t>(atom_count_));
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static)
-#endif
-        for (std::int64_t center = 0; center < atom_count_; ++center) {
-            std::vector<NeighborType> neighbors;
-            index.visit(center, [&](
-                const ImagePoint& point,
-                Scalar dx,
-                Scalar dy,
-                Scalar dz,
-                Scalar squared
-            ) {
-                if (squared < cutoff_squared) {
-                    neighbors.push_back({
-                        dx, dy, dz, std::sqrt(squared), point.source
+        parallel_for_chunks(
+            static_cast<std::size_t>(atom_count_),
+            0,
+            [&](std::size_t begin, std::size_t end) {
+                for (std::size_t center_idx = begin; center_idx < end; ++center_idx) {
+                    const std::int64_t center = static_cast<std::int64_t>(center_idx);
+                    std::vector<NeighborType> neighbors;
+                    index.visit(center, [&](
+                        const ImagePoint& point,
+                        Scalar dx,
+                        Scalar dy,
+                        Scalar dz,
+                        Scalar squared
+                    ) {
+                        if (squared < cutoff_squared) {
+                            neighbors.push_back({
+                                dx, dy, dz, std::sqrt(squared), point.source
+                            });
+                        }
+                        return true;
                     });
+                    rows[center_idx] = std::move(neighbors);
                 }
-                return true;
-            });
-            rows[static_cast<std::size_t>(center)] = std::move(neighbors);
-        }
+            },
+            64
+        );
         std::size_t pair_count = 0;
         for (const auto& row : rows) pair_count += row.size();
         selected.centers.reserve(pair_count);
@@ -218,24 +233,37 @@ public:
         if (atom_count_ <= kDirectScanAtomLimit) return any_distinct_pair_direct(cutoff);
         const SpatialIndex index(this, cutoff);
         const Scalar cutoff_squared = cutoff * cutoff;
-        for (std::int64_t center = 0; center < atom_count_; ++center) {
-            bool found = false;
-            index.visit(center, [&](
-                const ImagePoint& point,
-                Scalar,
-                Scalar,
-                Scalar,
-                Scalar squared
-            ) {
-                if (point.source != center && squared <= cutoff_squared) {
-                    found = true;
-                    return false;
+        std::atomic<bool> found{false};
+        parallel_for_chunks(
+            static_cast<std::size_t>(atom_count_),
+            0,
+            [&](std::size_t begin, std::size_t end) {
+                for (std::size_t center_idx = begin; center_idx < end; ++center_idx) {
+                    if (found.load(std::memory_order_relaxed)) return;
+                    const std::int64_t center = static_cast<std::int64_t>(center_idx);
+                    bool local_found = false;
+                    index.visit(center, [&](
+                        const ImagePoint& point,
+                        Scalar,
+                        Scalar,
+                        Scalar,
+                        Scalar squared
+                    ) {
+                        if (point.source != center && squared <= cutoff_squared) {
+                            local_found = true;
+                            return false;
+                        }
+                        return true;
+                    });
+                    if (local_found) {
+                        found.store(true, std::memory_order_relaxed);
+                        return;
+                    }
                 }
-                return true;
-            });
-            if (found) return true;
-        }
-        return false;
+            },
+            128
+        );
+        return found.load(std::memory_order_relaxed);
     }
 
     bool any_distinct_pair_below_scaled_radii(
@@ -284,26 +312,39 @@ public:
         }
 
         const SpatialIndex index(this, maximum_cutoff);
-        for (std::int64_t center = 0; center < atom_count_; ++center) {
-            bool found = false;
-            index.visit(center, [&](
-                const ImagePoint& point,
-                Scalar,
-                Scalar,
-                Scalar,
-                Scalar squared
-            ) {
-                if (point.source == center) return true;
-                const Scalar cutoff = coefficient * (radii[center] + radii[point.source]);
-                if (squared < cutoff * cutoff) {
-                    found = true;
-                    return false;
+        std::atomic<bool> found{false};
+        parallel_for_chunks(
+            static_cast<std::size_t>(atom_count_),
+            0,
+            [&](std::size_t begin, std::size_t end) {
+                for (std::size_t center_idx = begin; center_idx < end; ++center_idx) {
+                    if (found.load(std::memory_order_relaxed)) return;
+                    const std::int64_t center = static_cast<std::int64_t>(center_idx);
+                    bool local_found = false;
+                    index.visit(center, [&](
+                        const ImagePoint& point,
+                        Scalar,
+                        Scalar,
+                        Scalar,
+                        Scalar squared
+                    ) {
+                        if (point.source == center) return true;
+                        const Scalar cutoff = coefficient * (radii[center] + radii[point.source]);
+                        if (squared < cutoff * cutoff) {
+                            local_found = true;
+                            return false;
+                        }
+                        return true;
+                    });
+                    if (local_found) {
+                        found.store(true, std::memory_order_relaxed);
+                        return;
+                    }
                 }
-                return true;
-            });
-            if (found) return true;
-        }
-        return false;
+            },
+            128
+        );
+        return found.load(std::memory_order_relaxed);
     }
 
 private:

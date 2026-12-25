@@ -12,6 +12,7 @@
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 
+#include "neptrainkit/native/parallel.hpp"
 #include "neptrainkit/native/periodic_neighbors.hpp"
 
 namespace py = pybind11;
@@ -119,11 +120,38 @@ std::pair<double, std::array<int, 3>> compute_q_peak(
         return {q_peak, q_vector};
     }
     const double total_sq = total_magnitude * total_magnitude;
-    for (int h = pbc[0] ? -q_max : 0; h <= (pbc[0] ? q_max : 0); ++h) {
-        for (int k = pbc[1] ? -q_max : 0; k <= (pbc[1] ? q_max : 0); ++k) {
-            for (int l = pbc[2] ? -q_max : 0; l <= (pbc[2] ? q_max : 0); ++l) {
+    std::vector<std::array<int, 3>> q_list;
+    const int h_lo = pbc[0] ? -q_max : 0;
+    const int h_hi = pbc[0] ? q_max : 0;
+    const int k_lo = pbc[1] ? -q_max : 0;
+    const int k_hi = pbc[1] ? q_max : 0;
+    const int l_lo = pbc[2] ? -q_max : 0;
+    const int l_hi = pbc[2] ? q_max : 0;
+    for (int h = h_lo; h <= h_hi; ++h) {
+        for (int k = k_lo; k <= k_hi; ++k) {
+            for (int l = l_lo; l <= l_hi; ++l) {
                 if (h == 0 && k == 0 && l == 0) continue;
                 if (h < 0 || (h == 0 && k < 0) || (h == 0 && k == 0 && l < 0)) continue;
+                q_list.push_back({{h, k, l}});
+            }
+        }
+    }
+    if (q_list.empty()) {
+        return {q_peak, q_vector};
+    }
+
+    std::vector<double> intensities(q_list.size(), -1.0);
+    const std::size_t min_chunk = std::max<std::size_t>(
+        1, 4096 / std::max<std::size_t>(1, atoms.size())
+    );
+    neptrainkit::native::parallel_for_chunks(
+        q_list.size(),
+        0,
+        [&](std::size_t begin_q, std::size_t end_q) {
+            for (std::size_t idx = begin_q; idx < end_q; ++idx) {
+                const int h = q_list[idx][0];
+                const int k = q_list[idx][1];
+                const int l = q_list[idx][2];
                 std::array<double, 3> real{{0.0, 0.0, 0.0}};
                 std::array<double, 3> imaginary{{0.0, 0.0, 0.0}};
                 double one_q_cos = 0.0;
@@ -166,26 +194,35 @@ std::pair<double, std::array<int, 3>> compute_q_peak(
                     std::sqrt(two_q_cos * two_q_cos + two_q_sin * two_q_sin) / total_magnitude
                 );
                 const double denom = 0.5 * (1.0 + gamma) * total_sq;
-                const double intensity = denom > 0.0
+                intensities[idx] = denom > 0.0
                     ? std::min(1.0, intensity_raw / denom)
                     : 0.0;
-                const int q_norm_sq = h * h + k * k + l * l;
-                const int best_norm_sq =
-                    q_vector[0] * q_vector[0] +
-                    q_vector[1] * q_vector[1] +
-                    q_vector[2] * q_vector[2];
-                const std::array<int, 3> candidate_vec{{h, k, l}};
-                const bool strictly_better = intensity > q_peak + 1.0e-9;
-                const bool tied_shorter =
-                    (q_peak > 0.0) &&
-                    (std::abs(intensity - q_peak) <= 1.0e-9) &&
-                    (q_norm_sq < best_norm_sq ||
-                     (q_norm_sq == best_norm_sq && candidate_vec < q_vector));
-                if (strictly_better || tied_shorter) {
-                    q_peak = strictly_better ? intensity : std::max(q_peak, intensity);
-                    q_vector = candidate_vec;
-                }
             }
+        },
+        min_chunk
+    );
+
+    for (std::size_t idx = 0; idx < q_list.size(); ++idx) {
+        const double intensity = intensities[idx];
+        if (intensity < 0.0) continue;
+        const auto& candidate_vec = q_list[idx];
+        const int q_norm_sq =
+            candidate_vec[0] * candidate_vec[0] +
+            candidate_vec[1] * candidate_vec[1] +
+            candidate_vec[2] * candidate_vec[2];
+        const int best_norm_sq =
+            q_vector[0] * q_vector[0] +
+            q_vector[1] * q_vector[1] +
+            q_vector[2] * q_vector[2];
+        const bool strictly_better = intensity > q_peak + 1.0e-9;
+        const bool tied_shorter =
+            (q_peak > 0.0) &&
+            (std::abs(intensity - q_peak) <= 1.0e-9) &&
+            (q_norm_sq < best_norm_sq ||
+             (q_norm_sq == best_norm_sq && candidate_vec < q_vector));
+        if (strictly_better || tied_shorter) {
+            q_peak = strictly_better ? intensity : std::max(q_peak, intensity);
+            q_vector = candidate_vec;
         }
     }
     return {q_peak, q_vector};
@@ -939,108 +976,200 @@ py::dict analyze_shell_sro_and_magnetism(
     std::int64_t global_antiparallel_count = 0;
     std::int64_t global_pair_count = 0;
 
+    struct SroWorkerAccum {
+        std::vector<ShellAgg> shell_aggs;
+        std::map<std::pair<int, std::int16_t>, ChemCenterAgg> chem_centers;
+        std::map<std::tuple<int, std::int16_t, std::int16_t>, ChemContactAgg> chem_contacts;
+        std::map<std::tuple<int, std::int16_t, std::int16_t>, MagPairAgg> mag_pairs;
+        std::map<std::tuple<std::int16_t, std::int64_t, std::int16_t>, CouplingAgg> coupling_aggs;
+        double global_neighbor_corr = 0.0;
+        double global_neighbor_abs_corr = 0.0;
+        std::int64_t global_parallel_count = 0;
+        std::int64_t global_antiparallel_count = 0;
+        std::int64_t global_pair_count = 0;
+
+        explicit SroWorkerAccum(int max_s)
+            : shell_aggs(static_cast<std::size_t>(max_s)) {}
+    };
+
+    const std::size_t total_atom_count = static_cast<std::size_t>(atom_count);
+    const int sro_workers = neptrainkit::native::resolve_worker_count(total_atom_count, 0, 256);
+    std::vector<SroWorkerAccum> worker_accums;
+    worker_accums.reserve(static_cast<std::size_t>(sro_workers));
+    for (int w = 0; w < sro_workers; ++w) {
+        worker_accums.emplace_back(max_shells);
+    }
+
     // Single pass over all atoms and their geometric shells.
-    for (std::int64_t atom = 0; atom < atom_count; ++atom) {
-        const auto& row = neighbors[static_cast<std::size_t>(atom)];
-        if (row.empty()) continue;
-        const auto shells = split_neighbor_shells(row, max_shells, shell_gap_ratio);
-        const std::int16_t z_i = atomic_numbers[atom];
-        const bool active_i = has_spins && magnitudes[static_cast<std::size_t>(atom)] > kMomentEps;
-        const auto& u_i = unit_spins[static_cast<std::size_t>(atom)];
+    neptrainkit::native::parallel_for_chunks(
+        total_atom_count,
+        sro_workers,
+        [&](std::size_t begin_atom, std::size_t end_atom, int worker) {
+            auto& acc = worker_accums[static_cast<std::size_t>(worker)];
+            for (std::size_t atom_idx = begin_atom; atom_idx < end_atom; ++atom_idx) {
+                const std::int64_t atom = static_cast<std::int64_t>(atom_idx);
+                const auto& row = neighbors[atom_idx];
+                if (row.empty()) continue;
+                const auto shells = split_neighbor_shells(row, max_shells, shell_gap_ratio);
+                const std::int16_t z_i = atomic_numbers[atom];
+                const bool active_i = has_spins && magnitudes[atom_idx] > kMomentEps;
+                const auto& u_i = unit_spins[atom_idx];
 
-        for (std::size_t s_idx = 0; s_idx < shells.size(); ++s_idx) {
-            const int shell = static_cast<int>(s_idx) + 1;
-            const ShellSlice& slice = shells[s_idx];
-            const std::int64_t z_shell = static_cast<std::int64_t>(slice.end - slice.begin);
-            if (z_shell <= 0) continue;
+                for (std::size_t s_idx = 0; s_idx < shells.size(); ++s_idx) {
+                    const int shell = static_cast<int>(s_idx) + 1;
+                    const ShellSlice& slice = shells[s_idx];
+                    const std::int64_t z_shell = static_cast<std::int64_t>(slice.end - slice.begin);
+                    if (z_shell <= 0) continue;
 
-            auto& s_agg = shell_aggs[s_idx];
-            s_agg.center_count += 1;
-            s_agg.total_neighbors += z_shell;
+                    auto& s_agg = acc.shell_aggs[s_idx];
+                    s_agg.center_count += 1;
+                    s_agg.total_neighbors += z_shell;
 
-            auto& c_center = chem_centers[{shell, z_i}];
-            c_center.center_count += 1;
-            c_center.total_neighbors += z_shell;
+                    auto& c_center = acc.chem_centers[{shell, z_i}];
+                    c_center.center_count += 1;
+                    c_center.total_neighbors += z_shell;
 
-            std::map<std::int16_t, std::int64_t> unlike_counts;
-            std::int64_t unlike_total = 0;
-            std::int64_t local_active_pairs = 0;
-            double local_corr_sum = 0.0;
+                    std::map<std::int16_t, std::int64_t> unlike_counts;
+                    std::int64_t unlike_total = 0;
+                    std::int64_t local_active_pairs = 0;
+                    double local_corr_sum = 0.0;
 
-            for (std::size_t nb_idx = slice.begin; nb_idx < slice.end; ++nb_idx) {
-                const auto& nb = row[nb_idx];
-                const double dist = static_cast<double>(nb.distance);
-                s_agg.sum_distance += dist;
-                if (dist < s_agg.min_distance) s_agg.min_distance = dist;
-                if (dist > s_agg.max_distance) s_agg.max_distance = dist;
-                c_center.sum_distance += dist;
+                    for (std::size_t nb_idx = slice.begin; nb_idx < slice.end; ++nb_idx) {
+                        const auto& nb = row[nb_idx];
+                        const double dist = static_cast<double>(nb.distance);
+                        s_agg.sum_distance += dist;
+                        if (dist < s_agg.min_distance) s_agg.min_distance = dist;
+                        if (dist > s_agg.max_distance) s_agg.max_distance = dist;
+                        c_center.sum_distance += dist;
 
-                const std::int64_t source = nb.source;
-                if (source < 0 || source >= atom_count) continue;
-                const std::int16_t z_j = atomic_numbers[source];
+                        const std::int64_t source = nb.source;
+                        if (source < 0 || source >= atom_count) continue;
+                        const std::int16_t z_j = atomic_numbers[source];
 
-                auto& c_contact = chem_contacts[std::make_tuple(shell, z_i, z_j)];
-                c_contact.contact_count += 1;
-                c_contact.sum_distance += dist;
+                        auto& c_contact = acc.chem_contacts[std::make_tuple(shell, z_i, z_j)];
+                        c_contact.contact_count += 1;
+                        c_contact.sum_distance += dist;
 
-                if (shell == 1 && z_j != z_i) {
-                    unlike_counts[z_j] += 1;
-                    unlike_total += 1;
-                }
+                        if (shell == 1 && z_j != z_i) {
+                            unlike_counts[z_j] += 1;
+                            unlike_total += 1;
+                        }
 
-                if (active_i && magnitudes[static_cast<std::size_t>(source)] > kMomentEps) {
-                    const auto& u_j = unit_spins[static_cast<std::size_t>(source)];
-                    const double dot = std::max(-1.0, std::min(1.0,
-                        u_i[0] * u_j[0] + u_i[1] * u_j[1] + u_i[2] * u_j[2]));
-                    const double cx = u_i[1] * u_j[2] - u_i[2] * u_j[1];
-                    const double cy = u_i[2] * u_j[0] - u_i[0] * u_j[2];
-                    const double cz = u_i[0] * u_j[1] - u_i[1] * u_j[0];
-                    const double chirality = std::min(1.0, std::sqrt(cx * cx + cy * cy + cz * cz));
+                        if (active_i && magnitudes[static_cast<std::size_t>(source)] > kMomentEps) {
+                            const auto& u_j = unit_spins[static_cast<std::size_t>(source)];
+                            const double dot = std::max(-1.0, std::min(1.0,
+                                u_i[0] * u_j[0] + u_i[1] * u_j[1] + u_i[2] * u_j[2]));
+                            const double cx = u_i[1] * u_j[2] - u_i[2] * u_j[1];
+                            const double cy = u_i[2] * u_j[0] - u_i[0] * u_j[2];
+                            const double cz = u_i[0] * u_j[1] - u_i[1] * u_j[0];
+                            const double chirality = std::min(1.0, std::sqrt(cx * cx + cy * cy + cz * cz));
 
-                    const auto pair_z = std::minmax(z_i, z_j);
-                    auto& m_agg = mag_pairs[std::make_tuple(shell, pair_z.first, pair_z.second)];
-                    m_agg.pair_count += 1;
-                    m_agg.sum_dot += dot;
-                    m_agg.parallel_count += (dot >= 0.80) ? 1 : 0;
-                    m_agg.antiparallel_count += (dot <= -0.80) ? 1 : 0;
-                    m_agg.sum_chirality += chirality;
+                            const auto pair_z = std::minmax(z_i, z_j);
+                            auto& m_agg = acc.mag_pairs[std::make_tuple(shell, pair_z.first, pair_z.second)];
+                            m_agg.pair_count += 1;
+                            m_agg.sum_dot += dot;
+                            m_agg.parallel_count += (dot >= 0.80) ? 1 : 0;
+                            m_agg.antiparallel_count += (dot <= -0.80) ? 1 : 0;
+                            m_agg.sum_chirality += chirality;
 
-                    if (shell == 1) {
-                        global_neighbor_corr += dot;
-                        global_neighbor_abs_corr += std::abs(dot);
-                        global_parallel_count += (dot >= 0.80) ? 1 : 0;
-                        global_antiparallel_count += (dot <= -0.80) ? 1 : 0;
-                        global_pair_count += 1;
+                            if (shell == 1) {
+                                acc.global_neighbor_corr += dot;
+                                acc.global_neighbor_abs_corr += std::abs(dot);
+                                acc.global_parallel_count += (dot >= 0.80) ? 1 : 0;
+                                acc.global_antiparallel_count += (dot <= -0.80) ? 1 : 0;
+                                acc.global_pair_count += 1;
 
-                        local_corr_sum += dot;
-                        local_active_pairs += 1;
-                    }
-                }
-            }
-
-            if (shell == 1 && has_spins) {
-                const auto active_it = element_active_counts.find(z_i);
-                if (active_it != element_active_counts.end() && active_it->second > 0) {
-                    std::int16_t dominant_ligand = 0;
-                    std::int64_t best_count = 0;
-                    for (const auto& entry : unlike_counts) {
-                        if (entry.second > best_count) {
-                            best_count = entry.second;
-                            dominant_ligand = entry.first;
+                                local_corr_sum += dot;
+                                local_active_pairs += 1;
+                            }
                         }
                     }
-                    auto& c_bin = coupling_aggs[std::make_tuple(z_i, unlike_total, dominant_ligand)];
-                    const double mag = magnitudes[static_cast<std::size_t>(atom)];
-                    c_bin.atom_count += 1;
-                    c_bin.total_coordination += z_shell;
-                    c_bin.sum_moment += mag;
-                    c_bin.sum_moment_sq += mag * mag;
-                    c_bin.local_pair_count += local_active_pairs;
-                    c_bin.sum_local_corr += local_corr_sum;
+
+                    if (shell == 1 && has_spins) {
+                        const auto active_it = element_active_counts.find(z_i);
+                        if (active_it != element_active_counts.end() && active_it->second > 0) {
+                            std::int16_t dominant_ligand = 0;
+                            std::int64_t best_count = 0;
+                            for (const auto& entry : unlike_counts) {
+                                if (entry.second > best_count) {
+                                    best_count = entry.second;
+                                    dominant_ligand = entry.first;
+                                }
+                            }
+                            auto& c_bin = acc.coupling_aggs[std::make_tuple(z_i, unlike_total, dominant_ligand)];
+                            const double mag = magnitudes[atom_idx];
+                            c_bin.atom_count += 1;
+                            c_bin.total_coordination += z_shell;
+                            c_bin.sum_moment += mag;
+                            c_bin.sum_moment_sq += mag * mag;
+                            c_bin.local_pair_count += local_active_pairs;
+                            c_bin.sum_local_corr += local_corr_sum;
+                        }
+                    }
                 }
             }
+        },
+        256
+    );
+
+    // Deterministically merge worker accumulators in worker order.
+    auto& merged = worker_accums[0];
+    for (int w = 1; w < sro_workers; ++w) {
+        const auto& src = worker_accums[static_cast<std::size_t>(w)];
+        for (int s_idx = 0; s_idx < max_shells; ++s_idx) {
+            auto& dst_s = merged.shell_aggs[static_cast<std::size_t>(s_idx)];
+            const auto& src_s = src.shell_aggs[static_cast<std::size_t>(s_idx)];
+            dst_s.center_count += src_s.center_count;
+            dst_s.total_neighbors += src_s.total_neighbors;
+            dst_s.sum_distance += src_s.sum_distance;
+            if (src_s.min_distance < dst_s.min_distance) dst_s.min_distance = src_s.min_distance;
+            if (src_s.max_distance > dst_s.max_distance) dst_s.max_distance = src_s.max_distance;
         }
+        for (const auto& entry : src.chem_centers) {
+            auto& dst_c = merged.chem_centers[entry.first];
+            dst_c.center_count += entry.second.center_count;
+            dst_c.total_neighbors += entry.second.total_neighbors;
+            dst_c.sum_distance += entry.second.sum_distance;
+        }
+        for (const auto& entry : src.chem_contacts) {
+            auto& dst_c = merged.chem_contacts[entry.first];
+            dst_c.contact_count += entry.second.contact_count;
+            dst_c.sum_distance += entry.second.sum_distance;
+        }
+        for (const auto& entry : src.mag_pairs) {
+            auto& dst_m = merged.mag_pairs[entry.first];
+            dst_m.pair_count += entry.second.pair_count;
+            dst_m.sum_dot += entry.second.sum_dot;
+            dst_m.parallel_count += entry.second.parallel_count;
+            dst_m.antiparallel_count += entry.second.antiparallel_count;
+            dst_m.sum_chirality += entry.second.sum_chirality;
+        }
+        for (const auto& entry : src.coupling_aggs) {
+            auto& dst_b = merged.coupling_aggs[entry.first];
+            dst_b.atom_count += entry.second.atom_count;
+            dst_b.total_coordination += entry.second.total_coordination;
+            dst_b.sum_moment += entry.second.sum_moment;
+            dst_b.sum_moment_sq += entry.second.sum_moment_sq;
+            dst_b.local_pair_count += entry.second.local_pair_count;
+            dst_b.sum_local_corr += entry.second.sum_local_corr;
+        }
+        merged.global_neighbor_corr += src.global_neighbor_corr;
+        merged.global_neighbor_abs_corr += src.global_neighbor_abs_corr;
+        merged.global_parallel_count += src.global_parallel_count;
+        merged.global_antiparallel_count += src.global_antiparallel_count;
+        merged.global_pair_count += src.global_pair_count;
     }
+
+    shell_aggs = std::move(merged.shell_aggs);
+    chem_centers = std::move(merged.chem_centers);
+    chem_contacts = std::move(merged.chem_contacts);
+    mag_pairs = std::move(merged.mag_pairs);
+    coupling_aggs = std::move(merged.coupling_aggs);
+    global_neighbor_corr = merged.global_neighbor_corr;
+    global_neighbor_abs_corr = merged.global_neighbor_abs_corr;
+    global_parallel_count = merged.global_parallel_count;
+    global_antiparallel_count = merged.global_antiparallel_count;
+    global_pair_count = merged.global_pair_count;
 
     // Build shell_summary_rows.
     for (int s_idx = 0; s_idx < max_shells; ++s_idx) {

@@ -734,6 +734,9 @@ def show_current_structure(viewer: Any, current_index) -> None:
         pass
 
     viewer.graph_widget.canvas.plot_current_point(current_index)
+    summary_signal = getattr(viewer, "statusSummaryChanged", None)
+    if summary_signal is not None:
+        summary_signal.emit()
     viewer._pending_structure_index = int(current_index)
     if not viewer._structure_update_scheduled:
         viewer._structure_update_scheduled = True
@@ -1404,7 +1407,7 @@ def update_dataset_info(viewer: Any) -> None:
     # Short labels keep large counts on one line; the tooltip spells
     # everything out, including the derived unselected count.
     info = _tr(
-        "Orig {orig} | Now {now} | Rm {removed} | Sel {selected} | Rej {rejected}"
+        "Total {orig} | Active {now} | Sel {selected} | Rm {removed} | Bad {rejected}"
     ).format(**counts)
     parts = [part.strip() for part in info.split("|")]
     if len(parts) == 5:
@@ -1412,12 +1415,12 @@ def update_dataset_info(viewer: Any) -> None:
             (palette.TEXT_PRIMARY, palette.SURFACE_SUBTLE),
             (palette.ACCENT_PRESSED, palette.ACCENT_SOFT),
             (
-                palette.WARNING if counts["removed"] > 0 else palette.TEXT_SECONDARY,
-                palette.WARNING_SOFT if counts["removed"] > 0 else palette.SURFACE_SUBTLE,
-            ),
-            (
                 "#C2410C" if counts["selected"] > 0 else palette.TEXT_SECONDARY,
                 "#FFF4E6" if counts["selected"] > 0 else palette.SURFACE_SUBTLE,
+            ),
+            (
+                palette.WARNING if counts["removed"] > 0 else palette.TEXT_SECONDARY,
+                palette.WARNING_SOFT if counts["removed"] > 0 else palette.SURFACE_SUBTLE,
             ),
             (
                 palette.DANGER if counts["rejected"] > 0 else palette.TEXT_SECONDARY,
@@ -1459,3 +1462,6 @@ def update_dataset_info(viewer: Any) -> None:
         canvas = getattr(getattr(viewer, "graph_widget", None), "canvas", None)
         if canvas is not None:
             canvas.clear_search_highlight()
+    summary_signal = getattr(viewer, "statusSummaryChanged", None)
+    if summary_signal is not None:
+        summary_signal.emit()

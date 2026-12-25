@@ -280,7 +280,10 @@ def test_axis_labels_cover_descriptor_dipole_polarizability_and_explicit_overrid
 def test_publication_frame_grid_dashed_diagonal_and_depth_test_states(restore_plot_prefs):
     canvas = vispy_canvas.VispyCanvas()
     try:
-        assert canvas.grid.spacing == 8
+        assert palette.PLOT_CARD_BG == palette.SURFACE
+        assert canvas.bgcolor.hex.upper() == palette.SURFACE.upper()
+        assert canvas.grid.spacing == 12
+        assert canvas.grid.margin == 10
         canvas.init_axes(2)
         main_plot = canvas.axes_list[0]
         thumb_plot = canvas.axes_list[1]
@@ -288,6 +291,7 @@ def test_publication_frame_grid_dashed_diagonal_and_depth_test_states(restore_pl
         # White inner view + 1px strong border
         assert main_plot.view.bgcolor.hex.upper() == palette.PLOT_BACKGROUND.upper()
         assert main_plot.view.border_color.hex.upper() == palette.PLOT_BORDER.upper()
+        assert main_plot.right_padding.width_max == 14
 
         energy = NepPlotData(
             np.column_stack([np.linspace(-5, -4, 30), np.linspace(-5, -4, 30) + 0.002]),
@@ -329,7 +333,8 @@ def test_publication_frame_grid_dashed_diagonal_and_depth_test_states(restore_pl
         assert thumb_plot.xaxis.height_max == 0
         assert thumb_plot.yaxis.width_max == 0
         assert thumb_plot.right_padding.width_max == 0
-        assert thumb_plot.title_label.height_max == 22
+        assert thumb_plot.title_label.height_min == 24
+        assert thumb_plot.title_label.height_max == 24
         assert thumb_plot.title_label._text_visual.font_size == 9
         assert thumb_plot.title_label._text_visual.text.startswith("Force  ·  ")
         assert "meV/Å" in thumb_plot.title_label._text_visual.text
@@ -391,17 +396,21 @@ def test_single_click_thumbnail_switch_activate_by_index_dock_and_external_chrom
         # Activating already-active index is a no-op
         assert canvas.activate_dataset_by_index(2) is False
 
-        # External chrome hides main OpenGL title & floating RMSE while preserving thumbnails
+        # External chrome hides main OpenGL title & floating RMSE while reserving 12px top breathing room
         canvas.activate_dataset_by_index(1)
         canvas.set_external_chrome_enabled(True)
         assert canvas.axes_list[0].title_label.visible is False
-        assert canvas.axes_list[0].title_label.height_max == 0
+        assert canvas.axes_list[0].title_label._text_visual.text == ""
+        assert canvas.axes_list[0].title_label.height_min == 12
+        assert canvas.axes_list[0].title_label.height_max == 12
         assert canvas.axes_list[0].text.visible is False
         assert canvas.axes_list[1].title_label.visible is True
-        assert canvas.axes_list[1].title_label.height_max == 22
+        assert canvas.axes_list[1].title_label.height_min == 24
+        assert canvas.axes_list[1].title_label.height_max == 24
 
         canvas.set_external_chrome_enabled(False)
         assert canvas.axes_list[0].title_label.visible is True
+        assert canvas.axes_list[0].title_label.height_min == 0
         assert canvas.axes_list[0].title_label.height_max == 30
         assert canvas.axes_list[0].text.visible is True
 
@@ -792,5 +801,146 @@ def test_deleting_outlier_updates_smart_focus_summary(restore_plot_prefs):
         summary = canvas.get_active_outlier_summary()
         assert summary["smart_active"] is False
         assert summary["outside_points"] == 0
+    finally:
+        canvas.close()
+
+
+# ---------------------------------------------------------------------------
+# 4. Wave 6: Top Y-Axis Tick Clearance, Breathing Space & Smart Metric Units
+# ---------------------------------------------------------------------------
+
+
+def test_readable_axis_ticker_drops_near_boundary_ticks_to_prevent_clipping():
+    canvas = vispy_canvas.VispyCanvas()
+    try:
+        canvas.init_axes(1)
+        plot = canvas.axes_list[0]
+        y_ax = plot.yaxis.axis
+        x_ax = plot.xaxis.axis
+
+        # Vertical axis where Talbot produces "0.15" right on the top border (frac == 1.0).
+        y_ax.pos = np.array([[50.0, 300.0], [50.0, 0.0]])
+        y_ax.domain = (-0.15, 0.15)
+        y_maj, y_min, y_lbl = y_ax.ticker._get_tick_frac_labels()
+        y_edge = min(0.08, 8.0 / 300.0)
+        assert len(y_lbl) >= 2
+        assert "0.15" not in y_lbl
+        assert np.all((y_maj >= y_edge) & (y_maj <= 1.0 - y_edge))
+        assert y_min.size == len(y_maj) - 1
+
+        # Horizontal axis drops near-left / near-right spine ticks (edge_pad_px = 12.0).
+        x_ax.pos = np.array([[0.0, 0.0], [320.0, 0.0]])
+        x_ax.domain = (-100.0, 100.0)
+        x_maj, _x_min, x_lbl = x_ax.ticker._get_tick_frac_labels()
+        x_edge = min(0.08, 12.0 / 320.0)
+        assert len(x_lbl) >= 2
+        assert np.all((x_maj >= x_edge) & (x_maj <= 1.0 - x_edge))
+
+        # Guard must keep endpoint ticks if removing them would leave fewer than 2 interior ticks.
+        with patch.object(
+            vispy_canvas.Ticker,
+            "_get_tick_frac_labels",
+            return_value=(np.array([0.0, 0.5, 1.0]), np.empty(0), ["-1", "0", "1"]),
+        ):
+            kept_maj, _kept_min, kept_lbl = y_ax.ticker._get_tick_frac_labels()
+        assert kept_lbl == ["-1", "0", "1"]
+        np.testing.assert_allclose(kept_maj, [0.0, 0.5, 1.0])
+    finally:
+        canvas.close()
+
+
+def test_viewbox_external_chrome_reserves_top_spacer_and_right_padding_in_solver(restore_plot_prefs):
+    canvas = vispy_canvas.VispyCanvas()
+    try:
+        canvas.init_axes(2)
+        canvas.set_external_chrome_enabled(True)
+        main_plot = canvas.axes_list[0]
+        thumb_plot = canvas.axes_list[1]
+
+        main_plot.set_axis_labels("Reference energy (eV/atom)", "Predicted energy (eV/atom)")
+        main_plot.size = (640, 420)
+        main_plot.grid._update_child_widget_dim()
+
+        assert main_plot.title_label.visible is False
+        assert main_plot.title_label._text_visual.text == ""
+        assert main_plot.title_label.height_min == 12
+        assert main_plot.title_label.height_max == 12
+        assert main_plot.title_label.size[1] == pytest.approx(12.0, abs=0.5)
+        assert main_plot.yaxis.pos[1] >= 12.0 - 1e-3
+        assert main_plot.view.pos[1] >= 12.0 - 1e-3
+        assert main_plot.right_padding.width_max == 14
+        assert main_plot.right_padding.size[0] == pytest.approx(14.0, abs=0.5)
+        assert main_plot.xaxis.size[1] == pytest.approx(46.0, abs=0.5)
+
+        thumb_plot.size = (220, 140)
+        thumb_plot.grid._update_child_widget_dim()
+        assert thumb_plot.title_label.visible is True
+        assert thumb_plot.title_label.height_min == 24
+        assert thumb_plot.title_label.height_max == 24
+        assert thumb_plot.title_label.size[1] == pytest.approx(24.0, abs=0.5)
+        assert thumb_plot.view.pos[1] >= 24.0 - 1e-3
+        assert thumb_plot.right_padding.width_max == 0
+    finally:
+        canvas.close()
+
+
+def test_format_smart_metric_value_and_canvas_metrics_auto_scale(restore_plot_prefs):
+    # Direct helper checks across magnitudes and dataset types.
+    assert vispy_canvas.format_smart_metric_value(3401.32087, "energy") == ("3401.3 eV/atom", "eV/atom")
+    assert vispy_canvas.format_smart_metric_value(8.67528, "stress") == ("8.68 GPa", "GPa")
+    assert vispy_canvas.format_smart_metric_value(0.00142, "energy") == ("1.42 meV/atom", "meV/atom")
+    assert vispy_canvas.format_smart_metric_value(0.23182, "force") == ("231.82 meV/Å", "meV/Å")
+    assert vispy_canvas.format_smart_metric_value(1.25, "force") == ("1.25 eV/Å", "eV/Å")
+    assert vispy_canvas.format_smart_metric_value(2.5, "virial") == ("2.50 eV/atom", "eV/atom")
+    assert vispy_canvas.format_smart_metric_value(1.5, "mforce") == ("1.50 eV/μB", "eV/μB")
+    assert vispy_canvas.format_smart_metric_value(0.05, "spin") == ("50.00 meV/μB", "meV/μB")
+    assert vispy_canvas.format_smart_metric_value(1.2, "dipole") == ("1.20 (a.u./atom)", "(a.u./atom)")
+    assert vispy_canvas.format_smart_metric_value(0.12, "Polar Diag") == ("120.00 (m.a.u./atom)", "(m.a.u./atom)")
+    assert vispy_canvas.format_smart_metric_value(2.0, "bec") == ("2.00 e", "e")
+    assert vispy_canvas.format_smart_metric_value(float("nan"), "energy") == ("—", "meV/atom")
+
+    # End-to-end check on VispyCanvas: large residuals auto-promote on BOTH header metrics and thumbnails,
+    # while small residuals remain in meV/atom and meV/Å.
+    ref = np.linspace(0.0, 10.0, 20, dtype=np.float64)
+    big_energy = NepPlotData(np.column_stack([ref + 3401.32087, ref]), title="energy")
+    big_stress = NepPlotData(np.column_stack([ref + 8.67528, ref]), title="stress")
+    small_energy = NepPlotData(np.column_stack([ref + 0.00142, ref]), title="energy")
+    small_force = NepPlotData(np.column_stack([ref + 0.23182, ref]), title="force")
+
+    canvas = vispy_canvas.VispyCanvas()
+    try:
+        canvas.init_axes(4)
+        canvas.set_nep_result_data(_make_result_data([big_energy, big_stress, small_energy, small_force]))
+        canvas.plot_nep_result()
+
+        # Header HUD metrics (allow_dataset_formatter=True) auto-scale large RMSE & MAE.
+        m_big_e = canvas.get_dataset_metrics(big_energy)
+        assert m_big_e["rmse_text"] == "3401.3 eV/atom"
+        assert m_big_e["mae_text"] == "3401.3 eV/atom"
+        assert m_big_e["unit"] == "eV/atom"
+
+        m_big_s = canvas.get_dataset_metrics(big_stress)
+        assert m_big_s["rmse_text"] == "8.68 GPa"
+        assert m_big_s["mae_text"] == "8.68 GPa"
+        assert m_big_s["unit"] == "GPa"
+
+        m_small_e = canvas.get_dataset_metrics(small_energy)
+        assert m_small_e["rmse_text"] == "1.42 meV/atom"
+        assert m_small_e["mae_text"] == "1.42 meV/atom"
+        assert m_small_e["unit"] == "meV/atom"
+
+        m_small_f = canvas.get_dataset_metrics(small_force)
+        assert m_small_f["rmse_text"] == "231.82 meV/Å"
+        assert m_small_f["mae_text"] == "231.82 meV/Å"
+        assert m_small_f["unit"] == "meV/Å"
+
+        # Thumbnail titles (allow_dataset_formatter=False) also auto-scale cleanly.
+        assert canvas.axes_list[1].title_label._text_visual.text == "Stress  ·  8.68 GPa"
+        assert canvas.axes_list[2].title_label._text_visual.text == "Energy  ·  1.42 meV/atom"
+        assert canvas.axes_list[3].title_label._text_visual.text == "Force  ·  231.82 meV/Å"
+
+        # Swap big_energy to a thumbnail slot and confirm its thumbnail header uses eV/atom.
+        canvas.activate_dataset_by_index(1)
+        assert canvas.axes_list[1].title_label._text_visual.text == "Energy  ·  3401.3 eV/atom"
     finally:
         canvas.close()

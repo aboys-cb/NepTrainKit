@@ -199,6 +199,7 @@ class ShowNepWidget(QWidget):
     """
 
     modelRegistryChanged = Signal(int)
+    statusSummaryChanged = Signal()
 
     _expand_arrow_vector_pair = staticmethod(_actions.expand_arrow_vector_pair)
     _copy_structure_for_display = staticmethod(_actions.copy_structure_for_display)
@@ -243,6 +244,7 @@ class ShowNepWidget(QWidget):
         self._applied_structure_style_signature = None
         self._validation_chip_state_signature = None
         self._nep_combo_state_signature = None
+        self._status_bar_docked = False
         self.structure_filter_controller = StructureFilterController(self)
         self._pending_structure_filter_apply: str | None = None
         self.init_action()
@@ -405,6 +407,7 @@ class ShowNepWidget(QWidget):
         self.gridLayout = QGridLayout(self)
         self.gridLayout.setObjectName("show_nep_gridLayout")
         self.gridLayout.setContentsMargins(0, 0, 0, 0)
+        self.gridLayout.setSpacing(0)
 
         self.struct_widget = QWidget(self)
         self.struct_widget_layout = QGridLayout(self.struct_widget)
@@ -433,50 +436,8 @@ class ShowNepWidget(QWidget):
             self.structure_toolbar.dropRejectSignal.connect(self._drop_all_reject)
 
         self.struct_info_widget = StructureInfoWidget(self.struct_widget)
-        self.struct_index_widget = QWidget(self)
-        self.struct_index_widget.setObjectName("structureNavigatorBar")
-        self.struct_index_widget_layout = QHBoxLayout(self.struct_index_widget)
-        self.struct_index_widget_layout.setContentsMargins(4, 2, 4, 2)
-        self.struct_index_widget_layout.setSpacing(6)
-        self.struct_index_label = CaptionLabel(self.struct_index_widget)
-        self.struct_index_label.setText(self.tr("Original index"))
-
-        self.struct_index_spinbox = SpinBox(self.struct_index_widget)
-        self.struct_index_spinbox.setFixedWidth(110)
-        self.struct_index_spinbox.setAlignment(Qt.AlignCenter)
-        self.struct_index_spinbox.setAccessibleName(self.tr("Original structure index"))
-        self.struct_index_spinbox.setSymbolVisible(False)
-        self.struct_index_spinbox.setMinimum(0)
-        self.struct_index_spinbox.setMaximum(0)
-        self.struct_count_label = CaptionLabel(self.tr("/ 0 frames"), self.struct_index_widget)
-        self.previous_structure_button = ToolButton(FluentIcon.LEFT_ARROW, self.struct_index_widget)
-        self.previous_structure_button.setToolTip(self.tr("Previous structure"))
-        self.previous_structure_button.setAccessibleName(self.tr("Previous structure"))
-        self.previous_structure_button.clicked.connect(self.to_last_structure)
-        self.next_structure_button = ToolButton(FluentIcon.RIGHT_ARROW, self.struct_index_widget)
-        self.next_structure_button.setToolTip(self.tr("Next structure"))
-        self.next_structure_button.setAccessibleName(self.tr("Next structure"))
-        self.next_structure_button.clicked.connect(self.to_next_structure)
-        self.play_timer = QTimer(self)
-        self.play_timer.timeout.connect(self.play_show_structures)
-
-        self.auto_switch_button = TransparentToolButton(FluentIcon.PLAY, self.struct_index_widget)
-        self.auto_switch_button.setToolTip(self.tr("Play structures"))
-        self.auto_switch_button.setAccessibleName(self.tr("Play structures"))
-        self.auto_switch_button.clicked.connect(self.start_play)
-        self.auto_switch_button.setCheckable(True)
-
-        self.struct_index_widget_layout.addWidget(self.struct_index_label)
-        self.struct_index_widget_layout.addStretch(1)
-        self.struct_index_widget_layout.addWidget(self.previous_structure_button)
-        self.struct_index_widget_layout.addWidget(self.struct_index_spinbox)
-        self.struct_index_widget_layout.addWidget(self.struct_count_label)
-        self.struct_index_widget_layout.addWidget(self.next_structure_button)
-        self.struct_index_widget_layout.addWidget(self.auto_switch_button)
-        self.struct_index_spinbox.valueChanged.connect(self.show_current_structure)
         self.struct_widget_layout.addWidget(self.structure_toolbar, 0, 0, 1, 1)
         self.struct_widget_layout.addWidget(self.struct_info_widget, 2, 0, 1, 1)
-        self.struct_widget_layout.addWidget(self.struct_index_widget, 3, 0, 1, 1)
 
         self.struct_widget_layout.setRowStretch(1, 1)
         self.struct_widget_layout.setSpacing(6)
@@ -488,7 +449,6 @@ class ShowNepWidget(QWidget):
         self.plot_widget_layout.setContentsMargins(8, 6, 4, 6)
         self.graph_widget = NepResultPlotWidget(self.plot_widget)
         self.graph_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.graph_widget.structureIndexChanged.connect(self.struct_index_spinbox.setValue)
 
         self.graph_toolbar = NepDisplayGraphicsToolBar(self.plot_widget)
         self.graph_widget.set_tool_bar(self.graph_toolbar)
@@ -519,28 +479,47 @@ class ShowNepWidget(QWidget):
         )
         self.structure_filter_shortcut.activated.connect(self._on_filter_edit_clicked)
 
-        self.path_label = HyperlinkLabel(self.plot_widget)
-        self.path_label.setFixedHeight(30)
+        self.plot_widget_layout.addWidget(self.graph_toolbar, 0, 0, 1, 2)
+        self.plot_widget_layout.addWidget(frame, 1, 0, 1, 2)
+        self.plot_widget_layout.addWidget(self.graph_widget, 2, 0, 1, 2)
+        self.empty_hint = self._create_empty_hint(self.plot_widget)
+        self.plot_widget_layout.addWidget(self.empty_hint, 2, 0, 1, 2)
+        self.plot_widget_layout.setRowStretch(2, 1)
+        self.plot_widget_layout.setColumnStretch(0, 1)
+        self.plot_widget_layout.setColumnStretch(1, 0)
 
-        self.dataset_info_label = BodyLabel(self.plot_widget)
-        self.dataset_info_label.setFixedHeight(30)
-        self.dataset_info_label.setMinimumWidth(1)
-        self.dataset_info_label.setTextFormat(Qt.TextFormat.RichText)
-        self.dataset_info_label.setStyleSheet(f"color: {palette.TEXT_SECONDARY}; font-size: 12px;")
+        # Unified full-width workspace bottom status bar (Left: Source & Model,
+        # Center: Frame/Selection Counters, Right: Current-Frame Navigator).
+        self.status_bar = QFrame(self)
+        self.status_bar.setObjectName("unifiedWorkspaceStatusBar")
+        self.status_bar.setFixedHeight(38)
+        self._apply_status_bar_style()
+        self.status_bar_layout = QHBoxLayout(self.status_bar)
+        self.status_bar_layout.setContentsMargins(8, 3, 8, 3)
+        self.status_bar_layout.setSpacing(8)
 
-        self.path_container = QWidget(self.plot_widget)
+        # Left Zone: Dataset source path, potential switcher, and validation status chip.
+        self.path_container = QWidget(self.status_bar)
         self.path_container_layout = QHBoxLayout(self.path_container)
-        self.path_container_layout.setContentsMargins(2, 2, 2, 2)
+        self.path_container_layout.setContentsMargins(0, 0, 0, 0)
         self.path_container_layout.setSpacing(6)
+
+        self.path_label = HyperlinkLabel(self.path_container)
+        self.path_label.setFixedHeight(28)
+        # The file name gives way first: it is elided, up to its full width.
+        self.path_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.path_label.installEventFilter(self)
 
         self.nep_model_combo = ComboBox(self.path_container)
         self.nep_model_combo.setAccessibleName(self.tr("Potential"))
         self.nep_model_combo.setPlaceholderText(self.tr("View data only"))
-        self.nep_model_combo.setFixedWidth(176)
+        self.nep_model_combo.setFixedWidth(168)
+        self.nep_model_combo.setFixedHeight(30)
         self.nep_model_combo.installEventFilter(ToolTipFilter(self.nep_model_combo, 300, ToolTipPosition.TOP))
         self.nep_model_combo.pressed.connect(self._update_nep_model_combo)
         self.nep_model_combo.currentIndexChanged.connect(self._on_nep_model_changed)
         self.default_model_button = TransparentToolButton(FluentIcon.PIN, self.path_container)
+        self.default_model_button.setFixedSize(30, 30)
         self.default_model_button.installEventFilter(
             ToolTipFilter(self.default_model_button, 300, ToolTipPosition.TOP)
         )
@@ -549,6 +528,7 @@ class ShowNepWidget(QWidget):
 
         # Always visible but compact: an icon with a status badge beside the model switcher.
         self.validation_button = TransparentDropDownToolButton(FluentIcon.CERTIFICATE, self.path_container)
+        self.validation_button.setFixedHeight(30)
         self.validation_button.installEventFilter(ToolTipFilter(self.validation_button, 300, ToolTipPosition.TOP))
         self.validation_menu = RoundMenu(parent=self.path_container)
         self.validation_status_action = Action(FluentIcon.CERTIFICATE, "", self.validation_menu)
@@ -566,14 +546,28 @@ class ShowNepWidget(QWidget):
         )
         self.validation_button.setMenu(self.validation_menu)
 
-        status = QWidget(self.plot_widget)
-        status_layout = QHBoxLayout(status)
-        status_layout.setContentsMargins(0, 2, 0, 2)
-        status_layout.setSpacing(6)
-        self.validation_count_badge = InfoBadge.error("0", parent=status)
+        self._validation_badge_slot = QWidget(self.path_container)
+        badge_slot_layout = QHBoxLayout(self._validation_badge_slot)
+        badge_slot_layout.setContentsMargins(0, 0, 0, 0)
+        badge_slot_layout.setSpacing(4)
+        self.validation_count_badge = InfoBadge.error("0", parent=self._validation_badge_slot)
         self.validation_count_badge.hide()
-        self.validation_dot_badge = DotInfoBadge.info(parent=status)
+        self.validation_dot_badge = DotInfoBadge.info(parent=self._validation_badge_slot)
         self.validation_dot_badge.hide()
+        badge_slot_layout.addWidget(
+            self.validation_count_badge,
+            0,
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+        )
+        badge_slot_layout.addWidget(
+            self.validation_dot_badge,
+            0,
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+        )
+        badge_slot_layout.addStretch(1)
+        self._validation_badge_slot.setFixedWidth(
+            max(32, self.validation_count_badge.fontMetrics().horizontalAdvance("888") + 16)
+        )
         self._validation_model_id = None
         self._validation_draft = None
         self._validation_hash = None
@@ -583,38 +577,83 @@ class ShowNepWidget(QWidget):
         self._validation_starred = False
         self.refresh_validation_chip()
 
-        # The file name gives way first: it is elided, up to its full width.
-        self.path_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.path_label.installEventFilter(self)
         self.path_container_layout.addWidget(self.path_label, 1)
         self.path_container_layout.addStretch()
         self.path_container_layout.addWidget(self.nep_model_combo)
         self.path_container_layout.addWidget(self.default_model_button)
         self.path_container_layout.addWidget(self.validation_button)
+        self.path_container_layout.addWidget(self._validation_badge_slot)
 
-        status_layout.addWidget(self.validation_count_badge)
-        status_layout.addWidget(self.validation_dot_badge)
-        status_layout.addWidget(self.dataset_info_label, 1)
+        # Center Zone: Unified frame, selection, removal, and bad-frame counters.
+        self.dataset_info_label = BodyLabel(self.status_bar)
+        self.dataset_info_label.setFixedHeight(28)
+        self.dataset_info_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.dataset_info_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.dataset_info_label.setTextFormat(Qt.TextFormat.RichText)
+        self.dataset_info_label.setStyleSheet(f"color: {palette.TEXT_SECONDARY}; font-size: 12px;")
         sample_counts = self.tr(
-            "Orig {orig} | Now {now} | Rm {removed} | Sel {selected} | Rej {rejected}"
-        ).format(orig=8888, now=8888, removed=88, selected=888, rejected=88)
+            "Total {orig} | Active {now} | Sel {selected} | Rm {removed} | Bad {rejected}"
+        ).format(orig=8888, now=8888, selected=888, removed=88, rejected=888)
         self.dataset_info_label.setText(sample_counts)
-        status.setFixedWidth(
-            self.dataset_info_label.sizeHint().width()
-            + self.validation_count_badge.fontMetrics().horizontalAdvance("888") + 26
+        self.dataset_info_label.setMinimumWidth(
+            self.dataset_info_label.sizeHint().width() + 8
         )
         self.dataset_info_label.clear()
 
-        self.plot_widget_layout.addWidget(self.graph_toolbar, 0, 0, 1, 2)
-        self.plot_widget_layout.addWidget(frame, 1, 0, 1, 2)
-        self.plot_widget_layout.addWidget(self.graph_widget, 2, 0, 1, 2)
-        self.empty_hint = self._create_empty_hint(self.plot_widget)
-        self.plot_widget_layout.addWidget(self.empty_hint, 2, 0, 1, 2)
-        self.plot_widget_layout.addWidget(self.path_container, 3, 0, 1, 1)
-        self.plot_widget_layout.addWidget(status, 3, 1, 1, 1)
-        self.plot_widget_layout.setRowStretch(2, 1)
-        self.plot_widget_layout.setColumnStretch(0, 1)
-        self.plot_widget_layout.setColumnStretch(1, 0)
+        # Right Zone: Unified current-frame navigator and playback controls.
+        self.struct_index_widget = QWidget(self.status_bar)
+        self.struct_index_widget.setObjectName("structureNavigatorBar")
+        self.struct_index_widget_layout = QHBoxLayout(self.struct_index_widget)
+        self.struct_index_widget_layout.setContentsMargins(0, 0, 0, 0)
+        self.struct_index_widget_layout.setSpacing(5)
+        self.struct_index_label = CaptionLabel(self.struct_index_widget)
+        self.struct_index_label.setText(self.tr("Original index"))
+
+        self.struct_index_spinbox = SpinBox(self.struct_index_widget)
+        self.struct_index_spinbox.setFixedWidth(96)
+        self.struct_index_spinbox.setFixedHeight(28)
+        self.struct_index_spinbox.setAlignment(Qt.AlignCenter)
+        self.struct_index_spinbox.setAccessibleName(self.tr("Original structure index"))
+        self.struct_index_spinbox.setSymbolVisible(False)
+        self.struct_index_spinbox.setMinimum(0)
+        self.struct_index_spinbox.setMaximum(0)
+        self.struct_count_label = CaptionLabel(self.tr("/ 0 frames"), self.struct_index_widget)
+        self.previous_structure_button = ToolButton(FluentIcon.LEFT_ARROW, self.struct_index_widget)
+        self.previous_structure_button.setFixedSize(28, 28)
+        self.previous_structure_button.setToolTip(self.tr("Previous structure"))
+        self.previous_structure_button.setAccessibleName(self.tr("Previous structure"))
+        self.previous_structure_button.clicked.connect(self.to_last_structure)
+        self.next_structure_button = ToolButton(FluentIcon.RIGHT_ARROW, self.struct_index_widget)
+        self.next_structure_button.setFixedSize(28, 28)
+        self.next_structure_button.setToolTip(self.tr("Next structure"))
+        self.next_structure_button.setAccessibleName(self.tr("Next structure"))
+        self.next_structure_button.clicked.connect(self.to_next_structure)
+        self.play_timer = QTimer(self)
+        self.play_timer.timeout.connect(self.play_show_structures)
+
+        self.auto_switch_button = TransparentToolButton(FluentIcon.PLAY, self.struct_index_widget)
+        self.auto_switch_button.setFixedSize(28, 28)
+        self.auto_switch_button.setToolTip(self.tr("Play structures"))
+        self.auto_switch_button.setAccessibleName(self.tr("Play structures"))
+        self.auto_switch_button.clicked.connect(self.start_play)
+        self.auto_switch_button.setCheckable(True)
+
+        self.struct_index_widget_layout.addWidget(self.struct_index_label)
+        self.struct_index_widget_layout.addWidget(self.previous_structure_button)
+        self.struct_index_widget_layout.addWidget(self.struct_index_spinbox)
+        self.struct_index_widget_layout.addWidget(self.struct_count_label)
+        self.struct_index_widget_layout.addWidget(self.next_structure_button)
+        self.struct_index_widget_layout.addWidget(self.auto_switch_button)
+        self.struct_index_spinbox.valueChanged.connect(self.show_current_structure)
+        self.graph_widget.structureIndexChanged.connect(self.struct_index_spinbox.setValue)
+
+        self._status_sep_left = self._create_status_separator(self.status_bar)
+        self._status_sep_right = self._create_status_separator(self.status_bar)
+        self.status_bar_layout.addWidget(self.path_container, 1)
+        self.status_bar_layout.addWidget(self._status_sep_left)
+        self.status_bar_layout.addWidget(self.dataset_info_label, 0)
+        self.status_bar_layout.addWidget(self._status_sep_right)
+        self.status_bar_layout.addWidget(self.struct_index_widget, 0)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self.splitter.addWidget(self.plot_widget)
@@ -629,7 +668,110 @@ class ShowNepWidget(QWidget):
         self.splitter.setStretchFactor(0, 60)
         self.splitter.setStretchFactor(1, 40)
         self.gridLayout.addWidget(self.splitter, 0, 0, 1, 1)
+        self.gridLayout.addWidget(self.status_bar, 1, 0, 1, 1)
+        self.gridLayout.setRowStretch(0, 1)
+        self.gridLayout.setRowStretch(1, 0)
         self._refresh_export_actions()
+
+    @staticmethod
+    def _create_status_separator(parent: QWidget) -> QFrame:
+        """Create a subtle vertical divider between unified status bar zones."""
+        sep = QFrame(parent)
+        sep.setFrameShape(QFrame.Shape.NoFrame)
+        sep.setFixedSize(1, 18)
+        sep.setStyleSheet(f"background-color: {palette.BORDER}; border: none;")
+        return sep
+
+    def _apply_status_bar_style(self) -> None:
+        """Style ``status_bar`` cleanly for standalone vs main-window docked use."""
+        if getattr(self, "_status_bar_docked", False):
+            self.status_bar.setStyleSheet(
+                "QFrame#unifiedWorkspaceStatusBar { background-color: transparent; border: none; }"
+            )
+            return
+        self.status_bar.setStyleSheet(
+            f"QFrame#unifiedWorkspaceStatusBar {{"
+            f"background-color: {palette.SURFACE};"
+            f"border-top: 1px solid {palette.BORDER};"
+            f"}}"
+        )
+
+    def detach_status_bar(self) -> QFrame:
+        """Detach ``status_bar`` from this widget's grid so a host window can dock it."""
+        if self.gridLayout.indexOf(self.status_bar) >= 0:
+            self.gridLayout.removeWidget(self.status_bar)
+        self._status_bar_docked = True
+        self._apply_status_bar_style()
+        return self.status_bar
+
+    def attach_status_bar(self) -> None:
+        """Re-attach ``status_bar`` to the bottom of this widget for standalone use."""
+        self._status_bar_docked = False
+        if self.status_bar.parentWidget() is not self:
+            self.status_bar.setParent(self)
+        if self.gridLayout.indexOf(self.status_bar) < 0:
+            self.gridLayout.addWidget(self.status_bar, 1, 0, 1, 1)
+        self._apply_status_bar_style()
+        self.status_bar.show()
+
+    def status_summary_snapshot(self) -> dict[str, object]:
+        """Return a lightweight snapshot of dataset counts and current frame index."""
+        if not self._dataset_ready():
+            return {
+                "loaded": False,
+                "source_name": "",
+                "total": 0,
+                "active": 0,
+                "selected": 0,
+                "removed": 0,
+                "rejected": 0,
+                "current_frame": 0,
+            }
+        data = self.nep_result_data
+        try:
+            total = int(data.atoms_num_list.shape[0])
+        except Exception:
+            total = int(len(getattr(getattr(data, "structure", None), "all_data", ())))
+        try:
+            active = int(data.structure.now_data.shape[0])
+        except Exception:
+            active = 0
+        try:
+            removed = int(data.structure.remove_data.shape[0])
+        except Exception:
+            removed = 0
+        try:
+            selected = int(len(data.select_index))
+        except Exception:
+            selected = 0
+        try:
+            rejected = int(len(self._active_reject_indices()))
+        except Exception:
+            rejected = 0
+        try:
+            current_frame = int(self.struct_index_spinbox.value())
+        except Exception:
+            current_frame = 0
+        source_name = ""
+        template_info = getattr(self, "_path_label_template", None)
+        if isinstance(template_info, tuple) and len(template_info) == 2:
+            values = template_info[1]
+            if isinstance(values, dict):
+                source_name = str(values.get("file_name") or values.get("name") or "")
+        if not source_name:
+            data_path = getattr(data, "data_xyz_path", None)
+            if data_path:
+                source_name = Path(data_path).name
+        return {
+            "loaded": True,
+            "source_name": source_name,
+            "total": total,
+            "active": active,
+            "selected": selected,
+            "removed": removed,
+            "rejected": rejected,
+            "current_frame": current_frame,
+        }
 
     def _set_path_label_text(self, template: str, **values: str) -> None:
         """Show the translated label, eliding only the dataset name when the footer is narrow."""
@@ -641,6 +783,9 @@ class ShowNepWidget(QWidget):
             self.path_label.fontMetrics().horizontalAdvance(full) + 2 * _PATH_LABEL_PADDING
         )
         self._elide_path_label()
+        summary_signal = getattr(self, "statusSummaryChanged", None)
+        if summary_signal is not None:
+            summary_signal.emit()
 
     def _elide_path_label(self) -> None:
         template, values = getattr(self, "_path_label_template", ("", {}))

@@ -18237,6 +18237,26 @@ Do you want to continue?</source>
         <source>Selected potential {name} in Dataset Display. Open a dataset to evaluate with it.</source>
         <translation>已在数据集展示中选中势函数 {name}。请打开数据集以使用该势函数评估。</translation>
     </message>
+    <message>
+        <source>No dataset loaded</source>
+        <translation>尚未加载数据集</translation>
+    </message>
+    <message>
+        <source>Total {total:,} | Active {active:,} | Sel {selected:,} | Frame #{frame}</source>
+        <translation>总帧数 {total:,} | 有效帧 {active:,} | 选中 {selected:,} | 当前帧 #{frame}</translation>
+    </message>
+    <message>
+        <source>Rm {removed:,} · Bad {rejected:,}</source>
+        <translation>已剔除 {removed:,} · 坏帧 {rejected:,}</translation>
+    </message>
+    <message>
+        <source>Seeds {seeds:,} | Cards {cards:,} | Output {outputs:,}</source>
+        <translation>输入种子 {seeds:,} | 卡片 {cards:,} | 输出帧 {outputs:,}</translation>
+    </message>
+    <message>
+        <source>Dataset: {total:,} frames · Sel {selected:,} · #{frame}</source>
+        <translation>数据集：{total:,} 帧 · 选中 {selected:,} · #{frame}</translation>
+    </message>
 </context>
 <context>
     <name>NepTrainResultData</name>
@@ -25285,6 +25305,10 @@ Dataset SHA-256: {data}</source>
         <location filename="../ui/pages/show_nep.py" line="2803" /><location filename="../ui/pages/show_nep.py" line="2804" />
         <source>Orig {orig} | Now {now} | Rm {removed} | Sel {selected} | Rej {rejected}</source>
         <translation>原始 {orig} | 当前 {now} | 删 {removed} | 选 {selected} | 坏 {rejected}</translation>
+    </message>
+    <message>
+        <source>Total {orig} | Active {now} | Sel {selected} | Rm {removed} | Bad {rejected}</source>
+        <translation>总帧 {orig} | 有效 {now} | 选中 {selected} | 剔除 {removed} | 坏帧 {rejected}</translation>
     </message>
     <message>
         <location filename="../ui/pages/show_nep.py" line="2808" /><location filename="../ui/pages/show_nep.py" line="2809" />

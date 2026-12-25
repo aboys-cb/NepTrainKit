@@ -1266,3 +1266,246 @@ def test_main_window_cross_page_active_learning_bridge_methods(tmp_path):
     external_page.openModelInShowNepRequested.connect.assert_called_once_with(
         wire_win._handle_open_model_in_show_nep_request
     )
+
+
+def test_show_nep_unified_status_bar_layout_and_live_updates(loaded_data, monkeypatch):
+    from PySide6.QtWidgets import QSizePolicy
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(show_nep.ShowNepWidget, "_flush_current_structure_update", lambda *_: None)
+    host = QWidget()
+    widget = show_nep.ShowNepWidget(host)
+    summary_events: list[int] = []
+    widget.statusSummaryChanged.connect(lambda: summary_events.append(1))
+    try:
+        host.resize(1360, 760)
+        widget.resize(host.size())
+        host.show()
+        widget.show()
+        app.processEvents()
+
+        # Unified full-width bottom status bar below aligned splitter panes.
+        assert widget.status_bar.objectName() == "unifiedWorkspaceStatusBar"
+        assert widget.gridLayout.indexOf(widget.splitter) >= 0
+        assert widget.gridLayout.indexOf(widget.status_bar) >= 0
+        assert widget.status_bar.width() == widget.width()
+        assert widget.status_bar.y() >= widget.splitter.geometry().bottom()
+        assert widget.plot_widget_layout.rowCount() == 3
+        assert widget.struct_widget_layout.rowCount() == 3
+        assert widget.status_bar.isAncestorOf(widget.path_container)
+        assert widget.status_bar.isAncestorOf(widget.dataset_info_label)
+        assert widget.status_bar.isAncestorOf(widget.struct_index_widget)
+        assert not widget.plot_widget.isAncestorOf(widget.path_container)
+        assert not widget.struct_widget.isAncestorOf(widget.struct_index_widget)
+
+        plot_bottom = widget.plot_widget.mapTo(widget, widget.plot_widget.rect().bottomLeft()).y()
+        struct_bottom = widget.struct_widget.mapTo(widget, widget.struct_widget.rect().bottomLeft()).y()
+        assert abs(plot_bottom - struct_bottom) <= 1
+
+        # Preserved public attributes & dynamic Preferred size policy on counter label.
+        for attr in (
+            "path_label",
+            "path_container",
+            "nep_model_combo",
+            "default_model_button",
+            "validation_button",
+            "validation_count_badge",
+            "validation_dot_badge",
+            "dataset_info_label",
+            "struct_index_widget",
+            "struct_index_label",
+            "struct_index_spinbox",
+            "struct_count_label",
+            "previous_structure_button",
+            "next_structure_button",
+            "auto_switch_button",
+        ):
+            assert hasattr(widget, attr), f"Missing preserved attribute {attr}"
+        assert widget.dataset_info_label.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Preferred
+        assert widget.dataset_info_label.maximumWidth() > 10000
+
+        # Live updates on dataset load, selection change, and current-frame change.
+        total = int(loaded_data.atoms_num_list.shape[0])
+        assert total >= 3
+        widget.nep_result_data = loaded_data
+        widget._publish_loaded_path_label(
+            in_memory=False,
+            file_name="FeNiCoCrMn_train.xyz",
+            show_path=str(loaded_data.data_xyz_path),
+        )
+        widget.set_dataset()
+        app.processEvents()
+
+        assert widget.path_label.width() >= 200
+        assert f"/ {total:,} frames" == widget.struct_count_label.text()
+        info_html = widget.dataset_info_label.text()
+        assert f"Total {total}" in info_html
+        assert f"Active {total}" in info_html
+        assert "Sel 0" in info_html
+        assert "Rm 0" in info_html
+        assert "Bad 0" in info_html
+        assert summary_events
+
+        before_select = len(summary_events)
+        loaded_data.select([0, 1])
+        app.processEvents()
+        assert "Sel 2" in widget.dataset_info_label.text()
+        assert len(summary_events) > before_select
+
+        before_frame = len(summary_events)
+        widget.struct_index_spinbox.setValue(2)
+        app.processEvents()
+        assert widget.status_summary_snapshot()["current_frame"] == 2
+        assert len(summary_events) > before_frame
+    finally:
+        widget.close()
+        host.close()
+        app.processEvents()
+        widget.deleteLater()
+        host.deleteLater()
+        app.processEvents()
+
+
+def test_main_window_unified_status_bar_syncs_across_pages_and_i18n(loaded_data, monkeypatch):
+    from PySide6.QtCore import QCoreApplication
+    import NepTrainKit.main as main_module
+    from NepTrainKit import i18n
+    from NepTrainKit.core.message import MessageManager as CoreMessageManager
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(main_module.NepTrainKitMainWindow, "updateFrameless", lambda self: None, raising=False)
+    monkeypatch.setattr(
+        main_module.NepTrainKitMainWindow,
+        "setSystemTitleBarButtonVisible",
+        lambda self, visible: None,
+        raising=False,
+    )
+    monkeypatch.setattr(show_nep.ShowNepWidget, "_flush_current_structure_update", lambda *_: None)
+
+    prev_msg_instance = main_module.MessageManager._instance
+    window = main_module.NepTrainKitMainWindow()
+    try:
+        window.resize(1360, 820)
+        window.layout().activate()
+        app.processEvents()
+
+        # Software-wide status bar docked flush beneath stackedWidget beside navigation rail.
+        assert window.app_status_bar.objectName() == "nepMainWindowStatusBar"
+        nav_rect = window.navigationInterface.geometry()
+        stack_rect = window.stackedWidget.geometry()
+        bar_rect = window.app_status_bar.geometry()
+        assert stack_rect.x() == nav_rect.right() + 1
+        assert bar_rect.x() == stack_rect.x()
+        assert bar_rect.width() == stack_rect.width()
+        assert bar_rect.y() == stack_rect.bottom() + 1
+        assert window.app_status_stack.currentWidget() is window.show_nep_interface.status_bar
+        assert window.show_nep_interface.gridLayout.indexOf(window.show_nep_interface.status_bar) == -1
+
+        # Switching to Audit before any dataset loads shows clean unloaded summary.
+        window.switchTo(window.training_set_audit_host)
+        app.processEvents()
+        assert window.app_status_stack.currentWidget() is window._app_summary_bar
+        assert "Training Set Audit" in window.app_status_context_label.text()
+        assert "No dataset loaded" in window.app_status_metrics_label.text()
+
+        # Load dataset & navigate frames -> Audit status summary mirrors live counts & frame.
+        total = int(loaded_data.atoms_num_list.shape[0])
+        viewer = window.show_nep_interface
+        viewer.nep_result_data = loaded_data
+        viewer._publish_loaded_path_label(
+            in_memory=False,
+            file_name="train.xyz",
+            show_path=str(loaded_data.data_xyz_path),
+        )
+        viewer.set_dataset()
+        loaded_data.select([0, 1])
+        viewer.struct_index_spinbox.setValue(1)
+        app.processEvents()
+
+        assert "train.xyz" in window.app_status_context_label.text()
+        metrics_html = window.app_status_metrics_label.text()
+        assert f"Total {total:,}" in metrics_html
+        assert f"Active {total:,}" in metrics_html
+        assert "Sel 2" in metrics_html
+        assert "Frame #1" in metrics_html
+        assert "Rm 0" in window.app_status_detail_label.text()
+        assert "Bad 0" in window.app_status_detail_label.text()
+
+        # Live signal updates summary while remaining on Training Set Audit.
+        loaded_data.select([2])
+        viewer.struct_index_spinbox.setValue(2)
+        app.processEvents()
+        metrics_html = window.app_status_metrics_label.text()
+        assert "Sel 3" in metrics_html
+        assert "Frame #2" in metrics_html
+
+        # Switching to Make Dataset displays seed/card/output counts + synced dataset summary.
+        window.switchTo(window.make_data_workspace)
+        app.processEvents()
+        assert window.app_status_stack.currentWidget() is window._app_summary_bar
+        assert "Make Dataset" in window.app_status_context_label.text()
+        assert "Original workflow" in window.app_status_context_label.text()
+        assert "Seeds 0" in window.app_status_metrics_label.text()
+        assert "Cards 0" in window.app_status_metrics_label.text()
+        assert "Output 0" in window.app_status_metrics_label.text()
+        assert f"Dataset: {total:,} frames · Sel 3 · #2" == window.app_status_detail_label.text()
+
+        editor = window.make_data_workspace.primary_editor
+        editor.dataset = [Atoms("Fe"), Atoms("Ni")]
+        card = editor.add_card("SuperCellCard")
+        assert card is not None
+        app.processEvents()
+        assert "Seeds 2" in window.app_status_metrics_label.text()
+        assert "Cards 1" in window.app_status_metrics_label.text()
+
+        card.result_dataset = [Atoms("Fe")] * 5
+        card.run_outcome = "succeeded"
+        card._results_invalidated = False
+        editor._last_completed_card_index = 0
+        window._poll_make_data_status()
+        app.processEvents()
+        make_metrics = window.app_status_metrics_label.text()
+        assert "Seeds 2" in make_metrics
+        assert "Cards 1" in make_metrics
+        assert "Output 5" in make_metrics
+
+        # Returning to Show NEP restores the docked live status bar and stops Make Dataset timer.
+        window.switchTo(window.show_nep_interface)
+        app.processEvents()
+        assert window.app_status_stack.currentWidget() is window.show_nep_interface.status_bar
+        assert not window._make_data_status_timer.isActive()
+
+        # Verify zh_CN catalog translations for unified status bar labels.
+        i18n.install_translator(app, "zh_CN")
+        try:
+            assert (
+                QCoreApplication.translate(
+                    "ShowNepWidget",
+                    "Total {orig} | Active {now} | Sel {selected} | Rm {removed} | Bad {rejected}",
+                )
+                == "总帧 {orig} | 有效 {now} | 选中 {selected} | 剔除 {removed} | 坏帧 {rejected}"
+            )
+            assert (
+                QCoreApplication.translate(
+                    "NepTrainKitMainWindow",
+                    "Total {total:,} | Active {active:,} | Sel {selected:,} | Frame #{frame}",
+                )
+                == "总帧数 {total:,} | 有效帧 {active:,} | 选中 {selected:,} | 当前帧 #{frame}"
+            )
+            assert (
+                QCoreApplication.translate(
+                    "NepTrainKitMainWindow",
+                    "Seeds {seeds:,} | Cards {cards:,} | Output {outputs:,}",
+                )
+                == "输入种子 {seeds:,} | 卡片 {cards:,} | 输出帧 {outputs:,}"
+            )
+        finally:
+            i18n.install_translator(app, "en_US")
+    finally:
+        window.close()
+        app.processEvents()
+        window.deleteLater()
+        app.processEvents()
+        main_module.MessageManager._instance = prev_msg_instance
+        if prev_msg_instance is None:
+            CoreMessageManager.reset_sink()

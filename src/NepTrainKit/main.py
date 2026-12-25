@@ -33,8 +33,19 @@ import warnings
 
 from PySide6.QtCore import Qt, QFile, QTimer
 from PySide6.QtGui import QIcon, QFontDatabase, QPalette, QColor
-from PySide6.QtWidgets import QApplication, QWidget, QGridLayout
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QSizePolicy,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
 from qfluentwidgets import (
+    BodyLabel,
+    CaptionLabel,
     setTheme,
     setThemeColor,
     setFontFamilies,
@@ -134,10 +145,16 @@ class NepTrainKitMainWindow(FluentWindow):
         self.init_menu()
         self.init_widget()
         self.init_navigation()
+        self.init_status_bar()
         self.initWindow()
         self.stackedWidget.currentChanged.connect(self._refresh_page_actions)
         self.stackedWidget.currentChanged.connect(self._audit_on_page_entry)
+        self.stackedWidget.currentChanged.connect(self._refresh_app_status_bar)
+        self.show_nep_interface.statusSummaryChanged.connect(
+            self._refresh_app_status_bar
+        )
         self._refresh_page_actions()
+        self._refresh_app_status_bar()
 
     def init_menu(self) -> None:
         """Create the toolbar housing common open/save actions."""
@@ -176,38 +193,397 @@ class NepTrainKitMainWindow(FluentWindow):
         self.navigationInterface.setExpandWidth(210)
         self.navigationInterface.addSeparator()
 
+        show_nep_title = self.tr('NEP Dataset Display')
+        audit_title = self.tr('Training Set Audit')
+        make_data_title = self.tr('Make Dataset')
+        validation_title = self.tr('Model validation')
+        projects_title = self.tr('Projects')
+        settings_title = self.tr('Settings')
+
+        self._page_titles = {
+            self.show_nep_interface: show_nep_title,
+            self.training_set_audit_host: audit_title,
+            self.make_data_workspace: make_data_title,
+            self.validation_page: validation_title,
+            self.data_manager_interface: projects_title,
+            self.setting_interface: settings_title,
+        }
+
         self.addSubInterface(
             self.show_nep_interface,
             QIcon(':/images/src/images/show_nep.svg'),
-            self.tr('NEP Dataset Display'),
+            show_nep_title,
         )
         self.addSubInterface(
             self.training_set_audit_host,
             QIcon(':/images/src/images/summary.svg'),
-            self.tr('Training Set Audit'),
+            audit_title,
         )
         self.addSubInterface(
             self.make_data_workspace,
             QIcon(':/images/src/images/make.svg'),
-            self.tr('Make Dataset'),
+            make_data_title,
         )
         self.addSubInterface(
             self.validation_page,
             QIcon(":/images/src/images/validation.svg"),
-            self.tr('Model validation'),
+            validation_title,
         )
         self.addSubInterface(
             self.data_manager_interface,
             QIcon(':/images/src/images/dataset.svg'),
-            self.tr('Projects'),
+            projects_title,
         )
         self.addSubInterface(
             self.setting_interface,
             FluentIcon.SETTING,
-            self.tr('Settings'),
+            settings_title,
             NavigationItemPosition.BOTTOM,
         )
         self.navigationInterface.activateWindow()
+
+    def init_status_bar(self) -> None:
+        """Mount a unified application-wide bottom status bar below ``stackedWidget``."""
+        self.app_status_bar = QFrame(self)
+        self.app_status_bar.setObjectName("nepMainWindowStatusBar")
+        self.app_status_bar.setFixedHeight(38)
+        self.app_status_bar.setStyleSheet(
+            f"QFrame#nepMainWindowStatusBar {{"
+            f"background-color: {colors.SURFACE};"
+            f"border-top: 1px solid {colors.BORDER};"
+            f"}}"
+        )
+        status_outer_layout = QHBoxLayout(self.app_status_bar)
+        status_outer_layout.setContentsMargins(0, 0, 0, 0)
+        status_outer_layout.setSpacing(0)
+
+        self.app_status_stack = QStackedWidget(self.app_status_bar)
+        self.app_status_stack.setObjectName("nepMainWindowStatusStack")
+        self.app_status_stack.setStyleSheet(
+            "QStackedWidget#nepMainWindowStatusStack { background-color: transparent; border: none; }"
+        )
+        status_outer_layout.addWidget(self.app_status_stack, 1)
+
+        docked_show_nep_bar = self.show_nep_interface.detach_status_bar()
+        self.app_status_stack.addWidget(docked_show_nep_bar)
+
+        self._app_summary_bar = QWidget(self.app_status_bar)
+        self._app_summary_bar.setObjectName("nepMainWindowSummaryBar")
+        summary_layout = QHBoxLayout(self._app_summary_bar)
+        summary_layout.setContentsMargins(12, 3, 12, 3)
+        summary_layout.setSpacing(10)
+
+        self.app_status_context_label = CaptionLabel(self._app_summary_bar)
+        self.app_status_context_label.setStyleSheet(
+            f"color: {colors.TEXT_PRIMARY}; font-weight: 600;"
+        )
+        self.app_status_context_label.setSizePolicy(
+            QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.Fixed,
+        )
+
+        self._app_status_sep = QFrame(self._app_summary_bar)
+        self._app_status_sep.setFrameShape(QFrame.Shape.NoFrame)
+        self._app_status_sep.setFixedSize(1, 18)
+        self._app_status_sep.setStyleSheet(
+            f"background-color: {colors.BORDER}; border: none;"
+        )
+
+        self.app_status_metrics_label = BodyLabel(self._app_summary_bar)
+        self.app_status_metrics_label.setFixedHeight(28)
+        self.app_status_metrics_label.setTextFormat(Qt.TextFormat.RichText)
+        self.app_status_metrics_label.setSizePolicy(
+            QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.Fixed,
+        )
+        self.app_status_metrics_label.setStyleSheet(
+            f"color: {colors.TEXT_SECONDARY}; font-size: 12px;"
+        )
+
+        self.app_status_detail_label = CaptionLabel(self._app_summary_bar)
+        self.app_status_detail_label.setStyleSheet(
+            f"color: {colors.TEXT_SECONDARY};"
+        )
+        self.app_status_detail_label.setSizePolicy(
+            QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.Fixed,
+        )
+
+        summary_layout.addWidget(self.app_status_context_label, 0)
+        summary_layout.addWidget(self._app_status_sep, 0)
+        summary_layout.addWidget(self.app_status_metrics_label, 0)
+        summary_layout.addStretch(1)
+        summary_layout.addWidget(self.app_status_detail_label, 0)
+        self.app_status_stack.addWidget(self._app_summary_bar)
+
+        # Keep FluentWindow's navigation rail and title-bar top margin intact while
+        # stacking the shared status bar cleanly beneath ``stackedWidget``.
+        self.widgetLayout.removeWidget(self.stackedWidget)
+        self._content_vbox = QVBoxLayout()
+        self._content_vbox.setContentsMargins(0, 0, 0, 0)
+        self._content_vbox.setSpacing(0)
+        self._content_vbox.addWidget(self.stackedWidget, 1)
+        self._content_vbox.addWidget(self.app_status_bar, 0)
+        self.widgetLayout.addLayout(self._content_vbox, 1)
+
+        self._watched_make_data_editors: set[int] = set()
+        self._last_make_data_status_sig: tuple[object, ...] | None = None
+        self._make_data_status_timer = QTimer(self)
+        self._make_data_status_timer.setInterval(500)
+        self._make_data_status_timer.timeout.connect(self._poll_make_data_status)
+
+        make_stack = getattr(self.make_data_workspace, "stack", None)
+        if make_stack is not None and hasattr(make_stack, "currentChanged"):
+            make_stack.currentChanged.connect(self._on_make_data_tab_changed)
+        self._watch_make_data_editor(
+            getattr(self.make_data_workspace, "primary_editor", None)
+        )
+
+    @staticmethod
+    def _format_status_pills(
+        parts: list[str],
+        styles: tuple[tuple[str, str], ...],
+    ) -> str:
+        """Render rich-text status pills matching ShowNepWidget's counter badges."""
+        styled = [
+            f"<span style='background-color:{bg}; color:{fg}; "
+            f"font-weight:600; padding:2px 6px; border-radius:4px;'>{part}</span>"
+            for part, (fg, bg) in zip(parts, styles)
+        ]
+        return " &nbsp;".join(styled)
+
+    def _watch_make_data_editor(self, editor) -> None:
+        """Connect lightweight change signals for a Make Dataset tab editor once."""
+        if editor is None:
+            return
+        watched = getattr(self, "_watched_make_data_editors", None)
+        if watched is None:
+            watched = set()
+            self._watched_make_data_editors = watched
+        editor_id = id(editor)
+        if editor_id in watched:
+            return
+        watched.add(editor_id)
+        card_area = getattr(editor, "workspace_card_widget", None)
+        workflow_sig = getattr(card_area, "workflowChanged", None)
+        if workflow_sig is not None and hasattr(workflow_sig, "connect"):
+            workflow_sig.connect(self._refresh_app_status_bar)
+        undo_stack = getattr(editor, "undo_stack", None)
+        index_sig = getattr(undo_stack, "indexChanged", None)
+        if index_sig is not None and hasattr(index_sig, "connect"):
+            index_sig.connect(self._refresh_app_status_bar)
+
+    def _on_make_data_tab_changed(self, *_args) -> None:
+        """Watch newly activated Make Dataset tabs and sync the status bar."""
+        workspace = getattr(self, "make_data_workspace", None)
+        stack = getattr(workspace, "stack", None)
+        editor = (
+            stack.currentWidget()
+            if stack is not None and callable(getattr(stack, "currentWidget", None))
+            else getattr(workspace, "primary_editor", None)
+        )
+        self._watch_make_data_editor(editor)
+        self._refresh_app_status_bar()
+
+    def _make_dataset_summary_snapshot(self) -> tuple[str, int, int, int]:
+        """Return ``(tab_title, seed_count, card_count, output_count)`` for Make Dataset."""
+        workspace = getattr(self, "make_data_workspace", None)
+        editor = None
+        tab_title = ""
+        if workspace is not None:
+            stack = getattr(workspace, "stack", None)
+            if stack is not None and callable(getattr(stack, "currentWidget", None)):
+                editor = stack.currentWidget()
+            if editor is None:
+                editor = getattr(workspace, "primary_editor", None)
+            tabs = getattr(workspace, "tabs", None)
+            if tabs is not None:
+                items = getattr(tabs, "items", None)
+                current_idx = (
+                    tabs.currentIndex()
+                    if callable(getattr(tabs, "currentIndex", None))
+                    else -1
+                )
+                if isinstance(items, (list, tuple)) and 0 <= current_idx < len(items):
+                    current_item = items[current_idx]
+                    if callable(getattr(current_item, "text", None)):
+                        tab_title = str(current_item.text() or "").strip()
+        if editor is None:
+            editor = getattr(self, "make_data_interface", None)
+        if editor is None:
+            return tab_title, 0, 0, 0
+        self._watch_make_data_editor(editor)
+        dataset = getattr(editor, "dataset", None)
+        seed_count = len(dataset) if dataset is not None else 0
+        card_widget = getattr(editor, "workspace_card_widget", None)
+        cards = getattr(card_widget, "cards", None) or []
+        card_count = len(cards)
+        output_count = 0
+        cards_for_export = getattr(editor, "_cards_for_export", None)
+        if callable(cards_for_export):
+            try:
+                output_cards = cards_for_export(False)
+            except Exception:
+                output_cards = []
+            for card in output_cards:
+                output_count += len(getattr(card, "result_dataset", None) or ())
+        else:
+            for card in reversed(cards):
+                if getattr(card, "check_state", True):
+                    res = getattr(card, "result_dataset", None) or ()
+                    if res:
+                        output_count = len(res)
+                        break
+        return tab_title, int(seed_count), int(card_count), int(output_count)
+
+    def _poll_make_data_status(self) -> None:
+        """Refresh Make Dataset status only when counts or active tab change."""
+        if getattr(self, "stackedWidget", None) is None:
+            return
+        if self.stackedWidget.currentWidget() is not getattr(self, "make_data_workspace", None):
+            timer = getattr(self, "_make_data_status_timer", None)
+            if timer is not None:
+                timer.stop()
+            return
+        sig = self._make_dataset_summary_snapshot()
+        if sig != getattr(self, "_last_make_data_status_sig", None):
+            self._refresh_app_status_bar()
+
+    def _refresh_app_status_bar(self, *_args) -> None:
+        """Sync the application-wide bottom status bar with the active page and dataset."""
+        if getattr(self, "app_status_bar", None) is None:
+            return
+        if getattr(self, "app_status_stack", None) is None:
+            return
+        stacked = getattr(self, "stackedWidget", None)
+        current = stacked.currentWidget() if stacked is not None else None
+        show_nep = getattr(self, "show_nep_interface", None)
+        make_ws = getattr(self, "make_data_workspace", None)
+
+        timer = getattr(self, "_make_data_status_timer", None)
+        if timer is not None:
+            if current is make_ws and make_ws is not None:
+                if not timer.isActive():
+                    timer.start()
+            elif timer.isActive():
+                timer.stop()
+
+        if current is show_nep and show_nep is not None and hasattr(show_nep, "status_bar"):
+            self.app_status_stack.setCurrentWidget(show_nep.status_bar)
+            return
+
+        self.app_status_stack.setCurrentWidget(self._app_summary_bar)
+        page_titles = getattr(self, "_page_titles", {})
+        page_title = str(page_titles.get(current, "") or "")
+
+        dataset_snap = (
+            show_nep.status_summary_snapshot()
+            if show_nep is not None and callable(getattr(show_nep, "status_summary_snapshot", None))
+            else {
+                "loaded": False,
+                "source_name": "",
+                "total": 0,
+                "active": 0,
+                "selected": 0,
+                "removed": 0,
+                "rejected": 0,
+                "current_frame": 0,
+            }
+        )
+
+        if current is make_ws and make_ws is not None:
+            tab_title, seeds, cards, outputs = self._make_dataset_summary_snapshot()
+            self._last_make_data_status_sig = (tab_title, seeds, cards, outputs)
+            context_text = (
+                f"{page_title} · {tab_title}"
+                if page_title and tab_title
+                else (page_title or tab_title)
+            )
+            self.app_status_context_label.setText(context_text)
+            metrics_text = self.tr(
+                "Seeds {seeds:,} | Cards {cards:,} | Output {outputs:,}"
+            ).format(seeds=seeds, cards=cards, outputs=outputs)
+            parts = [part.strip() for part in metrics_text.split("|")]
+            if len(parts) == 3:
+                styles = (
+                    (colors.TEXT_PRIMARY, colors.SURFACE_SUBTLE),
+                    (colors.ACCENT_PRESSED, colors.ACCENT_SOFT),
+                    (
+                        colors.SUCCESS if outputs > 0 else colors.TEXT_SECONDARY,
+                        colors.SUCCESS_SOFT if outputs > 0 else colors.SURFACE_SUBTLE,
+                    ),
+                )
+                self.app_status_metrics_label.setText(
+                    self._format_status_pills(parts, styles)
+                )
+            else:
+                self.app_status_metrics_label.setText(metrics_text)
+            self.app_status_metrics_label.setToolTip(metrics_text)
+            if dataset_snap["loaded"]:
+                self.app_status_detail_label.setText(
+                    self.tr("Dataset: {total:,} frames · Sel {selected:,} · #{frame}").format(
+                        total=int(dataset_snap["total"]),
+                        selected=int(dataset_snap["selected"]),
+                        frame=int(dataset_snap["current_frame"]),
+                    )
+                )
+            else:
+                self.app_status_detail_label.setText("")
+            return
+
+        if dataset_snap["loaded"]:
+            source_name = str(dataset_snap["source_name"] or "")
+            context_text = (
+                f"{page_title} · {source_name}"
+                if page_title and source_name
+                else (page_title or source_name)
+            )
+            self.app_status_context_label.setText(context_text)
+            total = int(dataset_snap["total"])
+            active = int(dataset_snap["active"])
+            selected = int(dataset_snap["selected"])
+            removed = int(dataset_snap["removed"])
+            rejected = int(dataset_snap["rejected"])
+            frame = int(dataset_snap["current_frame"])
+            metrics_text = self.tr(
+                "Total {total:,} | Active {active:,} | Sel {selected:,} | Frame #{frame}"
+            ).format(total=total, active=active, selected=selected, frame=frame)
+            parts = [part.strip() for part in metrics_text.split("|")]
+            if len(parts) == 4:
+                styles = (
+                    (colors.TEXT_PRIMARY, colors.SURFACE_SUBTLE),
+                    (colors.ACCENT_PRESSED, colors.ACCENT_SOFT),
+                    (
+                        "#C2410C" if selected > 0 else colors.TEXT_SECONDARY,
+                        "#FFF4E6" if selected > 0 else colors.SURFACE_SUBTLE,
+                    ),
+                    (colors.INFO, colors.INFO_SOFT),
+                )
+                self.app_status_metrics_label.setText(
+                    self._format_status_pills(parts, styles)
+                )
+            else:
+                self.app_status_metrics_label.setText(metrics_text)
+            info_label = getattr(show_nep, "dataset_info_label", None)
+            tooltip = info_label.toolTip() if info_label is not None and callable(getattr(info_label, "toolTip", None)) else ""
+            self.app_status_metrics_label.setToolTip(tooltip or metrics_text)
+            self.app_status_detail_label.setText(
+                self.tr("Rm {removed:,} · Bad {rejected:,}").format(
+                    removed=removed,
+                    rejected=rejected,
+                )
+            )
+        else:
+            self.app_status_context_label.setText(page_title)
+            empty_label = self.tr("No dataset loaded")
+            self.app_status_metrics_label.setText(
+                self._format_status_pills(
+                    [empty_label],
+                    ((colors.TEXT_SECONDARY, colors.SURFACE_SUBTLE),),
+                )
+            )
+            self.app_status_metrics_label.setToolTip("")
+            self.app_status_detail_label.setText("")
 
     def init_widget(self) -> None:
         """Instantiate the page widgets used by the navigation interface."""
@@ -256,8 +632,14 @@ class NepTrainKitMainWindow(FluentWindow):
 
     def open_eos_sampling_workflow(self, payload: dict) -> None:
         """Open the sampling draft within the third module, preserving other tabs."""
-        self.make_data_workspace.open_sampling(payload)
+        editor = self.make_data_workspace.open_sampling(payload)
+        watch = getattr(self, "_watch_make_data_editor", None)
+        if callable(watch):
+            watch(editor)
         self.switchTo(self.make_data_workspace)
+        refresh = getattr(self, "_refresh_app_status_bar", None)
+        if callable(refresh):
+            refresh()
 
     def _connect_page_handoff_signals(self, *pages) -> None:
         """Connect optional cross-page handoff signals unless the page self-handles them."""
@@ -490,6 +872,9 @@ class NepTrainKitMainWindow(FluentWindow):
         if not self._thread_shutdown.request_close():
             event.ignore()
             return
+        timer = getattr(self, "_make_data_status_timer", None)
+        if timer is not None:
+            timer.stop()
         floating = getattr(self, "training_set_audit_window", None)
         if floating is not None:
             floating.shutdown()
@@ -772,6 +1157,12 @@ class NepTrainKitMainWindow(FluentWindow):
         target_page = workspace if workspace is not None else editor
         if target_page is not None:
             self.switchTo(target_page)
+        watch = getattr(self, "_watch_make_data_editor", None)
+        if callable(watch):
+            watch(editor)
+        refresh = getattr(self, "_refresh_app_status_bar", None)
+        if callable(refresh):
+            refresh()
         MessageManager.send_success_message(
             self.tr("Sent {count} structure(s) to Make Dataset.").format(
                 count=len(atoms_list)
@@ -808,6 +1199,12 @@ class NepTrainKitMainWindow(FluentWindow):
         imported = bool(importer(workflow_doc, replace=replace))
         if imported:
             self.switchTo(workspace if workspace is not None else editor)
+            watch = getattr(self, "_watch_make_data_editor", None)
+            if callable(watch):
+                watch(editor)
+            refresh = getattr(self, "_refresh_app_status_bar", None)
+            if callable(refresh):
+                refresh()
         return imported
 
     def open_model_in_show_nep(

@@ -28,6 +28,7 @@ from qfluentwidgets import (
     MessageBox,
     MessageBoxBase,
     PrimaryPushButton,
+    PrimaryToolButton,
     PushButton,
     RoundMenu,
     StrongBodyLabel,
@@ -39,6 +40,7 @@ from qfluentwidgets import (
     TransparentToolButton,
     isDarkTheme,
     qconfig,
+    setCustomStyleSheet,
     themeColor,
 )
 from qfluentwidgets.components.widgets.line_edit import CompleterMenu
@@ -53,6 +55,7 @@ from NepTrainKit.core.filter_presets import (
 )
 from NepTrainKit.core.message import MessageManager
 from NepTrainKit.core.search import StructureFilterValidationError
+from NepTrainKit.core.structure import atomic_numbers
 from NepTrainKit.core.types import (
     FilterField,
     FilterLogic,
@@ -68,6 +71,12 @@ from NepTrainKit.ui.widgets.atomic_filter_editor import (
     atomic_condition_summary,
     parse_atomic_condition,
 )
+from NepTrainKit.ui.widgets.numeric_filter_editor import (
+    NumericFilterEditor,
+    numeric_condition_summary,
+    numeric_field_label,
+    parse_numeric_condition,
+)
 from NepTrainKit.ui.widgets.fluent_overlays import (
     clip_popup_to_window,
     create_fluent_tooltip,
@@ -82,6 +91,44 @@ _ELEMENT_FIELDS = {
     FilterField.ELEMENT_EXCLUDED,
     FilterField.ELEMENT_ALLOWED,
 }
+_CHEMICAL_ELEMENT_SYMBOLS: frozenset[str] = frozenset(
+    symbol
+    for symbol, number in atomic_numbers.items()
+    if isinstance(symbol, str) and 1 <= len(symbol) <= 2 and 1 <= int(number) <= 118
+)
+_QUICK_EXPRESSION_RE = re.compile(r"[><=!&|()]")
+
+
+def parse_quick_filter_input(text: str) -> StructureFilterCondition:
+    """Parse smart quick-add input into an expression, element, or config-type condition."""
+    cleaned = str(text or "").strip()
+    lowered = cleaned.lower()
+    if _QUICK_EXPRESSION_RE.search(cleaned) or lowered.startswith(("not ", "has.", "count.", "frac.")):
+        return StructureFilterCondition(
+            condition_id=str(uuid.uuid4()),
+            field=FilterField.EXPRESSION,
+            text_values=(cleaned,),
+        )
+    tokens = [tok for tok in re.split(r"[,\s]+", cleaned) if tok]
+    if 1 <= len(tokens) <= 8:
+        normalized = [
+            tok[0].upper() + tok[1:].lower() if len(tok) >= 2 else tok.upper()
+            for tok in tokens
+        ]
+        if all(symbol in _CHEMICAL_ELEMENT_SYMBOLS for symbol in normalized):
+            if len(tokens) >= 2 or tokens[0] == normalized[0]:
+                unique_symbols = tuple(dict.fromkeys(normalized))
+                return StructureFilterCondition(
+                    condition_id=str(uuid.uuid4()),
+                    field=FilterField.ELEMENT_REQUIRED,
+                    text_values=unique_symbols,
+                )
+    return StructureFilterCondition(
+        condition_id=str(uuid.uuid4()),
+        field=FilterField.CONFIG_TYPE,
+        text_values=(cleaned,),
+        match_mode=TextMatchMode.CONTAINS,
+    )
 
 _EXPRESSION_FIELD_UNITS: dict[str, str] = {
     "index": "index",
@@ -172,55 +219,95 @@ class FilterChip(QFrame):
     def __init__(self, condition_id: str, kind: str, value: str, enabled: bool, parent=None):
         super().__init__(parent)
         self.condition_id = condition_id
+        self._raw_kind = self.tr("{kind}:").format(kind=kind)
+        self._raw_value = value
         self.full_text = self.tr("{kind}: {value}").format(kind=kind, value=value)
         self.setObjectName("structureFilterChip")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(32)
+        self.setFixedHeight(28)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(9, 0, 3, 0)
-        layout.setSpacing(5)
-        self.kind_label = CaptionLabel(self.tr("{kind}:").format(kind=kind), self)
+        layout.setContentsMargins(6, 0, 2, 0)
+        layout.setSpacing(3)
+        self.kind_label = CaptionLabel(self._raw_kind, self)
         self.value_label = BodyLabel(self)
-        metrics = self.value_label.fontMetrics()
-        self.value_label.setText(
-            metrics.elidedText(value, Qt.TextElideMode.ElideRight, self._MAX_VALUE_WIDTH)
-        )
+        value_font = self.value_label.font()
+        value_font.setPixelSize(11)
         if not enabled:
-            font = self.value_label.font()
-            font.setStrikeOut(True)
-            self.value_label.setFont(font)
+            value_font.setStrikeOut(True)
+        self.value_label.setFont(value_font)
+        kind_font = self.kind_label.font()
+        kind_font.setPixelSize(11)
+        self.kind_label.setFont(kind_font)
+        self._apply_value_elision(self._MAX_VALUE_WIDTH)
         tooltip = self.full_text if enabled else self.tr("Disabled: {text}").format(text=self.full_text)
         self.setToolTip(tooltip)
         install_fluent_tooltip(self)
         layout.addWidget(self.kind_label)
         layout.addWidget(self.value_label)
-        close = TransparentToolButton(FluentIcon.CLOSE, self)
-        close.setIconSize(QSize(10, 10))
-        close.setFixedSize(18, 24)
-        close.setToolTip(self.tr("Remove condition"))
-        install_fluent_tooltip(close)
-        close.setAccessibleName(self.tr("Remove condition"))
-        close.clicked.connect(lambda: self.removeRequested.emit(self.condition_id))
-        layout.addWidget(close)
+        self.close_button = TransparentToolButton(FluentIcon.CLOSE, self)
+        self.close_button.setIconSize(QSize(9, 9))
+        self.close_button.setFixedSize(16, 20)
+        self.close_button.setToolTip(self.tr("Remove condition"))
+        install_fluent_tooltip(self.close_button)
+        self.close_button.setAccessibleName(self.tr("Remove condition"))
+        self.close_button.clicked.connect(lambda: self.removeRequested.emit(self.condition_id))
+        layout.addWidget(self.close_button)
         self.setProperty("disabledCondition", not enabled)
         self._refresh_style()
 
+    def _apply_value_elision(self, max_value_width: int) -> None:
+        metrics = self.value_label.fontMetrics()
+        self.value_label.setText(
+            metrics.elidedText(self._raw_value, Qt.TextElideMode.ElideRight, max(20, max_value_width))
+        )
+
+    def set_max_chip_width(self, max_width: int | None) -> None:
+        """Clamp chip width cleanly by eliding text when horizontal space is tight."""
+        if max_width is None:
+            self.setMaximumWidth(16777215)
+            self.kind_label.setText(self._raw_kind)
+            self._apply_value_elision(self._MAX_VALUE_WIDTH)
+            return
+        limit = max(72, int(max_width))
+        fixed_chrome = self.close_button.width() + 6 + 2 + 6 + 4
+        text_budget = max(36, limit - fixed_chrome)
+        kind_metrics = self.kind_label.fontMetrics()
+        raw_kind_width = kind_metrics.horizontalAdvance(self._raw_kind)
+        if raw_kind_width > text_budget - 26:
+            kind_budget = max(24, text_budget // 2)
+            self.kind_label.setText(
+                kind_metrics.elidedText(self._raw_kind, Qt.TextElideMode.ElideRight, kind_budget)
+            )
+            used_kind = kind_metrics.horizontalAdvance(self.kind_label.text())
+        else:
+            self.kind_label.setText(self._raw_kind)
+            used_kind = raw_kind_width
+        value_budget = min(self._MAX_VALUE_WIDTH, max(20, text_budget - used_kind))
+        self._apply_value_elision(value_budget)
+        self.setMaximumWidth(limit)
+
     def _refresh_style(self) -> None:
-        _, _, text, muted = _surface_colors()
+        dark = isDarkTheme()
+        text = "#F2F2F2" if dark else "#1E293B"
+        muted = "#A0A6B1" if dark else "#64748B"
         accent = themeColor().name()
         label_color = muted if self.property("disabledCondition") else text
-        chip_surface = "#292929" if isDarkTheme() else "#fcfdff"
-        chip_border = "#4b4b4b" if isDarkTheme() else "#d8dee8"
+        chip_surface = "#2F3136" if dark else "#FFFFFF"
+        chip_border = "#4E525A" if dark else "#CBD5E1"
         self.setStyleSheet(
             "QFrame#structureFilterChip {"
-            f" background: {chip_surface}; border: 1px solid {chip_border}; border-radius: 7px; color: {text}; }}"
+            f" background: {chip_surface}; border: 1px solid {chip_border}; border-radius: 6px; color: {text}; }}"
             f"QFrame#structureFilterChip:hover {{ border-color: {accent}; }}"
             f"QFrame#structureFilterChip[disabledCondition='true'] {{ color: {muted}; }}"
             f"QFrame#structureFilterChip QLabel {{ border: none; background: transparent; color: {label_color}; }}"
         )
-        self.kind_label.setStyleSheet(f"color: {muted}; border: none; background: transparent;")
-        self.value_label.setStyleSheet(f"color: {label_color}; border: none; background: transparent; font-weight: 500;")
+        self.kind_label.setStyleSheet(
+            f"color: {muted}; border: none; background: transparent; font-size: 11px;"
+        )
+        self.value_label.setStyleSheet(
+            f"color: {label_color}; border: none; background: transparent; font-size: 11px; font-weight: 500;"
+        )
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -343,6 +430,7 @@ class _ConditionRow(QFrame):
         self.field_combo.addItem(self.tr("Formula"), userData=FilterField.FORMULA)
         self.field_combo.addItem(self.tr("Elements"), userData=FilterField.ELEMENT_REQUIRED)
         self.field_combo.addItem(self.tr("Custom expression"), userData=FilterField.EXPRESSION)
+        self.field_combo.addItem(self.tr("Numeric property"), userData="numeric")
         self.field_combo.addItem(self.tr("Atomic condition"), userData="atomic")
 
         self.mode_combo = ComboBox(self)
@@ -434,21 +522,37 @@ class _ConditionRow(QFrame):
             layout.addWidget(self.atomic_header_spacer)
             layout.addWidget(self.remove_button)
 
-        atomic_values = parse_atomic_condition(self._display_values(condition)) if condition.field == FilterField.EXPRESSION else None
+        raw_expr = self._display_values(condition)
+        atomic_values = parse_atomic_condition(raw_expr) if condition.field == FilterField.EXPRESSION else None
+        numeric_values = (
+            parse_numeric_condition(raw_expr)
+            if condition.field == FilterField.EXPRESSION and not atomic_values
+            else None
+        )
         self.atomic_editor = AtomicFilterEditor(self._suggestions, atomic_values, self)
         root_layout.addWidget(self.atomic_editor)
+        self.numeric_editor = NumericFilterEditor(self._suggestions, numeric_values, self)
+        root_layout.addWidget(self.numeric_editor)
         self._atomic_active = bool(atomic_values)
         self._atomic_touched = False
-        initial_field = "atomic" if atomic_values else condition.field
+        self._numeric_active = bool(numeric_values)
+        self._numeric_touched = False
+        if atomic_values:
+            initial_field = "atomic"
+        elif numeric_values:
+            initial_field = "numeric"
+        else:
+            initial_field = condition.field
         if initial_field in _ELEMENT_FIELDS:
             initial_field = FilterField.ELEMENT_REQUIRED
         # Each field keeps its own draft so switching never leaks or drops values.
         self._current_field = initial_field
         self._drafts: dict[object, str] = {}
         if condition.field == FilterField.EXPRESSION:
-            self._drafts[FilterField.EXPRESSION] = self._display_values(condition)
+            self._drafts[FilterField.EXPRESSION] = raw_expr
         # Only a changed raw expression may replace the visual editor's draft.
         self._atomic_source_expression = self._drafts.get(FilterField.EXPRESSION, "")
+        self._numeric_source_expression = self._drafts.get(FilterField.EXPRESSION, "")
         for index in range(self.field_combo.count()):
             if self.field_combo.itemData(index) == initial_field:
                 self.field_combo.setCurrentIndex(index)
@@ -456,7 +560,7 @@ class _ConditionRow(QFrame):
         self._fit_current_combo_width(self.field_combo, 112, padding=46)
         self._rebuild_modes(condition.field, condition.match_mode)
         self._update_case_button(condition.case_sensitive)
-        self.value_edit.setText(self._display_values(condition))
+        self.value_edit.setText(raw_expr)
         self._update_placeholder()
         self._update_suggestions()
 
@@ -464,11 +568,14 @@ class _ConditionRow(QFrame):
         self.not_button.toggled.connect(lambda _checked: self.changed.emit())
         self.value_edit.returnPressed.connect(self.submitRequested.emit)
         self.atomic_editor.value_edit.returnPressed.connect(self.submitRequested.emit)
+        self.numeric_editor.value_edit.returnPressed.connect(self.submitRequested.emit)
+        self.numeric_editor.max_value_edit.returnPressed.connect(self.submitRequested.emit)
         self.field_combo.currentIndexChanged.connect(self._on_field_changed)
         self.mode_combo.currentIndexChanged.connect(lambda _index: self.changed.emit())
         self.case_button.toggled.connect(self._on_case_toggled)
         self.value_edit.textChanged.connect(self._on_value_changed)
         self.atomic_editor.changed.connect(self._on_atomic_edited)
+        self.numeric_editor.changed.connect(self._on_numeric_edited)
         self._refresh_style()
         self._update_unit_label()
         self._update_atomic_visibility()
@@ -485,11 +592,12 @@ class _ConditionRow(QFrame):
         previous = self._current_field
         field = self.field_combo.currentData()
         self._current_field = field
-        if previous != "atomic":
-            # In atomic mode the hidden line edit only mirrors the generated expression.
+        if previous not in ("atomic", "numeric"):
+            # In visual modes the hidden line edit only mirrors the generated expression.
             self._drafts[previous] = self.value_edit.text()
         expression_draft = self._drafts.get(FilterField.EXPRESSION, "")
         atomic_expression = self.atomic_editor.expression()
+        numeric_expression = self.numeric_editor.expression()
         if field == "atomic":
             if expression_draft != self._atomic_source_expression:
                 self._atomic_source_expression = expression_draft
@@ -499,6 +607,15 @@ class _ConditionRow(QFrame):
                     atomic_expression = self.atomic_editor.expression()
                     self._atomic_touched = False
             text = atomic_expression
+        elif field == "numeric":
+            if expression_draft != self._numeric_source_expression:
+                self._numeric_source_expression = expression_draft
+                values = parse_numeric_condition(expression_draft)
+                if values:
+                    self.numeric_editor.set_values(values)
+                    numeric_expression = self.numeric_editor.expression()
+                    self._numeric_touched = False
+            text = numeric_expression
         elif (
             field == FilterField.EXPRESSION
             and previous == "atomic"
@@ -508,6 +625,13 @@ class _ConditionRow(QFrame):
             # Edited visual conditions continue as raw expressions; an untouched
             # detour through the atomic editor restores the original expression.
             text = atomic_expression
+        elif (
+            field == FilterField.EXPRESSION
+            and previous == "numeric"
+            and numeric_expression
+            and (self._numeric_touched or not expression_draft)
+        ):
+            text = numeric_expression
         else:
             text = self._drafts.get(field, "")
         self.value_edit.blockSignals(True)
@@ -524,28 +648,42 @@ class _ConditionRow(QFrame):
         self.changed.emit()
 
     def _update_atomic_visibility(self):
-        self._atomic_active = self.field_combo.currentData() == "atomic"
+        current = self.field_combo.currentData()
+        self._atomic_active = current == "atomic"
+        self._numeric_active = current == "numeric"
+        visual_active = self._atomic_active or self._numeric_active
         self.atomic_editor.setVisible(self._atomic_active)
-        self.value_edit.setVisible(not self._atomic_active)
-        # Expressions have a single mode; give its width to the input instead.
+        self.numeric_editor.setVisible(self._numeric_active)
+        self.value_edit.setVisible(not visual_active)
+        # Expressions and visual editors have no text/element match-mode dropdown.
         self.mode_combo.setVisible(
-            not self._atomic_active and self.field_combo.currentData() != FilterField.EXPRESSION
+            not visual_active and current != FilterField.EXPRESSION
         )
-        if hasattr(self, 'atomic_header_spacer'):
-            self.atomic_header_spacer.setVisible(self._atomic_active)
+        if hasattr(self, "atomic_header_spacer"):
+            self.atomic_header_spacer.setVisible(visual_active)
         if self._atomic_active:
             self.unit_label.hide()
-            self.atomic_editor.unit_label.setText(_detect_expression_unit(self.atomic_editor.values()['field']))
+            self.atomic_editor.unit_label.setText(_detect_expression_unit(self.atomic_editor.values()["field"]))
             self.setFixedHeight(self.controls.sizeHint().height() + self.atomic_editor.sizeHint().height() + 4)
+        elif self._numeric_active:
+            self.unit_label.hide()
+            self.setFixedHeight(self.controls.sizeHint().height() + self.numeric_editor.sizeHint().height() + 4)
         else:
             self.setFixedHeight(68 if self._wrapped_layout else 34)
         self._update_local_error()
 
     def _update_local_error(self) -> None:
-        """Flag atomic controls that cannot produce a condition yet."""
-        self._local_error = self.atomic_editor.validation_message() if self._atomic_active else ""
-        if not self._error:
-            self.atomic_editor.setToolTip(self._local_error)
+        """Flag visual editor controls that cannot produce a condition yet."""
+        if self._atomic_active:
+            self._local_error = self.atomic_editor.validation_message()
+            if not self._error:
+                self.atomic_editor.setToolTip(self._local_error)
+        elif self._numeric_active:
+            self._local_error = self.numeric_editor.validation_message()
+            if not self._error:
+                self.numeric_editor.setToolTip(self._local_error)
+        else:
+            self._local_error = ""
         self._refresh_style()
 
     def _on_atomic_edited(self):
@@ -553,9 +691,20 @@ class _ConditionRow(QFrame):
         self._on_atomic_changed()
 
     def _on_atomic_changed(self):
-        self.atomic_editor.unit_label.setText(_detect_expression_unit(self.atomic_editor.values()['field']))
+        self.atomic_editor.unit_label.setText(_detect_expression_unit(self.atomic_editor.values()["field"]))
         self.value_edit.blockSignals(True)
         self.value_edit.setText(self.atomic_editor.expression())
+        self.value_edit.blockSignals(False)
+        self._update_atomic_visibility()
+        self.changed.emit()
+
+    def _on_numeric_edited(self):
+        self._numeric_touched = True
+        self._on_numeric_changed()
+
+    def _on_numeric_changed(self):
+        self.value_edit.blockSignals(True)
+        self.value_edit.setText(self.numeric_editor.expression())
         self.value_edit.blockSignals(False)
         self._update_atomic_visibility()
         self.changed.emit()
@@ -713,6 +862,7 @@ class _ConditionRow(QFrame):
         self._update_suggestions()
         self._update_field_picker()
         self.atomic_editor.set_suggestions(suggestions)
+        self.numeric_editor.set_suggestions(suggestions)
         self._update_atomic_visibility()
         if self._atomic_active and self.atomic_editor.expression() != previous_expression:
             self._on_atomic_changed()
@@ -723,6 +873,8 @@ class _ConditionRow(QFrame):
         raw = self.value_edit.text().strip()
         if selected_field == "atomic":
             raw = self.atomic_editor.expression()
+        elif selected_field == "numeric":
+            raw = self.numeric_editor.expression()
         if selected_field in _ELEMENT_FIELDS:
             field = mode_data
             values = tuple(value for value in re.split(r"[,\s]+", raw) if value)
@@ -749,12 +901,14 @@ class _ConditionRow(QFrame):
         self._error = True
         self.value_edit.setToolTip(message)
         self.atomic_editor.setToolTip(message)
+        self.numeric_editor.setToolTip(message)
         self._refresh_style()
 
     def clear_error(self) -> None:
         self._error = False
         self.value_edit.setToolTip(self._input_hint)
-        self.atomic_editor.setToolTip(self._local_error)
+        self.atomic_editor.setToolTip(self._local_error if self._atomic_active else "")
+        self.numeric_editor.setToolTip(self._local_error if self._numeric_active else "")
         self._refresh_style()
 
     def _refresh_style(self) -> None:
@@ -813,6 +967,7 @@ class StructureFilterEditorPopup(QFrame):
         self._rows: list[_ConditionRow] = []
         self._suggestions: dict[SearchType, dict[str, int]] = {}
         self._syncing = False
+        self._external_quick_filter_handler = False
         # Errors from previews started while typing are shown quietly; only an
         # explicit Done/Enter/Preview highlights the offending row.
         self._auto_preview = False
@@ -893,6 +1048,26 @@ class StructureFilterEditorPopup(QFrame):
             logic_row.addStretch()
             logic_row.addWidget(self.logic_combo)
             outer.addLayout(logic_row)
+
+        self.quick_filter_edit = _SuggestionLineEdit(self)
+        self.quick_filter_edit.setObjectName("structureQuickFilterEdit")
+        self.quick_filter_edit.setFixedHeight(30)
+        self.quick_filter_edit.setMinimumWidth(120)
+        self.quick_filter_edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.quick_filter_edit.setClearButtonEnabled(True)
+        self.quick_filter_edit.setPlaceholderText(
+            self.tr("Quick add: config tag (slab), elements (Fe, O), or expression (natoms > 100), press Enter…")
+        )
+        self.quick_filter_edit.setToolTip(
+            self.tr(
+                "Quick add (Ctrl+F): type a config tag, element symbols (Fe, O), "
+                "or expression (natoms > 100) and press Enter to append"
+            )
+        )
+        self.quick_filter_edit.setAccessibleName(self.tr("Quick add filter"))
+        install_fluent_tooltip(self.quick_filter_edit)
+        self.quick_filter_edit.returnPressed.connect(self._on_quick_filter_return)
+        outer.addWidget(self.quick_filter_edit)
 
         self.scroll = QScrollArea(self)
         self.scroll.setWidgetResizable(True)
@@ -1203,6 +1378,28 @@ class StructureFilterEditorPopup(QFrame):
         self._suggestions = dict(suggestions)
         for row in self._rows:
             row.set_suggestions(self._suggestions)
+        merged_quick: dict[str, int] = {}
+        for kind in (SearchType.EXPRESSION, SearchType.ELEMENTS, SearchType.TAG):
+            for token, count in (self._suggestions.get(kind) or {}).items():
+                merged_quick[token] = max(int(count or 0), merged_quick.get(token, 0))
+        self.quick_filter_edit.set_suggestions(
+            merged_quick,
+            token_separators=" \t()><=!&|+-*/,",
+        )
+
+    def _on_quick_filter_return(self) -> None:
+        """Append a quick-parsed condition when the popup is used standalone."""
+        if self._external_quick_filter_handler:
+            return
+        text = self.quick_filter_edit.text().strip()
+        if not text:
+            return
+        condition = parse_quick_filter_input(text)
+        self.quick_filter_edit.blockSignals(True)
+        self.quick_filter_edit.clear()
+        self.quick_filter_edit.blockSignals(False)
+        self._append_row(condition)
+        self._emit_spec()
 
     def add_condition(self) -> None:
         condition = StructureFilterCondition(
@@ -1322,7 +1519,12 @@ class StructureFilterEditorPopup(QFrame):
         for row in self._rows:
             if row.condition_id == condition_id:
                 self.scroll.ensureWidgetVisible(row)
-                target = row.atomic_editor.element_combo if row._atomic_active else row.value_edit
+                if row._atomic_active:
+                    target = row.atomic_editor.element_combo
+                elif row._numeric_active:
+                    target = row.numeric_editor.value_edit
+                else:
+                    target = row.value_edit
                 target.setFocus(Qt.FocusReason.OtherFocusReason)
                 return
 
@@ -1368,7 +1570,7 @@ class StructureFilterEditorPopup(QFrame):
 
 
 class StructureFilterBar(QFrame):
-    """Single-line query summary with inline quick filter, preview, and apply actions."""
+    """Unified single-track pill-stream filter bar with live preview and 1-click split apply."""
 
     specChanged = Signal(object)
     previewRequested = Signal()
@@ -1384,81 +1586,149 @@ class StructureFilterBar(QFrame):
         self._chips: list[FilterChip] = []
         self._chip_revision = 0
         self._overflow_button: PushButton | None = None
+        self._empty_entry: PushButton | None = None
+        self.logic_button: PushButton | None = None
+        self.logic_label: PushButton | None = None
+        self.inline_add_button: ToolButton | None = None
+        self.inline_clear_button: TransparentToolButton | None = None
         self._match_count: int | None = None
         self._active_count: int | None = None
         self._elapsed_ms: float | None = None
         self._selection_count = 0
         self._result_current = False
+        self._match_state = "idle"
         self._result_tip: ToolTip | None = None
+        self._bar_debounce = QTimer(self)
+        self._bar_debounce.setSingleShot(True)
+        self._bar_debounce.setInterval(180)
+        self._bar_debounce.timeout.connect(self._on_bar_auto_preview)
         self._popup = StructureFilterEditorPopup(self)
+        self._popup._external_quick_filter_handler = True
+        self.quick_filter_edit = self._popup.quick_filter_edit
+        self.quick_filter_edit.returnPressed.connect(self._submit_quick_filter)
         self._popup.specChanged.connect(self._on_popup_spec_changed)
-        self._popup.previewRequested.connect(self.previewRequested.emit)
+        self._popup.previewRequested.connect(self._on_popup_preview_requested)
         self._build_ui()
         self._rebuild_chips()
         self._refresh()
+        self._refresh_theme()
         qconfig.themeChangedFinished.connect(self._refresh_theme)
 
     def _build_ui(self) -> None:
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 2, 0, 2)
-        layout.setSpacing(6)
+        layout.setContentsMargins(6, 3, 6, 3)
+        layout.setSpacing(5)
 
         self.chip_view = QWidget(self)
+        self.chip_view.setObjectName("structureFilterChipView")
         self.chip_view.setMinimumWidth(60)
         self.chip_view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.chip_view.setStyleSheet("QWidget#structureFilterChipView { background: transparent; border: none; }")
+        self.chip_view.installEventFilter(self)
         self.chip_layout = QHBoxLayout(self.chip_view)
         self.chip_layout.setContentsMargins(0, 0, 0, 0)
-        self.chip_layout.setSpacing(5)
+        self.chip_layout.setSpacing(4)
         layout.addWidget(self.chip_view, 1)
-        self.logic_label = None
 
-        self.quick_filter_edit = _SuggestionLineEdit(self)
-        self.quick_filter_edit.setObjectName("structureQuickFilterEdit")
-        self.quick_filter_edit.setFixedHeight(32)
-        self.quick_filter_edit.setMinimumWidth(96)
-        self.quick_filter_edit.setMaximumWidth(280)
-        self.quick_filter_edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.quick_filter_edit.setClearButtonEnabled(True)
-        self.quick_filter_edit.setPlaceholderText(
-            self.tr("Ctrl+F: e.g. force > 5 or natoms > 100 (Enter to select)")
-        )
-        self.quick_filter_edit.setToolTip(
-            self.tr(
-                "Quick filter expression (press Enter to evaluate and select matches; "
-                "supports index, x, y, natoms, force, energy, etc.)"
-            )
-        )
-        self.quick_filter_edit.setAccessibleName(self.tr("Quick filter expression"))
-        install_fluent_tooltip(self.quick_filter_edit)
-        self.quick_filter_edit.returnPressed.connect(self._submit_quick_filter)
-        layout.addWidget(self.quick_filter_edit, 1)
-
-        self.preview_button = PrimaryPushButton(self.tr("Preview"), self)
-        self.preview_button.setFixedHeight(32)
-        self.preview_button.setMinimumWidth(self.preview_button.sizeHint().width())
-        self.preview_button.clicked.connect(self._request_preview)
-        layout.addWidget(self.preview_button)
-
-        self.match_button = PushButton(self.tr("No preview"), self)
-        self.match_button.setFixedHeight(32)
-        self.match_button.setMinimumWidth(54)
+        self.match_button = PushButton(self.tr("Matches —"), self)
+        self.match_button.setObjectName("structureFilterMatchBadge")
+        self.match_button.setFixedHeight(28)
+        self.match_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.match_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.match_button.clicked.connect(self._show_result_details)
         install_fluent_tooltip(self.match_button)
         layout.addWidget(self.match_button)
 
-        self.apply_button = DropDownPushButton(self.tr("Apply result"), self)
-        self.apply_button.setFixedHeight(32)
-        self.apply_button.setMinimumWidth(self.apply_button.sizeHint().width())
-        self.apply_button.clicked.connect(self._show_apply_menu)
-        layout.addWidget(self.apply_button)
+        self.preview_button = TransparentToolButton(FluentIcon.SYNC, self)
+        self.preview_button.setObjectName("structureFilterRefreshButton")
+        self.preview_button.setFixedSize(28, 28)
+        self.preview_button.setIconSize(QSize(13, 13))
+        self.preview_button.setToolTip(self.tr("Refresh preview"))
+        self.preview_button.setAccessibleName(self.tr("Refresh preview"))
+        install_fluent_tooltip(self.preview_button)
+        self.preview_button.clicked.connect(self._request_preview)
+        layout.addWidget(self.preview_button)
+
+        self.apply_group = QWidget(self)
+        self.apply_group.setObjectName("structureFilterApplyGroup")
+        self.apply_group.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.apply_group.setStyleSheet("QWidget#structureFilterApplyGroup { background: transparent; border: none; }")
+        apply_layout = QHBoxLayout(self.apply_group)
+        apply_layout.setContentsMargins(0, 0, 0, 0)
+        apply_layout.setSpacing(0)
+
+        self.apply_button = PrimaryPushButton(self.tr("Select matches"), self.apply_group)
+        self.apply_button.setObjectName("structureFilterApplyButton")
+        self.apply_button.setFixedHeight(28)
+        self.apply_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.apply_button.clicked.connect(self._apply_primary)
+        install_fluent_tooltip(self.apply_button)
+        apply_btn_qss = (
+            "PrimaryPushButton#structureFilterApplyButton {"
+            " border-top-left-radius: 6px; border-bottom-left-radius: 6px;"
+            " border-top-right-radius: 0px; border-bottom-right-radius: 0px;"
+            " padding: 0 9px; font-size: 12px; font-weight: 600; }"
+        )
+        setCustomStyleSheet(self.apply_button, apply_btn_qss, apply_btn_qss)
+        apply_layout.addWidget(self.apply_button)
+
+        self.apply_mode_button = PrimaryToolButton(FluentIcon.CHEVRON_DOWN_MED, self.apply_group)
+        self.apply_mode_button.setObjectName("structureFilterApplyModeButton")
+        self.apply_mode_button.setFixedSize(24, 28)
+        self.apply_mode_button.setIconSize(QSize(10, 10))
+        self.apply_mode_button.setToolTip(self.tr("More selection actions"))
+        self.apply_mode_button.setAccessibleName(self.tr("More selection actions"))
+        install_fluent_tooltip(self.apply_mode_button)
+        self.apply_mode_button.clicked.connect(self._show_apply_menu)
+        apply_mode_light = (
+            "PrimaryToolButton#structureFilterApplyModeButton {"
+            " border-top-left-radius: 0px; border-bottom-left-radius: 0px;"
+            " border-top-right-radius: 6px; border-bottom-right-radius: 6px;"
+            " border-left: 1px solid rgba(255, 255, 255, 0.28); padding: 0px; }"
+        )
+        apply_mode_dark = (
+            "PrimaryToolButton#structureFilterApplyModeButton {"
+            " border-top-left-radius: 0px; border-bottom-left-radius: 0px;"
+            " border-top-right-radius: 6px; border-bottom-right-radius: 6px;"
+            " border-left: 1px solid rgba(0, 0, 0, 0.22); padding: 0px; }"
+        )
+        setCustomStyleSheet(self.apply_mode_button, apply_mode_light, apply_mode_dark)
+        apply_layout.addWidget(self.apply_mode_button)
+
+        layout.addWidget(self.apply_group)
 
     @property
     def spec(self) -> StructureFilterSpec:
         return self._spec
 
     def _request_preview(self) -> None:
+        self._bar_debounce.stop()
+        self._popup._debounce.stop()
         self._popup.mark_explicit_preview()
         self.previewRequested.emit()
+
+    def _on_bar_auto_preview(self) -> None:
+        if self._spec.is_empty():
+            return
+        self._popup._auto_preview = True
+        self.previewRequested.emit()
+
+    def _on_popup_preview_requested(self) -> None:
+        self._bar_debounce.stop()
+        self.previewRequested.emit()
+
+    def _apply_primary(self) -> None:
+        self._bar_debounce.stop()
+        self._popup._debounce.stop()
+        self._popup.mark_explicit_preview()
+        self.applyRequested.emit("replace")
+
+    def _emit_apply_mode(self, mode: str) -> None:
+        if mode != "clear":
+            self._bar_debounce.stop()
+            self._popup._debounce.stop()
+            self._popup.mark_explicit_preview()
+        self.applyRequested.emit(mode)
 
     @property
     def editor_is_open(self) -> bool:
@@ -1471,7 +1741,13 @@ class StructureFilterBar(QFrame):
     def _on_popup_spec_changed(self, spec: StructureFilterSpec) -> None:
         self._apply_spec(spec, sync_popup=False)
 
-    def _apply_spec(self, spec: StructureFilterSpec, *, sync_popup: bool) -> None:
+    def _apply_spec(
+        self,
+        spec: StructureFilterSpec,
+        *,
+        sync_popup: bool,
+        auto_preview: bool = True,
+    ) -> None:
         if spec == self._spec:
             return
         self._spec = spec
@@ -1481,49 +1757,71 @@ class StructureFilterBar(QFrame):
         self._rebuild_chips()
         self.specChanged.emit(spec)
         self._refresh()
+        if spec.is_empty():
+            self._bar_debounce.stop()
+            self._popup._debounce.stop()
+        elif sync_popup and auto_preview:
+            self._popup._debounce.stop()
+            self._bar_debounce.start()
+        elif not sync_popup:
+            self._bar_debounce.stop()
 
     def set_selection_count(self, count: int) -> None:
         self._selection_count = max(0, int(count))
+        self._refresh_actions()
 
     def set_suggestions(self, suggestions: dict[SearchType, dict[str, int]]) -> None:
-        """Apply dataset-backed completion candidates to every editor row and quick filter."""
+        """Apply dataset-backed completion candidates to every editor row and quick add."""
         self._popup.set_suggestions(suggestions)
-        self.quick_filter_edit.set_suggestions(
-            suggestions.get(SearchType.EXPRESSION),
-            token_separators=" \t()><=!&|+-*/,",
-        )
 
     def focus_quick_filter(self) -> None:
-        """Focus and highlight the inline quick-filter input."""
+        """Open the filter editor popup and focus the smart quick-add input."""
+        if not self._popup.isVisible():
+            self.open_editor(None, add_if_empty=False)
+        else:
+            self._popup.raise_()
+        self._popup.activateWindow()
         self.quick_filter_edit.setFocus(Qt.FocusReason.ShortcutFocusReason)
         self.quick_filter_edit.selectAll()
 
     def _submit_quick_filter(self) -> None:
-        """Evaluate the inline expression and select matching structures in one step."""
+        """Parse and append a quick-add condition, select matches, and close the popup."""
         text = self.quick_filter_edit.text().strip()
         if not text:
             return
-        condition = StructureFilterCondition(
-            condition_id="quick-filter",
-            field=FilterField.EXPRESSION,
-            text_values=(text,),
+        condition = parse_quick_filter_input(text)
+        kept = tuple(
+            existing
+            for existing in self._spec.conditions
+            if any(str(value).strip() for value in existing.text_values)
         )
-        spec = StructureFilterSpec(conditions=(condition,), logic=FilterLogic.ALL)
+        spec = StructureFilterSpec(conditions=kept + (condition,), logic=self._spec.logic)
+        self.quick_filter_edit.blockSignals(True)
+        self.quick_filter_edit.clear()
+        self.quick_filter_edit.blockSignals(False)
+        self._bar_debounce.stop()
+        self._popup._debounce.stop()
         self._popup.mark_explicit_preview()
-        self._apply_spec(spec, sync_popup=True)
+        self._apply_spec(spec, sync_popup=True, auto_preview=False)
         self.quickFilterSubmitted.emit(text)
         self.applyRequested.emit("replace")
+        self._popup.close()
 
     def set_running(self, running: bool) -> None:
-        self.preview_button.setText(self.tr("Calculating…") if running else self.tr("Preview"))
         self.preview_button.setEnabled(not running and not self._spec.is_empty())
         if running:
+            self.preview_button.setToolTip(self.tr("Calculating…"))
+            self.match_button.setVisible(True)
             self.match_button.setToolTip("")
             self.match_button.setText("…")
             self._refresh_match_style("running")
+            self.match_button.adjustSize()
             self._popup.set_estimate(None, None, self.tr("Calculating…"))
+        else:
+            self._refresh_preview_tooltip()
 
     def set_result(self, matched: int, active: int, elapsed_ms: float) -> None:
+        self._bar_debounce.stop()
         self._match_count = int(matched)
         self._active_count = int(active)
         self._elapsed_ms = float(elapsed_ms)
@@ -1536,19 +1834,26 @@ class StructureFilterBar(QFrame):
     def set_stale(self) -> None:
         if self._match_count is not None:
             self._result_current = False
+            self.match_button.setVisible(True)
             self.match_button.setText(self.tr("Expired"))
             self._refresh_match_style("stale")
+            self.match_button.adjustSize()
         self._refresh_actions()
 
     def set_error(self, error: StructureFilterValidationError) -> None:
+        self._bar_debounce.stop()
         self._result_current = False
+        self.match_button.setVisible(True)
         self.match_button.setText(self.tr("Error"))
         self.match_button.setToolTip(translate_runtime_error(error.message))
         self._popup.set_error(error)
         self._refresh_match_style("error")
+        self.match_button.adjustSize()
         self._refresh_actions()
 
     def clear_state(self) -> None:
+        self._bar_debounce.stop()
+        self._popup._debounce.stop()
         self._spec = StructureFilterSpec()
         self._match_count = None
         self._active_count = None
@@ -1608,20 +1913,117 @@ class StructureFilterBar(QFrame):
         else:
             values = condition.text_values[0] if condition.text_values else ""
             label = self.tr("Expression")
-            parsed = parse_atomic_condition(values)
-            if parsed:
-                label, values = self.tr("Atomic condition"), atomic_condition_summary(parsed)
+            parsed_atomic = parse_atomic_condition(values)
+            if parsed_atomic:
+                label, values = self.tr("Atomic condition"), atomic_condition_summary(parsed_atomic)
+            else:
+                parsed_numeric = parse_numeric_condition(values)
+                if parsed_numeric:
+                    summary = numeric_condition_summary(parsed_numeric)
+                    if ": " in summary:
+                        label, values = summary.split(": ", 1)
+                    else:
+                        label, values = numeric_field_label(parsed_numeric["field"]), summary
         if condition.negated:
             label = self.tr("NOT {label}").format(label=label)
         return label, values or self.tr("Incomplete")
 
+    def _toggle_logic(self) -> None:
+        """Toggle FilterLogic.ALL <-> FilterLogic.ANY inline without opening the popup."""
+        next_logic = FilterLogic.ANY if self._spec.logic == FilterLogic.ALL else FilterLogic.ALL
+        self.set_spec(StructureFilterSpec(conditions=self._spec.conditions, logic=next_logic))
+
+    def _clear_all_conditions(self) -> None:
+        """Clear every condition from the inline pill stream in one click."""
+        self.set_spec(StructureFilterSpec())
+
+    def _style_empty_entry(self, button: PushButton) -> None:
+        light = (
+            "PushButton#structureFilterEmptyEntry {"
+            " background: transparent; border: 1px dashed #CBD5E1; border-radius: 6px;"
+            " color: #64748B; padding: 0 10px 0 28px; font-size: 12px; }"
+            f"PushButton#structureFilterEmptyEntry:hover {{ border-color: {themeColor().name()};"
+            " color: #1E293B; background: rgba(15, 23, 42, 0.03); }"
+        )
+        dark = (
+            "PushButton#structureFilterEmptyEntry {"
+            " background: transparent; border: 1px dashed #52565E; border-radius: 6px;"
+            " color: #A0A6B1; padding: 0 10px 0 28px; font-size: 12px; }"
+            f"PushButton#structureFilterEmptyEntry:hover {{ border-color: {themeColor().name()};"
+            " color: #F2F2F2; background: rgba(255, 255, 255, 0.05); }"
+        )
+        setCustomStyleSheet(button, light, dark)
+
+    def _style_logic_button(self, button: PushButton, logic: FilterLogic) -> None:
+        if logic == FilterLogic.ALL:
+            light = (
+                "PushButton#structureFilterLogicPill {"
+                " background: #E0F2FE; border: 1px solid #7DD3FC; border-radius: 6px;"
+                " color: #0369A1; padding: 0 8px; font-size: 12px; font-weight: 700; }"
+                "PushButton#structureFilterLogicPill:hover { background: #BAE6FD; border-color: #38BDF8; }"
+            )
+            dark = (
+                "PushButton#structureFilterLogicPill {"
+                " background: #173448; border: 1px solid #2B5E80; border-radius: 6px;"
+                " color: #7DD3FC; padding: 0 8px; font-size: 12px; font-weight: 700; }"
+                "PushButton#structureFilterLogicPill:hover { background: #1E445E; border-color: #38BDF8; }"
+            )
+        else:
+            light = (
+                "PushButton#structureFilterLogicPill {"
+                " background: #FEF3C7; border: 1px solid #FCD34D; border-radius: 6px;"
+                " color: #B45309; padding: 0 8px; font-size: 12px; font-weight: 700; }"
+                "PushButton#structureFilterLogicPill:hover { background: #FDE68A; border-color: #F59E0B; }"
+            )
+            dark = (
+                "PushButton#structureFilterLogicPill {"
+                " background: #423215; border: 1px solid #7C5C24; border-radius: 6px;"
+                " color: #FCD34D; padding: 0 8px; font-size: 12px; font-weight: 700; }"
+                "PushButton#structureFilterLogicPill:hover { background: #54401B; border-color: #F59E0B; }"
+            )
+        setCustomStyleSheet(button, light, dark)
+
+    def _style_inline_add_button(self, button: ToolButton) -> None:
+        accent = themeColor().name()
+        light = (
+            "ToolButton#structureFilterInlineAdd {"
+            " background: transparent; border: 1px dashed #94A3B8; border-radius: 6px; padding: 0px; }"
+            f"ToolButton#structureFilterInlineAdd:hover {{ border-color: {accent}; background: rgba(15, 23, 42, 0.04); }}"
+        )
+        dark = (
+            "ToolButton#structureFilterInlineAdd {"
+            " background: transparent; border: 1px dashed #5B606A; border-radius: 6px; padding: 0px; }"
+            f"ToolButton#structureFilterInlineAdd:hover {{ border-color: {accent}; background: rgba(255, 255, 255, 0.06); }}"
+        )
+        setCustomStyleSheet(button, light, dark)
+
+    def _style_overflow_button(self, button: PushButton) -> None:
+        accent = themeColor().name()
+        light = (
+            "PushButton#structureFilterOverflowButton {"
+            " background: #E2E8F0; border: 1px solid #CBD5E1; border-radius: 6px;"
+            " color: #334155; padding: 0 7px; font-size: 12px; font-weight: 600; }"
+            f"PushButton#structureFilterOverflowButton:hover {{ border-color: {accent}; background: #CBD5E1; }}"
+        )
+        dark = (
+            "PushButton#structureFilterOverflowButton {"
+            " background: #363940; border: 1px solid #4E525A; border-radius: 6px;"
+            " color: #E2E8F0; padding: 0 7px; font-size: 12px; font-weight: 600; }"
+            f"PushButton#structureFilterOverflowButton:hover {{ border-color: {accent}; background: #434750; }}"
+        )
+        setCustomStyleSheet(button, light, dark)
+
     def _rebuild_chips(self) -> None:
         self._chip_revision += 1
         revision = self._chip_revision
-        # The overflow button is part of this layout and is deleted below.  Drop
-        # the Python reference before Qt processes deleteLater(), otherwise a
-        # queued resize callback can access an already-destroyed C++ object.
+        # Drop Python references to child widgets before deleteLater() so
+        # queued resize callbacks never access destroyed C++ objects.
         self._overflow_button = None
+        self._empty_entry = None
+        self.logic_button = None
+        self.logic_label = None
+        self.inline_add_button = None
+        self.inline_clear_button = None
         while self.chip_layout.count():
             item = self.chip_layout.takeAt(0)
             widget = item.widget()
@@ -1629,27 +2031,42 @@ class StructureFilterBar(QFrame):
                 widget.hide()
                 widget.deleteLater()
         self._chips.clear()
-        self.logic_label = None
-        if not self._spec.conditions:
-            filter_entry = PushButton(FluentIcon.SEARCH, self.tr("Filter conditions"), self.chip_view)
-            filter_entry.setFixedHeight(32)
-            filter_entry.clicked.connect(lambda: self.open_editor(None, add_if_empty=True))
-            self.chip_layout.addWidget(filter_entry)
-            self._empty_hint = None
-            self.chip_layout.addStretch(1)
-            self._refresh_theme()
-            return
         self._empty_hint = None
-        if len(self._spec.conditions) > 1:
-            text = self.tr("All of:") if self._spec.logic == FilterLogic.ALL else self.tr("Any of:")
-            self.logic_label = CaptionLabel(text, self.chip_view)
-            self.logic_label.setToolTip(
-                self.tr("Structures must match every enabled condition")
-                if self._spec.logic == FilterLogic.ALL
-                else self.tr("Structures may match any enabled condition")
+
+        if not self._spec.conditions:
+            filter_entry = PushButton(FluentIcon.SEARCH, self.tr("+ Add filter (Ctrl+F)"), self.chip_view)
+            filter_entry.setObjectName("structureFilterEmptyEntry")
+            filter_entry.setFixedHeight(28)
+            filter_entry.setIconSize(QSize(12, 12))
+            filter_entry.setCursor(Qt.CursorShape.PointingHandCursor)
+            filter_entry.clicked.connect(lambda: self.open_editor(None, add_if_empty=True))
+            self._style_empty_entry(filter_entry)
+            self._empty_entry = filter_entry
+            self.chip_layout.addWidget(filter_entry)
+            self.chip_layout.addStretch(1)
+            return
+
+        if len(self._spec.conditions) >= 2:
+            is_all = self._spec.logic == FilterLogic.ALL
+            text = self.tr("AND") if is_all else self.tr("OR")
+            logic_btn = PushButton(text, self.chip_view)
+            logic_btn.setObjectName("structureFilterLogicPill")
+            logic_btn.setFixedHeight(28)
+            logic_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            logic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            logic_btn.setToolTip(
+                self.tr("Match all conditions (AND) — click to switch to Any (OR)")
+                if is_all
+                else self.tr("Match any condition (OR) — click to switch to All (AND)")
             )
-            install_fluent_tooltip(self.logic_label)
-            self.chip_layout.addWidget(self.logic_label)
+            install_fluent_tooltip(logic_btn)
+            logic_btn.clicked.connect(self._toggle_logic)
+            self._style_logic_button(logic_btn, self._spec.logic)
+            logic_btn.setFixedWidth(max(36, logic_btn.fontMetrics().horizontalAdvance(text) + 14))
+            self.logic_button = logic_btn
+            self.logic_label = logic_btn
+            self.chip_layout.addWidget(logic_btn)
+
         for condition in self._spec.conditions:
             kind, value = self._condition_summary(condition)
             chip = FilterChip(
@@ -1663,6 +2080,32 @@ class StructureFilterBar(QFrame):
             chip.removeRequested.connect(self._remove_condition)
             self.chip_layout.addWidget(chip)
             self._chips.append(chip)
+
+        add_btn = ToolButton(FluentIcon.ADD, self.chip_view)
+        add_btn.setObjectName("structureFilterInlineAdd")
+        add_btn.setFixedSize(24, 28)
+        add_btn.setIconSize(QSize(11, 11))
+        add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        add_btn.setToolTip(self.tr("Add filter condition (Ctrl+F)"))
+        add_btn.setAccessibleName(self.tr("Add filter condition"))
+        install_fluent_tooltip(add_btn)
+        add_btn.clicked.connect(self.focus_quick_filter)
+        self._style_inline_add_button(add_btn)
+        self.inline_add_button = add_btn
+        self.chip_layout.addWidget(add_btn)
+
+        clear_btn = TransparentToolButton(FluentIcon.DELETE, self.chip_view)
+        clear_btn.setObjectName("structureFilterInlineClear")
+        clear_btn.setFixedSize(24, 28)
+        clear_btn.setIconSize(QSize(12, 12))
+        clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        clear_btn.setToolTip(self.tr("Clear all filter conditions"))
+        clear_btn.setAccessibleName(self.tr("Clear all filter conditions"))
+        install_fluent_tooltip(clear_btn)
+        clear_btn.clicked.connect(self._clear_all_conditions)
+        self.inline_clear_button = clear_btn
+        self.chip_layout.addWidget(clear_btn)
+
         self.chip_layout.addStretch(1)
         QTimer.singleShot(0, lambda: self._update_chip_overflow(revision))
 
@@ -1681,32 +2124,65 @@ class StructureFilterBar(QFrame):
             return
         if not self._chips:
             return
+        spacing = self.chip_layout.spacing()
         available = max(0, self.chip_view.width())
         if self.logic_label is not None:
-            available = max(0, available - self.logic_label.sizeHint().width() - self.chip_layout.spacing())
-        widths = [chip.sizeHint().width() + self.chip_layout.spacing() for chip in self._chips]
-        budget = available if sum(widths) <= available else max(0, available - 70)
+            available = max(0, available - self.logic_label.width() - spacing)
+        if self.inline_add_button is not None:
+            available = max(0, available - self.inline_add_button.width() - spacing)
+        if self.inline_clear_button is not None:
+            available = max(0, available - self.inline_clear_button.width() - spacing)
+
+        for chip in self._chips:
+            chip.set_max_chip_width(None)
+
+        raw_widths = [chip.sizeHint().width() for chip in self._chips]
+        total_width = sum(raw_widths) + spacing * max(0, len(raw_widths) - 1)
+        overflow_reserve = 38 + spacing
+        budget = available if total_width <= available else max(0, available - overflow_reserve)
+
         used = 0
         hidden = 0
-        for chip, width in zip(self._chips, widths):
-            visible = used + width <= budget
-            chip.setVisible(visible)
-            if visible:
-                used += width
+        visible_count = 0
+        for index, (chip, width) in enumerate(zip(self._chips, raw_widths)):
+            needed = width if visible_count == 0 else width + spacing
+            if used + needed <= budget:
+                chip.setVisible(True)
+                used += needed
+                visible_count += 1
+            elif index == 0 and self.chip_view.width() >= 120 and available >= 90:
+                max_first = max(72, available - (overflow_reserve if len(self._chips) > 1 else 0))
+                chip.set_max_chip_width(max_first)
+                chip.setVisible(True)
+                used += min(width, max_first)
+                visible_count += 1
             else:
+                chip.setVisible(False)
                 hidden += 1
+
         overflow = self._overflow_button
         if overflow is not None:
             self.chip_layout.removeWidget(overflow)
             overflow.hide()
             overflow.deleteLater()
             self._overflow_button = None
+
         if hidden:
-            overflow = PushButton(self.tr("+{count} conditions").format(count=hidden), self.chip_view)
-            overflow.setFixedHeight(30)
+            label = f"+{hidden}"
+            overflow = PushButton(label, self.chip_view)
+            overflow.setObjectName("structureFilterOverflowButton")
+            overflow.setFixedHeight(28)
+            overflow.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            overflow.setCursor(Qt.CursorShape.PointingHandCursor)
+            overflow.setToolTip(
+                self.tr("+{count} more conditions — click to edit").format(count=hidden)
+            )
+            install_fluent_tooltip(overflow)
             overflow.clicked.connect(lambda: self.open_editor(None))
+            self._style_overflow_button(overflow)
+            overflow.setFixedWidth(max(36, overflow.fontMetrics().horizontalAdvance(label) + 18))
             offset = 1 if self.logic_label is not None else 0
-            self.chip_layout.insertWidget(offset + max(0, len(self._chips) - hidden), overflow)
+            self.chip_layout.insertWidget(offset + visible_count, overflow)
             self._overflow_button = overflow
 
     def _show_result_details(self) -> None:
@@ -1747,78 +2223,147 @@ class StructureFilterBar(QFrame):
             )
         can_apply = self._result_current or not self._spec.is_empty()
         for icon, text, mode in actions:
-            action = Action(icon, text, triggered=lambda checked=False, mode=mode: self.applyRequested.emit(mode))
+            action = Action(icon, text, triggered=lambda checked=False, mode=mode: self._emit_apply_mode(mode))
             action.setEnabled(can_apply)
             menu.addAction(action)
         menu.addSeparator()
         clear = Action(
             FluentIcon.DELETE,
             self.tr("Clear current selection ({count:,})").format(count=self._selection_count),
-            triggered=lambda: self.applyRequested.emit("clear"),
+            triggered=lambda: self._emit_apply_mode("clear"),
         )
         clear.setEnabled(self._selection_count > 0)
         menu.addAction(clear)
         menu.exec(self.apply_button.mapToGlobal(QPoint(0, self.apply_button.height())))
 
-    def _refresh(self) -> None:
+    def _refresh_preview_tooltip(self) -> None:
         empty = self._spec.is_empty()
-        self.preview_button.setEnabled(not empty)
         if not empty:
-            preview_tip = ""
+            preview_tip = self.tr("Refresh preview")
         elif self._spec.enabled_conditions():
             preview_tip = self.tr("Fill in the filter conditions to preview matches")
         else:
             preview_tip = self.tr("Add a filter condition to preview matches")
         self.preview_button.setToolTip(preview_tip)
+
+    def _refresh(self) -> None:
+        empty = self._spec.is_empty()
+        self.preview_button.setEnabled(not empty)
+        self._refresh_preview_tooltip()
         if self._match_count is None:
             self.match_button.setText(self.tr("Matches —"))
             self.match_button.setToolTip(
-                self.tr("The number of matching structures appears here after Preview")
+                self.tr("Live match count updates automatically as you edit conditions")
             )
             self._refresh_match_style("idle")
+            self.match_button.setVisible(False)
+            self.match_button.adjustSize()
         elif self._result_current:
-            self.match_button.setText(
-                self.tr("Matches {count:,}").format(count=self._match_count)
-            )
-            self._refresh_match_style("current")
+            self.match_button.setVisible(True)
+            if self._match_count > 0:
+                self.match_button.setText(
+                    self.tr("● {matched:,} matches").format(matched=self._match_count)
+                )
+                self._refresh_match_style("current")
+            else:
+                self.match_button.setText(self.tr("0 matches"))
+                self._refresh_match_style("zero")
+            self.match_button.adjustSize()
         self._refresh_actions()
 
     def _refresh_actions(self) -> None:
-        enabled = self._result_current or not self._spec.is_empty() or self._selection_count > 0
-        self.apply_button.setEnabled(enabled)
-        self.apply_button.setToolTip(
-            ""
-            if enabled
-            else self.tr("Add a filter condition or select structures to apply a result")
-        )
+        has_query = not self._spec.is_empty()
+        if self._result_current and self._match_count is not None:
+            self.apply_button.setText(self.tr("Select ({count:,})").format(count=self._match_count))
+            primary_enabled = self._match_count > 0
+        else:
+            self.apply_button.setText(self.tr("Select matches"))
+            primary_enabled = has_query
+        menu_enabled = self._result_current or has_query or self._selection_count > 0
+        self.apply_button.setEnabled(primary_enabled)
+        self.apply_mode_button.setEnabled(menu_enabled)
+        if primary_enabled:
+            self.apply_button.setToolTip(self.tr("Replace current selection with matching structures"))
+        elif self._result_current and self._match_count == 0:
+            self.apply_button.setToolTip(self.tr("No structures match the current filter"))
+        else:
+            self.apply_button.setToolTip(
+                self.tr("Add a filter condition or select structures to apply a result")
+            )
+        self.apply_button.adjustSize()
+        self.apply_group.adjustSize()
 
     def _refresh_match_style(self, state: str) -> None:
-        dark = isDarkTheme()
-        styles = {
-            "current": ("#163c2b" if dark else "#f3fbf6", "#2d7650" if dark else "#b9d8c7", "#56c98c" if dark else "#18864f"),
-            "stale": ("#44341f" if dark else "#fff8ec", "#8a6938" if dark else "#e6c98c", "#f1b85b" if dark else "#9a650c"),
-            "error": ("#47282b" if dark else "#fff3f3", "#8d4c52" if dark else "#efb7bb", "#ff8a8a" if dark else "#b10e1e"),
-            "running": ("#26384a" if dark else "#f2f7fc", "#496a89" if dark else "#bfd3e6", "#8fc5f4" if dark else "#326b9b"),
-            "idle": ("#303030" if dark else "#ffffff", "#555555" if dark else "#d0d0d0", "#a6a6a6" if dark else "#707070"),
+        self._match_state = state
+        light_styles = {
+            "current": ("#ECFDF5", "#A7F3D0", "#047857", "#D1FAE5"),
+            "zero": ("#F1F5F9", "#CBD5E1", "#64748B", "#E2E8F0"),
+            "stale": ("#FFFBEB", "#FDE68A", "#B45309", "#FEF3C7"),
+            "error": ("#FEF2F2", "#FECACA", "#B91C1C", "#FEE2E2"),
+            "running": ("#EFF6FF", "#BFDBFE", "#1D4ED8", "#DBEAFE"),
+            "idle": ("#F1F5F9", "#CBD5E1", "#64748B", "#E2E8F0"),
         }
-        background, border, foreground = styles.get(state, styles["idle"])
-        self.match_button.setStyleSheet(
-            f"PushButton {{ background: {background}; border: 1px solid {border}; color: {foreground}; font-weight: 600; }}"
+        dark_styles = {
+            "current": ("#133529", "#256B50", "#56D4A1", "#184233"),
+            "zero": ("#2D2F34", "#4B4F58", "#9AA0AA", "#373A40"),
+            "stale": ("#423215", "#7C5C24", "#FCD34D", "#54401B"),
+            "error": ("#452226", "#8A3D44", "#FCA5A5", "#562B30"),
+            "running": ("#1E324B", "#3B6290", "#93C5FD", "#263F5E"),
+            "idle": ("#2D2F34", "#4B4F58", "#9AA0AA", "#373A40"),
+        }
+        l_bg, l_border, l_fg, l_hover = light_styles.get(state, light_styles["idle"])
+        d_bg, d_border, d_fg, d_hover = dark_styles.get(state, dark_styles["idle"])
+        light_qss = (
+            "PushButton#structureFilterMatchBadge {"
+            f" background: {l_bg}; border: 1px solid {l_border}; border-radius: 14px;"
+            f" color: {l_fg}; padding: 0 9px; font-size: 12px; font-weight: 600; }}"
+            f"PushButton#structureFilterMatchBadge:hover {{ background: {l_hover}; }}"
         )
+        dark_qss = (
+            "PushButton#structureFilterMatchBadge {"
+            f" background: {d_bg}; border: 1px solid {d_border}; border-radius: 14px;"
+            f" color: {d_fg}; padding: 0 9px; font-size: 12px; font-weight: 600; }}"
+            f"PushButton#structureFilterMatchBadge:hover {{ background: {d_hover}; }}"
+        )
+        setCustomStyleSheet(self.match_button, light_qss, dark_qss)
 
     def _refresh_theme(self) -> None:
-        """Refresh custom surfaces that are not styled by Fluent widgets."""
-        _, _, _, muted = _surface_colors()
-        if getattr(self, "_empty_hint", None) is not None:
-            self._empty_hint.setStyleSheet(f"color: {muted}; border: none;")
+        """Refresh custom capsule, pill, and popup surfaces on theme changes."""
+        dark = isDarkTheme()
+        capsule_bg = "#252526" if dark else "#F8FAFC"
+        capsule_border = "#454545" if dark else "#CBD5E1"
+        self.setStyleSheet(
+            "QFrame#structureFilterBar {"
+            f" background: {capsule_bg}; border: 1px solid {capsule_border}; border-radius: 8px; }}"
+        )
+        if self._empty_entry is not None:
+            self._style_empty_entry(self._empty_entry)
+        if self.logic_button is not None:
+            self._style_logic_button(self.logic_button, self._spec.logic)
+        if self.inline_add_button is not None:
+            self._style_inline_add_button(self.inline_add_button)
+        if self._overflow_button is not None:
+            self._style_overflow_button(self._overflow_button)
+        self._refresh_match_style(self._match_state)
         for chip in self._chips:
             chip._refresh_style()
         self._popup._refresh_style()
+
+    def eventFilter(self, watched, event):
+        if watched is getattr(self, "chip_view", None) and event.type() == QEvent.Type.Resize:
+            revision = self._chip_revision
+            QTimer.singleShot(0, lambda: self._update_chip_overflow(revision))
+        return super().eventFilter(watched, event)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         revision = self._chip_revision
         QTimer.singleShot(0, lambda: self._update_chip_overflow(revision))
+
+    def closeEvent(self, event):
+        self._bar_debounce.stop()
+        self._popup._debounce.stop()
+        super().closeEvent(event)
 
     def changeEvent(self, event):
         if event.type() in (QEvent.Type.LanguageChange, QEvent.Type.PaletteChange):

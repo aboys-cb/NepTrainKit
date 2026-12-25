@@ -455,19 +455,19 @@ def test_main_create_app_applies_startup_opengl_preference_before_qapplication()
 @pytest.mark.parametrize(
     ("raw_value", "expected"),
     [
-        ("CanvasMode.PYQTGRAPH", CanvasMode.PYQTGRAPH.value),
+        ("CanvasMode.PYQTGRAPH", CanvasMode.VISPY.value),
         ("CanvasMode.VISPY", CanvasMode.VISPY.value),
-        ("CanvasMode.AUTO", CanvasMode.AUTO.value),
+        ("CanvasMode.AUTO", CanvasMode.VISPY.value),
         ("  VISPY ", CanvasMode.VISPY.value),
-        ("Auto", CanvasMode.AUTO.value),
-        ("", CanvasMode.PYQTGRAPH.value),
-        ("corrupt-value", CanvasMode.PYQTGRAPH.value),
-        ("opengl", CanvasMode.PYQTGRAPH.value),
+        ("Auto", CanvasMode.VISPY.value),
+        ("", CanvasMode.VISPY.value),
+        ("corrupt-value", CanvasMode.VISPY.value),
+        ("opengl", CanvasMode.VISPY.value),
     ],
 )
 def test_settings_widget_normalizes_dirty_canvas_type_without_value_error(raw_value, expected):
     _ensure_app()
-    previous = Config.get("widget", "canvas_type", CanvasMode.AUTO.value)
+    previous = Config.get("widget", "canvas_type", CanvasMode.VISPY.value)
     try:
         Config.set("widget", "canvas_type", raw_value)
         fake_health = SimpleNamespace(
@@ -481,7 +481,8 @@ def test_settings_widget_normalizes_dirty_canvas_type_without_value_error(raw_va
         with patch.object(settings_module, "inspect_runtime_health", return_value=fake_health):
             widget = SettingsWidget(None)
         try:
-            assert widget.canvas_card.comboBox.currentText() == expected
+            assert not hasattr(widget, "canvas_card")
+            assert not hasattr(widget, "pg_size_card")
             assert Config.get("widget", "canvas_type") == expected
         finally:
             widget.close()
@@ -492,10 +493,10 @@ def test_settings_widget_normalizes_dirty_canvas_type_without_value_error(raw_va
 
 def test_src_has_zero_pyqtgraph_opengl_or_pyopengl_imports_and_pyproject_drops_pyopengl():
     forbidden_prefixes = (
-        "pyqtgraph.opengl",
+        "pyqtgraph",
         "OpenGL",
         "PyOpenGL",
-        "NepTrainKit.ui.canvas.pyqtgraph.structure",
+        "NepTrainKit.ui.canvas.pyqtgraph",
     )
     violations: list[str] = []
 
@@ -516,9 +517,10 @@ def test_src_has_zero_pyqtgraph_opengl_or_pyopengl_imports_and_pyproject_drops_p
                 if any(target == prefix or target.startswith(prefix + ".") for prefix in forbidden_prefixes):
                     violations.append(f"{rel}:{node.lineno}: forbidden import '{target}'")
 
-    assert not violations, "Forbidden OpenGL / pyqtgraph.opengl imports found:\n" + "\n".join(violations)
-    assert not (SRC_ROOT / "NepTrainKit" / "ui" / "canvas" / "pyqtgraph" / "structure.py").exists()
+    assert not violations, "Forbidden PyQtGraph / OpenGL imports found:\n" + "\n".join(violations)
+    assert not (SRC_ROOT / "NepTrainKit" / "ui" / "canvas" / "pyqtgraph").exists()
 
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     deps = pyproject["project"]["dependencies"]
     assert not any(dep.lower().startswith("pyopengl") for dep in deps)
+    assert not any(dep.lower().startswith("pyqtgraph") for dep in deps)

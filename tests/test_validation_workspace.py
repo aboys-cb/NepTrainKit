@@ -448,8 +448,6 @@ def test_eos_residual_and_source_group_switch_preserve_scope(scored, tmp_path, m
     from test_validation_framework import write_xyz
     from NepTrainKit.ui.views.validation_workspace import ValidationWorkspace
 
-    # The hover probe below maps a QPointF through PyQtGraph's scene.
-    monkeypatch.setattr("NepTrainKit.ui.canvas.curve_factory._normalize_canvas_type", lambda _: "pyqtgraph")
     groups = [eos_frames(), eos_frames(curvature=0.8)]
     for frames, label in zip(groups, ("first", "second")):
         for frame in frames:
@@ -1109,15 +1107,16 @@ def test_curve_values_align_measured_points_and_keep_distinct_model_ids(monkeypa
     from types import SimpleNamespace
     from PySide6.QtGui import QColor, QPen
     from PySide6.QtWidgets import QDialog, QTableWidget
-    import pyqtgraph as pg
+    from NepTrainKit.ui.canvas.qpainter.curve import QPainterCurvePlot
     from NepTrainKit.ui.views.model_library import RunDetailPanel
     from NepTrainKit.ui.widgets.validation_values import show_curve_values
 
     panel = RunDetailPanel()
     panel._groups = [("A", {"id": "A", "name": "First"}, []), ("B", {"id": "B", "name": "Second"}, [])]
+    plot = QPainterCurvePlot()
     curves = []
     def add(group, model, xs, ys, visible=True):
-        curve = pg.PlotDataItem(xs, ys, name="reference" if model is None else "same name", pen=QPen(QColor("blue")))
+        curve = plot.plot(xs, ys, name="reference" if model is None else "same name", pen=QPen(QColor("blue")))
         curve.setProperty("groupId", group)
         panel._register_curve(model, curve)
         curve.setVisible(visible)
@@ -1137,6 +1136,8 @@ def test_curve_values_align_measured_points_and_keep_distinct_model_ids(monkeypa
         return 0
     monkeypatch.setattr(QDialog, "exec", inspect)
     show_curve_values(panel, SimpleNamespace(axis_titles=("X", "ΔE (meV/atom)"), listDataItems=lambda: curves))
+    plot.close()
+    plot.deleteLater()
     panel.close()
     panel.deleteLater()
 

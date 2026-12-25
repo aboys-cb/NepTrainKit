@@ -81,19 +81,20 @@ def test_settings_normalizes_legacy_or_corrupt_canvas_type():
     from NepTrainKit.core.types import CanvasMode
 
     QApplication.instance() or QApplication([])
-    previous = Config.get("widget", "canvas_type", CanvasMode.AUTO.value)
+    previous = Config.get("widget", "canvas_type", CanvasMode.VISPY.value)
     try:
-        for raw, expected in (
-            ("CanvasMode.VISPY", CanvasMode.VISPY.value),
-            ("  AUTO  ", CanvasMode.AUTO.value),
-            ("corrupt-canvas-backend", CanvasMode.PYQTGRAPH.value),
+        for raw in (
+            "CanvasMode.VISPY",
+            "  AUTO  ",
+            "pyqtgraph",
+            "corrupt-canvas-backend",
         ):
             Config.set("widget", "canvas_type", raw)
             with patch.object(settings_module, "inspect_runtime_health", return_value=_report()):
                 widget = SettingsWidget(None)
             try:
-                assert widget.canvas_card.comboBox.currentText() == expected
-                assert Config.get("widget", "canvas_type") == expected
+                assert not hasattr(widget, "canvas_card")
+                assert Config.get("widget", "canvas_type") == CanvasMode.VISPY.value
             finally:
                 widget.close()
                 widget.deleteLater()

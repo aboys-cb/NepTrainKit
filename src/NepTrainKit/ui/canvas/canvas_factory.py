@@ -4,10 +4,113 @@
 from __future__ import annotations
 
 from loguru import logger
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from NepTrainKit.core.types import CanvasMode
+
+
+class ResultCanvasPlaceholder(QWidget):
+    """Lightweight read-only Qt fallback when the VisPy 2D scatter canvas cannot initialize."""
+
+    structureIndexChanged = Signal(int)
+    is_placeholder = True
+
+    def __init__(self, parent: QWidget | None = None, reason: str = "") -> None:
+        super().__init__(parent)
+        self.setObjectName("resultCanvasPlaceholder")
+        self.axes_list: list = []
+        self.current_axes = None
+        self.nep_result_data = None
+        self.structure_index = 0
+        self.draw_mode = False
+        self.tool_bar = None
+        self._search_highlight_indices: set[int] = set()
+        self.reason = str(reason or "").strip()
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(6)
+        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self.message_label = QLabel(
+            "2D scatter canvas is unavailable because OpenGL could not be initialized. "
+            "Enable 'Software OpenGL rendering' in Settings and restart.",
+            self,
+        )
+        self.message_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.message_label.setWordWrap(True)
+        self.message_label.setStyleSheet("border: none; background: transparent;")
+        layout.addWidget(self.message_label)
+
+        self.detail_label = QLabel(self)
+        self.detail_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.detail_label.setWordWrap(True)
+        self.detail_label.setStyleSheet(
+            "border: none; background: transparent; color: #64748b;"
+        )
+        if self.reason:
+            self.detail_label.setText(self.reason)
+        else:
+            self.detail_label.hide()
+        layout.addWidget(self.detail_label)
+
+    def init_axes(self, axes_num: int = 1, **_kwargs) -> None:
+        return None
+
+    def clear_axes(self) -> None:
+        return None
+
+    def set_nep_result_data(self, dataset) -> None:
+        self.nep_result_data = dataset
+
+    def plot_nep_result(self, **_kwargs) -> None:
+        return None
+
+    def plot_current_point(self, structure_index: int = 0) -> None:
+        self.structure_index = int(structure_index)
+
+    def set_search_highlight(self, indices) -> None:
+        self._search_highlight_indices = set(indices or ())
+
+    def apply_overlay_groups(self, *_args, **_kwargs) -> None:
+        return None
+
+    def set_view_layout(self, *_args, **_kwargs) -> None:
+        return None
+
+    def get_axes_dataset(self, _axes):
+        return None
+
+    def set_current_axes(self, axes) -> None:
+        self.current_axes = axes
+
+    def pan(self, *_args, **_kwargs) -> None:
+        return None
+
+    def auto_range(self, *_args, **_kwargs) -> None:
+        return None
+
+    def delete(self, *_args, **_kwargs) -> None:
+        return None
+
+    def revoke(self, *_args, **_kwargs) -> None:
+        return None
+
+    def undo_selection(self, *_args, **_kwargs) -> None:
+        return None
+
+    def pen(self, *_args, **_kwargs) -> None:
+        return None
+
+    def select_index(self, *_args, **_kwargs) -> None:
+        return None
+
+    def inverse_select(self, *_args, **_kwargs) -> None:
+        return None
+
+    def update_scatter_color(self, *_args, **_kwargs) -> None:
+        return None
 
 
 class StructurePlotPlaceholder(QWidget):
@@ -103,42 +206,17 @@ class StructurePlotPlaceholder(QWidget):
 
 
 def normalize_canvas_type(canvas_type: object) -> str:
-    """Normalize backend config values into canonical backend strings.
+    """Normalize legacy or current canvas config values into the unified backend.
 
-    Accepts :class:`CanvasMode` members, canonical backend names, and legacy
-    ``CanvasMode.<NAME>`` strings. Unknown or invalid values safely fall back
-    to :data:`CanvasMode.PYQTGRAPH`.
+    All 2D scatter and 3D structure canvases are unified on VisPy, so legacy
+    values such as ``"pyqtgraph"``, ``"auto"``, ``"CanvasMode.PYQTGRAPH"``,
+    ``None``, or unknown strings safely normalize to :data:`CanvasMode.VISPY`.
     """
-    if isinstance(canvas_type, CanvasMode):
-        return canvas_type.value
-    if canvas_type is None:
-        return CanvasMode.PYQTGRAPH.value
-    try:
-        text = str(canvas_type).strip().lower()
-    except Exception:
-        return CanvasMode.PYQTGRAPH.value
-    if not text:
-        return CanvasMode.PYQTGRAPH.value
-    if "." in text:
-        prefix, suffix = text.rsplit(".", 1)
-        if prefix == "canvasmode":
-            text = suffix.strip()
-    if text in {CanvasMode.AUTO.value, CanvasMode.AUTO.name.lower()}:
-        return CanvasMode.AUTO.value
-    if text in {CanvasMode.VISPY.value, CanvasMode.VISPY.name.lower()}:
-        return CanvasMode.VISPY.value
-    if text in {CanvasMode.PYQTGRAPH.value, CanvasMode.PYQTGRAPH.name.lower()}:
-        return CanvasMode.PYQTGRAPH.value
-    return CanvasMode.PYQTGRAPH.value
+    del canvas_type
+    return CanvasMode.VISPY.value
 
 
 _normalize_canvas_type = normalize_canvas_type
-
-
-def _create_pyqtgraph_result_canvas(parent: QWidget | None):
-    from NepTrainKit.ui.canvas.pyqtgraph import PyqtgraphCanvas
-
-    return PyqtgraphCanvas(parent)
 
 
 def _create_vispy_result_canvas(parent: QWidget | None):
@@ -146,6 +224,14 @@ def _create_vispy_result_canvas(parent: QWidget | None):
     from NepTrainKit.ui.canvas.vispy import VispyCanvas
 
     return VispyCanvas(parent=parent, bgcolor=palette.SURFACE)
+
+
+def _create_result_canvas_placeholder(
+    parent: QWidget | None,
+    *,
+    reason: str = "",
+) -> ResultCanvasPlaceholder:
+    return ResultCanvasPlaceholder(parent=parent, reason=reason)
 
 
 def _create_vispy_structure_plot(parent: QWidget | None):
@@ -162,23 +248,30 @@ def _create_structure_plot_placeholder(
     return StructurePlotPlaceholder(parent=parent, reason=reason)
 
 
-def create_result_canvas(canvas_type: object, parent: QWidget | None = None) -> tuple[object, bool]:
-    """Create result scatter canvas for selected backend.
+def create_result_canvas(
+    canvas_type: object = CanvasMode.VISPY,
+    parent: QWidget | None = None,
+) -> tuple[object, bool]:
+    """Create the unified VisPy 2D scatter canvas.
+
+    If VisPy cannot initialize (for example, when OpenGL is unavailable),
+    returns a lightweight read-only Qt placeholder widget and ``fallback=True``.
 
     Returns
     -------
     tuple[object, bool]
-        Canvas object and fallback flag (``True`` if vispy failed and
-        pyqtgraph was used instead).
-
+        Canvas object and fallback flag (``True`` if VisPy failed and the
+        read-only Qt placeholder was used instead).
     """
-    mode = normalize_canvas_type(canvas_type)
-    if mode == CanvasMode.VISPY.value:
-        try:
-            return _create_vispy_result_canvas(parent), False
-        except Exception:
-            return _create_pyqtgraph_result_canvas(parent), True
-    return _create_pyqtgraph_result_canvas(parent), False
+    normalize_canvas_type(canvas_type)
+    try:
+        return _create_vispy_result_canvas(parent), False
+    except Exception as exc:
+        logger.warning(
+            "VisPy result canvas failed to initialize; using read-only placeholder: {}",
+            exc,
+        )
+        return _create_result_canvas_placeholder(parent, reason=str(exc)), True
 
 
 def create_structure_plot(canvas_type: object, parent: QWidget | None = None) -> tuple[object, bool]:

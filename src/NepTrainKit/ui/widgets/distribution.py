@@ -61,7 +61,7 @@ class DistributionExplorerWidget(QWidget):
         self._field_specs: list[Any] = []
         self._field_by_key: dict[str, Any] = {}
         self._metric_by_key: dict[str, dict[str, Any]] = {}
-        self._canvas_type = str(canvas_type or Config.get("widget", "canvas_type", CanvasMode.PYQTGRAPH.value)).strip()
+        self._canvas_type = CanvasMode.VISPY.value
         self._plot_adapter, self._vispy_fallback_warned = create_distribution_plot_adapter(self._canvas_type, self)
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(4, 4, 4, 4)
@@ -400,12 +400,7 @@ class DistributionExplorerWidget(QWidget):
         self.fieldCombo.clear()
         self._field_specs = []
         self._field_by_key.clear()
-        if self._vispy_fallback_warned:
-            self.plotHintLabel.setText(
-                self.tr("Current canvas backend is vispy, but vispy plot failed to initialize; fallback to pyqtgraph.")
-            )
-        else:
-            self.plotHintLabel.setText("")
+        self.plotHintLabel.setText("")
 
         if self._data is None or not hasattr(self._data, "discover_atomic_numeric_fields"):
             self.statusLabel.setText(self.tr("Dataset does not support distribution analysis."))

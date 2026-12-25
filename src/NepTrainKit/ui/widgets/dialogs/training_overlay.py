@@ -66,12 +66,11 @@ class TrainingOverlayDialog(FramelessDialog):
         self._fade_in_started = False
         self._fade_in_anim: QPropertyAnimation | None = None
         self._pca_data = pca_data or {}
-        self._canvas_type = str(canvas_type or Config.get("widget", "canvas_type", CanvasMode.PYQTGRAPH.value)).strip()
+        self._canvas_type = CanvasMode.VISPY.value
         self._canvas_fallback_warned = False
         self._legend_labels: list = []
         self._overlay_result_data: _TrainingOverlayResultData | None = None
         self._canvas = None
-        self._RawAxis = None
         self._setup_ui()
         if pca_data:
             self._render_from_pca_data()
@@ -243,7 +242,7 @@ class TrainingOverlayDialog(FramelessDialog):
         root_layout.addWidget(canvas_host, 1)
         if fallback:
             self._plot_hint_label.setText(
-                self.tr("Current canvas backend is vispy, but vispy canvas failed to initialize; fallback to pyqtgraph.")
+                self.tr("VisPy scatter canvas failed to initialize; switched to read-only placeholder.")
             )
             self._canvas_fallback_warned = True
 
@@ -300,35 +299,6 @@ class TrainingOverlayDialog(FramelessDialog):
         root_layout.addLayout(bottom_layout)
         self.resize(760, 620)
 
-    def _is_pyqtgraph_canvas(self) -> bool:
-        """Return True only when the active canvas is an actual PyqtgraphCanvas instance."""
-        canvas = self._canvas
-        if canvas is None:
-            return False
-        pg_canvas_mod = sys.modules.get("NepTrainKit.ui.canvas.pyqtgraph.canvas")
-        pg_canvas_cls = getattr(pg_canvas_mod, "PyqtgraphCanvas", None) if pg_canvas_mod is not None else None
-        return pg_canvas_cls is not None and isinstance(canvas, pg_canvas_cls)
-
-    def _get_raw_axis_class(self):
-        """Lazily build the pyqtgraph AxisItem subclass only when pyqtgraph is active."""
-        if self._RawAxis is not None:
-            return self._RawAxis
-        import pyqtgraph as pg
-
-        class _RawAxis(pg.AxisItem):
-            def __init__(self, orientation, parent=None, font_size=11):
-                super().__init__(orientation, parent)
-                font = self.label.font()
-                font.setPointSize(font_size)
-                self.label.setFont(font)
-                self.enableAutoSIPrefix(False)
-
-            def tickStrings(self, values, scale, spacing):
-                return [f"{v:.6g}" for v in values]
-
-        self._RawAxis = _RawAxis
-        return self._RawAxis
-
     def _render_from_pca_data(self):
         """Render scatter plot from pre-computed PCA data."""
         import numpy as np
@@ -358,39 +328,7 @@ class TrainingOverlayDialog(FramelessDialog):
         if apply_groups is not None:
             apply_groups(loaded_ids, selected_ids)
 
-        # Apply custom axis font and ensure mouse interaction (pyqtgraph only)
-        self._apply_custom_axes()
         self._ensure_viewbox_interaction()
-
-    def _apply_custom_axes(self):
-        """Apply custom axis font (smaller, no SI scaling) to all plot axes.
-        Only affects pyqtgraph backend; vispy backend ignores this.
-        """
-        if not self._is_pyqtgraph_canvas():
-            return
-        axes_list = getattr(self._canvas, "axes_list", None)
-        if not axes_list:
-            return
-        pg_plots = [
-            plot
-            for plot in axes_list
-            if callable(getattr(plot, "getAxis", None)) and callable(getattr(plot, "setAxisItems", None))
-        ]
-        if not pg_plots:
-            return
-        RawAxis = self._get_raw_axis_class()
-        for plot in pg_plots:
-            old_bottom = plot.getAxis("bottom")
-            old_left = plot.getAxis("left")
-            bottom_label = str(getattr(old_bottom, "labelText", "") or "").strip()
-            left_label = str(getattr(old_left, "labelText", "") or "").strip()
-            bottom_axis = RawAxis("bottom")
-            left_axis = RawAxis("left")
-            plot.setAxisItems({"bottom": bottom_axis, "left": left_axis})
-            plot.setLabel("bottom", bottom_label)
-            plot.setLabel("left", left_label)
-            plot.getAxis("left").setWidth(70)
-            plot.getAxis("bottom").setHeight(50)
 
     def _ensure_viewbox_interaction(self):
         """Confirm ViewBox allows drag and wheel zoom."""
@@ -419,7 +357,7 @@ class TrainingOverlayDialog(FramelessDialog):
             view_box.setMenuEnabled(False)
 
     def _on_export_image(self):
-        """Export canvas as image (unified pyqtgraph / vispy)."""
+        """Export the overlay canvas as an image."""
         path = call_path_dialog(
             self,
             "Export Image",
@@ -430,11 +368,10 @@ class TrainingOverlayDialog(FramelessDialog):
         if not path:
             return
         try:
-            if self._canvas_fallback_warned:
-                # vispy backend: use built-in save()
-                self._canvas.save(path)
+            save_fn = getattr(self._canvas, "save", None)
+            if callable(save_fn):
+                save_fn(path)
             else:
-                # pyqtgraph backend: use QWidget.grab()
                 resolve_host = _resolve_factory_callable(
                     "resolve_canvas_host_widget",
                     resolve_canvas_host_widget,

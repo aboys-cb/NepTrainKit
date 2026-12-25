@@ -175,8 +175,8 @@ def test_training_overlay_vispy_mode_never_imports_pyqtgraph(monkeypatch):
     )
     try:
         assert blocked_calls == []
-        assert dlg._RawAxis is None
-        assert dlg._is_pyqtgraph_canvas() is False
+        assert not hasattr(dlg, "_RawAxis")
+        assert not hasattr(dlg, "_is_pyqtgraph_canvas")
         fake_canvas.init_axes.assert_called_once_with(1)
         fake_canvas.plot_nep_result.assert_called_once()
         assert fake_vispy_axis.view.camera.interactive is True
@@ -221,7 +221,6 @@ dlg = dialog_mod.TrainingOverlayDialog(
 )
 payload = {
     "pyqtgraph_loaded": any(m == "pyqtgraph" or m.startswith("pyqtgraph.") for m in sys.modules),
-    "raw_axis_created": dlg._RawAxis is not None,
 }
 dlg.close()
 print(json.dumps(payload))
@@ -250,48 +249,16 @@ print(json.dumps(payload))
     assert result.returncode == 0, f"stderr:\n{result.stderr}\nstdout:\n{result.stdout}"
     payload = json.loads(result.stdout.strip().splitlines()[-1])
     assert payload["pyqtgraph_loaded"] is False
-    assert payload["raw_axis_created"] is False
 
 
-def test_training_overlay_pyqtgraph_canvas_lazily_applies_raw_axes():
+def test_training_overlay_vispy_failure_falls_back_to_placeholder(monkeypatch):
     _ensure_qapp()
-    pg = importlib.import_module("pyqtgraph")
-    from NepTrainKit.ui.canvas.pyqtgraph import PyqtgraphCanvas
-
-    pca_data = {
-        "training_pca": np.array([[0.0, 0.0]], dtype=np.float32),
-        "current_pca": np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32),
-        "selected_current_indices": np.array([1], dtype=np.int32),
-    }
-
-    dlg = training_overlay_module.TrainingOverlayDialog(
-        parent=None,
-        pca_data=pca_data,
-        canvas_type="pyqtgraph",
-    )
-    try:
-        assert isinstance(dlg._canvas, PyqtgraphCanvas)
-        assert dlg._is_pyqtgraph_canvas() is True
-        assert dlg._RawAxis is not None
-        assert issubclass(dlg._RawAxis, pg.AxisItem)
-        assert len(dlg._canvas.axes_list) == 1
-        plot = dlg._canvas.axes_list[0]
-        assert isinstance(plot.getAxis("bottom"), dlg._RawAxis)
-        assert isinstance(plot.getAxis("left"), dlg._RawAxis)
-    finally:
-        dlg.close()
-        dlg.deleteLater()
-
-
-def test_training_overlay_vispy_fallback_to_pyqtgraph_applies_raw_axes(monkeypatch):
-    _ensure_qapp()
-    pg = importlib.import_module("pyqtgraph")
-    from NepTrainKit.ui.canvas.pyqtgraph import PyqtgraphCanvas
+    from NepTrainKit.ui.canvas.canvas_factory import ResultCanvasPlaceholder
 
     monkeypatch.setattr(
         training_overlay_module,
         "create_result_canvas",
-        lambda _canvas_type, parent=None: (PyqtgraphCanvas(parent), True),
+        lambda _canvas_type, parent=None: (ResultCanvasPlaceholder(parent, reason="no GL"), True),
     )
     pca_data = {
         "training_pca": np.array([[0.0, 0.0]], dtype=np.float32),
@@ -306,13 +273,8 @@ def test_training_overlay_vispy_fallback_to_pyqtgraph_applies_raw_axes(monkeypat
     )
     try:
         assert dlg._canvas_fallback_warned is True
-        assert "fallback to pyqtgraph" in dlg._plot_hint_label.text().lower()
-        assert dlg._is_pyqtgraph_canvas() is True
-        assert dlg._RawAxis is not None
-        assert issubclass(dlg._RawAxis, pg.AxisItem)
-        plot = dlg._canvas.axes_list[0]
-        assert isinstance(plot.getAxis("bottom"), dlg._RawAxis)
-        assert isinstance(plot.getAxis("left"), dlg._RawAxis)
+        assert "read-only placeholder" in dlg._plot_hint_label.text().lower()
+        assert isinstance(dlg._canvas, ResultCanvasPlaceholder)
     finally:
         dlg.close()
         dlg.deleteLater()

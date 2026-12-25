@@ -67,16 +67,17 @@ def _collect_imports(file_path: Path) -> set[str]:
 
 def test_legacy_2d_backend_files_removed_and_no_forbidden_imports():
     removed = [
+        SRC_CANVAS / "pyqtgraph",
+        SRC_CANVAS / "pyqtgraph" / "canvas.py",
         SRC_CANVAS / "pyqtgraph" / "curve.py",
         SRC_CANVAS / "pyqtgraph" / "distribution.py",
         SRC_CANVAS / "vispy" / "curve.py",
         SRC_CANVAS / "vispy" / "distribution.py",
     ]
     for path in removed:
-        assert not path.exists(), f"Legacy 2D backend file should be deleted: {path}"
+        assert not path.exists(), f"Legacy backend path should be deleted: {path}"
 
     preserved = [
-        SRC_CANVAS / "pyqtgraph" / "canvas.py",
         SRC_CANVAS / "vispy" / "canvas.py",
         SRC_CANVAS / "vispy" / "structure.py",
         SRC_CANVAS / "vispy" / "fast_scatter.py",
@@ -114,7 +115,7 @@ def test_factories_always_return_qpainter_backends():
     finally:
         Config.set("widget", "canvas_type", previous)
 
-    for mode in (CanvasMode.AUTO, CanvasMode.VISPY, CanvasMode.PYQTGRAPH, "unknown"):
+    for mode in (CanvasMode.VISPY, "auto", "pyqtgraph", "unknown"):
         adapter, fallback = create_distribution_plot_adapter(mode, None)
         assert isinstance(adapter, QPainterDistributionPlot)
         assert fallback is False
@@ -462,9 +463,21 @@ def test_distribution_plot_histogram_curves_modes_selection_hover_and_export(tmp
     assert _non_background_pixel_count(widget) > 300
 
     # Shift-drag selects a range of bins.
+    # Use direct QMouseEvent delivery so QTest does not leave ShiftModifier
+    # latched in Qt's global keyboard-modifier state for subsequent tests.
     p_start = widget._data_to_pixel(0.6, 5.0, rect).toPoint()
     p_end = widget._data_to_pixel(2.6, 5.0, rect).toPoint()
-    QTest.mousePress(widget, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier, pos=p_start)
+    QApplication.sendEvent(
+        widget,
+        QMouseEvent(
+            QEvent.Type.MouseButtonPress,
+            QPointF(p_start),
+            QPointF(widget.mapToGlobal(p_start)),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.ShiftModifier,
+        ),
+    )
     QApplication.sendEvent(
         widget,
         QMouseEvent(
@@ -476,7 +489,17 @@ def test_distribution_plot_histogram_curves_modes_selection_hover_and_export(tmp
             Qt.KeyboardModifier.ShiftModifier,
         ),
     )
-    QTest.mouseRelease(widget, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier, pos=p_end)
+    QApplication.sendEvent(
+        widget,
+        QMouseEvent(
+            QEvent.Type.MouseButtonRelease,
+            QPointF(p_end),
+            QPointF(widget.mapToGlobal(p_end)),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.ShiftModifier,
+        ),
+    )
     assert len(ranges) == 1
     assert ranges[0][2] == [0, 1, 2]
     assert plot.selected_bins == {0, 1, 2}

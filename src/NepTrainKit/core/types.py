@@ -72,10 +72,8 @@ def parse_forces_mode(value, fallback: ForcesMode = ForcesMode.Raw) -> ForcesMod
     return fallback
 
 class CanvasMode(StrEnum):
-    """Preferred canvas backend for visualisation."""
-    AUTO = "auto"
+    """Canvas backend for OpenGL visualisation (unified on VisPy)."""
     VISPY = "vispy"
-    PYQTGRAPH = "pyqtgraph"
 
 class SearchType(StrEnum):
     """Structure search attribute family."""

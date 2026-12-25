@@ -73,17 +73,9 @@ def test_settings_widget_hides_removed_vispy_thumbnail_controls():
     assert not hasattr(widget, "vispy_thumbnail_limit_card")
 
 
-def test_canvas_setting_broadcasts_live_backend_change():
+def test_settings_widget_hides_removed_canvas_backend_and_pg_controls():
     _app()
-    previous = Config.get("widget", "canvas_type", CanvasMode.AUTO.value)
-    try:
-        widget = SettingsWidget(None)
-        emitted = []
-        widget.canvasModeChanged.connect(emitted.append)
-
-        widget._on_canvas_mode_changed(CanvasMode.VISPY.value)
-
-        assert Config.get("widget", "canvas_type") == CanvasMode.VISPY.value
-        assert emitted == [CanvasMode.VISPY.value]
-    finally:
-        Config.set("widget", "canvas_type", previous)
+    widget = SettingsWidget(None)
+    assert not hasattr(widget, "canvas_card")
+    assert not hasattr(widget, "pg_size_card")
+    assert not hasattr(widget, "canvasModeChanged")

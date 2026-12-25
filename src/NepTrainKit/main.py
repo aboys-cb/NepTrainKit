@@ -217,16 +217,10 @@ class NepTrainKitMainWindow(FluentWindow):
         self.make_data_workspace = MakeDataWorkspace(self)
         self.make_data_interface = self.make_data_workspace.primary_editor
         self.setting_interface = SettingsWidget(self)
-        self.setting_interface.canvasModeChanged.connect(
-            self.show_nep_interface.graph_widget.apply_canvas_mode
-        )
         from NepTrainKit.ui.pages.data_manager import ValidationPage
         self.validation_page = ValidationPage(self)
         self.data_manager_interface = DataManagerWidget(
             self, validation_page=self.validation_page
-        )
-        self.setting_interface.canvasModeChanged.connect(
-            self.validation_page.apply_canvas_mode
         )
         self.show_nep_interface.modelRegistryChanged.connect(
             self.data_manager_interface.registry_changed

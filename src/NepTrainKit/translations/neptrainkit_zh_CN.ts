@@ -17716,6 +17716,11 @@ Done {done}    Pending {pending}    Failed {failed}    Unsupported {unsupported}
         <source>Ward residual: {matched} matched, {valid} calculable, {skipped} skipped.</source>
         <translation>Ward 残差：命中 {matched} 帧，可计算 {valid} 帧，跳过 {skipped} 帧。</translation>
     </message>
+    <message>
+        <location filename="../ui/views/nep.py" line="242" />
+        <source>Failed to initialize result canvas; the current canvas was kept.</source>
+        <translation>初始化结果画布失败，已保留当前画布。</translation>
+    </message>
 </context>
 <context>
     <name>NepTrainKitMainWindow</name>
@@ -22913,6 +22918,11 @@ Dataset SHA-256: {data}</source>
         <location filename="../ui/messages.py" line="579" />
         <source>Failed to load sampling draft workflow cards.</source>
         <translation>加载采样草稿工作流卡片失败。</translation>
+    </message>
+    <message>
+        <location filename="../ui/messages.py" line="431" />
+        <source>VisPy 3D structure canvas failed to initialize; switched to read-only placeholder. Try enabling Software OpenGL rendering in Settings.</source>
+        <translation>VisPy 三维结构画布初始化失败，已切换为只读占位视图。可尝试在设置中开启软件 OpenGL 渲染后重启。</translation>
     </message>
 </context>
 <context>
@@ -28649,6 +28659,11 @@ Elapsed: {elapsed:.1f} ms</source>
         <location filename="../ui/widgets/dialog.py" line="2123" />
         <source>Selected: {count}</source>
         <translation>已选择：{count}</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/dialogs/training_overlay.py" line="245" />
+        <source>VisPy scatter canvas failed to initialize; switched to read-only placeholder.</source>
+        <translation>VisPy 散点画布初始化失败，已切换为只读占位视图。</translation>
     </message>
 </context>
 <context>

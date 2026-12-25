@@ -45,10 +45,6 @@ from NepTrainKit.core.energy_shift import (
     suggest_group_patterns,
 )
 
-AUTO_VISPY_POINT_THRESHOLD = 100000
-AUTO_VISPY_THRESHOLD_OPTION = "auto_vispy_total_point_threshold"
-LARGE_DATASET_CANVAS_PROMPTED_OPTION = "large_dataset_canvas_prompted"
-AUTO_VISPY_NOTICE_SHOWN_OPTION = "auto_vispy_notice_shown"
 SPARSE_BACKGROUND_THRESHOLD = 2000
 
 
@@ -63,7 +59,7 @@ class NepResultPlotWidget(QWidget):
     Attributes
     ----------
     canvas : object
-        Active plotting canvas for the NEP results (PyqtgraphCanvas or VispyCanvas).
+        Active plotting canvas for the NEP results (VispyCanvas or placeholder).
     tool_bar : NepDisplayGraphicsToolBar
         Toolbar whose actions manipulate the canvas and underlying dataset.
     """
@@ -85,14 +81,12 @@ class NepResultPlotWidget(QWidget):
         # self.setRenderHint(QPainter.Antialiasing, False)
         self._layout = QHBoxLayout(self)
         self.setLayout(self._layout)
-        canvas_type = Config.get("widget", "canvas_type", CanvasMode.AUTO)
 
         self.last_figure_num = None
         self._canvas_fallback_warned = False
         self._vispy_unavailable = False
-        self._large_dataset_vispy_override = None
         self._overlay_dialog_refs: list[TrainingOverlayDialog] = []
-        self.swith_canvas(canvas_type)
+        self.swith_canvas(CanvasMode.VISPY)
 
     @staticmethod
     def _canvas_mode_value(canvas_type: object) -> str:
@@ -215,13 +209,13 @@ class NepResultPlotWidget(QWidget):
         except (AttributeError, RuntimeError):
             pass
 
-    def swith_canvas(self, canvas_type: CanvasMode = "pyqtgraph", dataset=None, preserve_state=False) -> bool:
-        """Instantiate the requested plotting backend and attach it to the layout.
+    def swith_canvas(self, canvas_type: CanvasMode = CanvasMode.VISPY, dataset=None, preserve_state=False) -> bool:
+        """Instantiate the unified VisPy plotting canvas and attach it to the layout.
 
         Parameters
         ----------
-        canvas_type : CanvasMode, default=CanvasMode.PYQTGRAPH
-            Backend identifier used to select between the supported canvases.
+        canvas_type : CanvasMode, default=CanvasMode.VISPY
+            Retained for call-site compatibility; normalized to VisPy.
         """
         old_canvas = getattr(self, "canvas", None)
         old_host = getattr(self, "_canvas_host_widget", None)
@@ -230,7 +224,7 @@ class NepResultPlotWidget(QWidget):
         candidate = None
         candidate_host = None
         try:
-            candidate, fallback = create_result_canvas(canvas_type, self)
+            candidate, fallback = create_result_canvas(requested_mode, self)
             candidate_host = resolve_canvas_host_widget(candidate)
             if dataset is not None:
                 candidate.init_axes(len(dataset.datasets))
@@ -245,7 +239,7 @@ class NepResultPlotWidget(QWidget):
             logger.exception("Failed to prepare replacement result canvas")
             self._dispose_canvas(candidate, candidate_host)
             MessageManager.send_warning_message(
-                self.tr("Failed to switch canvas backend; the current canvas was kept.")
+                self.tr("Failed to initialize result canvas; the current canvas was kept.")
             )
             return False
 
@@ -261,12 +255,12 @@ class NepResultPlotWidget(QWidget):
         self.canvas = candidate
         self._canvas_host_widget = candidate_host
         self._layout.addWidget(candidate_host)
-        self._canvas_type = CanvasMode.PYQTGRAPH.value if fallback or requested_mode == CanvasMode.AUTO.value else requested_mode
+        self._canvas_type = CanvasMode.VISPY.value
         if fallback:
             self._vispy_unavailable = True
         if fallback and not self._canvas_fallback_warned:
             MessageManager.send_warning_message(
-                "Current canvas backend is vispy, but vispy canvas failed to initialize; fallback to pyqtgraph."
+                "VisPy 2D scatter canvas failed to initialize; switched to read-only placeholder. Try enabling Software OpenGL rendering in Settings."
             )
             self._canvas_fallback_warned = True
         self._connect_canvas_toolbar(self.canvas)
@@ -574,7 +568,7 @@ class NepResultPlotWidget(QWidget):
                     overlay_dialog = TrainingOverlayDialog(
                         parent=None,
                         pca_data=pca_data,
-                        canvas_type=str(Config.get("widget", "canvas_type", CanvasMode.PYQTGRAPH.value)),
+                        canvas_type=CanvasMode.VISPY.value,
                     )
                     overlay_refs = getattr(self, "_overlay_dialog_refs", None)
                     if overlay_refs is None:
@@ -1122,81 +1116,10 @@ class NepResultPlotWidget(QWidget):
         """Return the total number of points rendered across all result plots."""
         return sum(cls._plot_point_count(item) for item in getattr(dataset, "datasets", []) or [])
 
-    @staticmethod
-    def _auto_vispy_threshold() -> int:
-        threshold = Config.getint("widget", AUTO_VISPY_THRESHOLD_OPTION, AUTO_VISPY_POINT_THRESHOLD)
-        if threshold is None or threshold <= 0:
-            return AUTO_VISPY_POINT_THRESHOLD
-        return threshold
-
-    def _confirm_large_dataset_vispy_switch(self, point_count: int) -> bool:
-        """Offer a one-time VisPy switch when PyQtGraph was explicitly selected."""
-        if Config.getboolean("widget", LARGE_DATASET_CANVAS_PROMPTED_OPTION, False):
-            return False
-        Config.set("widget", LARGE_DATASET_CANVAS_PROMPTED_OPTION, True)
-        parent = self._parent if isinstance(self._parent, QWidget) else self
-        box = MessageBox(
-            self.tr("Large plot detected"),
-            self.tr(
-                "This result contains {point_count:,} plotted points. "
-                "PyQtGraph may become less responsive at this size. Switch this result view to VisPy?"
-            ).format(point_count=point_count),
-            parent,
-        )
-        box.yesButton.setText(self.tr("Switch to VisPy"))
-        box.cancelButton.setText(self.tr("Keep PyQtGraph"))
-        box.setClosableOnMaskClicked(True)
-        return bool(box.exec())
-
-    def _show_auto_vispy_notice_once(self, point_count: int) -> None:
-        if Config.getboolean("widget", AUTO_VISPY_NOTICE_SHOWN_OPTION, False):
-            return
-        Config.set("widget", AUTO_VISPY_NOTICE_SHOWN_OPTION, True)
-        MessageManager.send_info_message(
-            self.tr(
-                "Large result ({point_count:,} plotted points): switched to VisPy to keep the plot responsive."
-            ).format(point_count=point_count)
-        )
-
-    def _desired_canvas_type_for_dataset(self, dataset) -> str:
-        """Resolve the active canvas backend for this dataset and user setting."""
-        configured = self._canvas_mode_value(Config.get("widget", "canvas_type", CanvasMode.AUTO))
-        if (
-            configured == CanvasMode.PYQTGRAPH.value
-            and getattr(self, "_large_dataset_vispy_override", None) is dataset
-            and not getattr(self, "_vispy_unavailable", False)
-        ):
-            return CanvasMode.VISPY.value
-        if configured == CanvasMode.VISPY.value and getattr(self, "_vispy_unavailable", False):
-            return CanvasMode.PYQTGRAPH.value
-        if configured != CanvasMode.AUTO.value:
-            return configured
-
-        if getattr(self, "_vispy_unavailable", False):
-            return CanvasMode.PYQTGRAPH.value
-
-        if self._total_plot_point_count(dataset) >= self._auto_vispy_threshold():
-            return CanvasMode.VISPY.value
-        return CanvasMode.PYQTGRAPH.value
-
     def apply_canvas_mode(self, canvas_type: object) -> bool:
-        """Apply a settings change immediately to the currently displayed result."""
-        self._large_dataset_vispy_override = None
-        configured = self._canvas_mode_value(canvas_type)
-        dataset = getattr(getattr(self, "canvas", None), "nep_result_data", None)
-        if dataset is None:
-            desired = CanvasMode.PYQTGRAPH.value if configured == CanvasMode.AUTO.value else configured
-            if getattr(self, "_canvas_type", None) == desired:
-                return False
-            return self.swith_canvas(desired)
-
-        desired = self._desired_canvas_type_for_dataset(dataset)
-        if getattr(self, "_canvas_type", None) == desired:
-            return False
-        switched = self.swith_canvas(desired, dataset=dataset, preserve_state=True)
-        if switched and configured == CanvasMode.AUTO.value and self._canvas_type == CanvasMode.VISPY.value:
-            self._show_auto_vispy_notice_once(self._total_plot_point_count(dataset))
-        return switched
+        """No-op retained for compatibility; result plots are unified on VisPy."""
+        del canvas_type
+        return False
 
     def set_dataset(self, dataset):
         """Attach a NEP result dataset to the canvas and refresh the plots.
@@ -1206,26 +1129,6 @@ class NepResultPlotWidget(QWidget):
         dataset : Any
             Loaded NEP result container exposing descriptors and structures.
         """
-        configured = self._canvas_mode_value(Config.get("widget", "canvas_type", CanvasMode.AUTO))
-        point_count = self._total_plot_point_count(dataset)
-        desired_canvas_type = self._desired_canvas_type_for_dataset(dataset)
-        if (
-            configured == CanvasMode.PYQTGRAPH.value
-            and desired_canvas_type == CanvasMode.PYQTGRAPH.value
-            and not getattr(self, "_vispy_unavailable", False)
-            and point_count >= self._auto_vispy_threshold()
-            and self._confirm_large_dataset_vispy_switch(point_count)
-        ):
-            self._large_dataset_vispy_override = dataset
-            desired_canvas_type = CanvasMode.VISPY.value
-
-        if getattr(self, "_canvas_type", None) != desired_canvas_type:
-            switched = self.swith_canvas(desired_canvas_type, dataset=dataset, preserve_state=True)
-            if switched:
-                if configured == CanvasMode.AUTO.value and self._canvas_type == CanvasMode.VISPY.value:
-                    self._show_auto_vispy_notice_once(point_count)
-                return
-
         if self.last_figure_num != len(dataset.datasets):
             self.canvas.init_axes(len(dataset.datasets))
             self.last_figure_num = len(dataset.datasets)

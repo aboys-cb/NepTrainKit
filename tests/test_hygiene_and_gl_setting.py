@@ -129,13 +129,13 @@ def test_settings_widget_opengl_software_switch_persists_and_links_with_gl_probe
             assert Config.getboolean("widget", "opengl_software", False) is False
             assert gl_probe._resolve_software_opengl_preference() is False
 
-            # Confirm placement in the Plot/Canvas group right next to canvas_card.
+            # Confirm placement in the Plot/Canvas group and removal of legacy PyQtGraph cards.
             assert card.parent() is widget.plot_group
-            assert widget.canvas_card.parent() is widget.plot_group
+            assert not hasattr(widget, "canvas_card")
+            assert not hasattr(widget, "pg_size_card")
             plot_cards = getattr(widget.plot_group.cardLayout, "_ExpandLayout__widgets", [])
-            assert widget.canvas_card in plot_cards
             assert card in plot_cards
-            assert plot_cards.index(card) == plot_cards.index(widget.canvas_card) + 1
+            assert plot_cards.index(card) == 0
 
             # Toggle ON via switch button and verify persistence + gl_probe linkage.
             card.switchButton.toggleChecked()

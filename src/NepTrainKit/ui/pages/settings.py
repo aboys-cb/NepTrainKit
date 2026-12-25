@@ -35,7 +35,6 @@ from NepTrainKit.ui.widgets import MyComboBoxSettingCard, DoubleSpinBoxSettingCa
 from NepTrainKit.ui.widgets import ColorSettingCard
 from NepTrainKit.core.types import (
     ForcesMode,
-    CanvasMode,
     NepBackend,
     get_configured_nep_backend,
     DataPrecision,
@@ -66,8 +65,6 @@ class SettingsWidget(ScrollArea):
     parent : QWidget
         Parent container that hosts the settings page.
     """
-
-    canvasModeChanged = Signal(str)
 
     def __init__(self,parent):
         """Initialise setting groups, cards, and default values.
@@ -117,23 +114,11 @@ class SettingsWidget(ScrollArea):
             default=default_forces,
             parent=self.personal_group
         )
-        raw_canvas_type = Config.get("widget", "canvas_type", str(CanvasMode.AUTO.value))
-        canvas_type = normalize_canvas_type(raw_canvas_type)
-        canvas_mode = CanvasMode(canvas_type)
-        if str(raw_canvas_type).strip() != canvas_type:
-            Config.set("widget", "canvas_type", canvas_type)
-
-        self.canvas_card = MyComboBoxSettingCard(
-            OptionsConfigItem("canvas", "canvas", canvas_mode, OptionsValidator(CanvasMode), EnumSerializer(CanvasMode)),
-            FluentIcon.BRUSH,
-            self.tr('Canvas Engine'),
-            self.tr("Choose GPU with vispy"),
-            texts=[
-                mode.value for mode in CanvasMode
-            ],
-            default=canvas_type,
-            parent=self.personal_group
-        )
+        raw_canvas_type = Config.get("widget", "canvas_type", None)
+        if raw_canvas_type is not None:
+            canvas_type = normalize_canvas_type(raw_canvas_type)
+            if str(raw_canvas_type).strip() != canvas_type:
+                Config.set("widget", "canvas_type", canvas_type)
 
         opengl_software = bool(Config.getboolean("widget", "opengl_software", False))
         self.opengl_software_card = SwitchSettingCard(
@@ -355,7 +340,6 @@ class SettingsWidget(ScrollArea):
         current_color = Config.get("plot", "current_color", palette.PLOT_CURRENT)
         structure_bg_color = Config.get("widget", "structure_bg_color", "#FFFFFF")
         structure_lattice_color = Config.get("widget", "structure_lattice_color", "#000000")
-        pg_size = Config.getint("widget", "pg_marker_size", 7) or 7
         vispy_size = Config.getint("widget", "vispy_marker_size", 6) or 6
         vispy_aa = Config.getfloat("widget", "vispy_marker_antialias", 0.5) or 0.5
         current_size = Config.getint("plot", "current_marker_size", 20) or 20
@@ -384,15 +368,6 @@ class SettingsWidget(ScrollArea):
         )
         self.face_alpha_card.setRange(0, 255)
         self.face_alpha_card.setValue(float(face_alpha))
-
-        self.pg_size_card = DoubleSpinBoxSettingCard(
-            FluentIcon.ALBUM,
-            self.tr('PyQtGraph scatter size'),
-            self.tr('Marker size for PyQtGraph canvas'),
-            self.plot_group
-        )
-        self.pg_size_card.setRange(1, 100)
-        self.pg_size_card.setValue(float(pg_size))
 
         self.vispy_size_card = DoubleSpinBoxSettingCard(
             FluentIcon.ALBUM,
@@ -547,13 +522,11 @@ class SettingsWidget(ScrollArea):
 
         self.expand_layout.addWidget(self.personal_group)
         # add plot setting cards into group before adding to layout
-        self.plot_group.addSettingCard(self.canvas_card)
         self.plot_group.addSettingCard(self.opengl_software_card)
         self.plot_group.addSettingCard(self.optimization_forces_card)
         self.plot_group.addSettingCard(self.edge_color_card)
         self.plot_group.addSettingCard(self.face_color_card)
         self.plot_group.addSettingCard(self.face_alpha_card)
-        self.plot_group.addSettingCard(self.pg_size_card)
         self.plot_group.addSettingCard(self.vispy_size_card)
         self.plot_group.addSettingCard(self.vispy_aa_card)
         self.plot_group.addSettingCard(self.selected_color_card)
@@ -579,7 +552,6 @@ class SettingsWidget(ScrollArea):
         None
             Hooks persist user choices into the ``Config`` store.
         """
-        self.canvas_card.optionChanged.connect(self._on_canvas_mode_changed)
         self.opengl_software_card.checkedChanged.connect(
             lambda state: Config.set("widget", "opengl_software", state)
         )
@@ -619,7 +591,6 @@ class SettingsWidget(ScrollArea):
         self.face_color_card.colorChanged.connect(lambda v: (Config.set("plot", "marker_face_color", v), refresh_styles()))
         self.face_alpha_card.valueChanged.connect(lambda v: (Config.set("plot", "marker_face_alpha", int(v)), refresh_styles()))
 
-        self.pg_size_card.valueChanged.connect(lambda v: Config.set("widget", "pg_marker_size", int(v)))
         self.vispy_size_card.valueChanged.connect(lambda v: Config.set("widget", "vispy_marker_size", int(v)))
         self.vispy_aa_card.valueChanged.connect(lambda v: Config.set("widget", "vispy_marker_antialias", float(v)))
         self.structure_bg_color_card.colorChanged.connect(lambda v: Config.set("widget", "structure_bg_color", v))
@@ -807,12 +778,6 @@ class SettingsWidget(ScrollArea):
             self.tr("Freed {size}").format(size=_format_bytes(done["bytes"]))
         )
         self.refresh_library_usage()
-
-    def _on_canvas_mode_changed(self, option: str) -> None:
-        """Persist and broadcast canvas changes for live result-view switching."""
-        normalized = normalize_canvas_type(option)
-        Config.set("widget", "canvas_type", normalized)
-        self.canvasModeChanged.emit(normalized)
 
     def _on_language_changed(self, index: int) -> None:
         """Persist the selected UI language."""

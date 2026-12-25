@@ -98,7 +98,8 @@ _RUNTIME_TEXT_REPLACEMENTS = (
     ("If official NEP .out files already exist, keep a complete set of energy, force, virial, and stress or mforce outputs in the dataset directory.", "如果已有官方 NEP .out 文件，请在数据集目录中保留完整的 energy、force、virial，以及 stress 或 mforce 输出。"),
     ("The calculation will continue on CPU. ", "本次计算将继续使用 CPU。"),
     ("To enable CUDA, install a Linux CPU+CUDA nep-adapters wheel with a compatible NVIDIA driver.", "如需启用 CUDA，请在 Linux 上安装包含 CPU 和 CUDA 后端的 nep-adapters wheel，并使用兼容的 NVIDIA 驱动。"),
-    ("Current canvas backend is vispy, but vispy canvas failed to initialize; fallback to pyqtgraph.", "当前画布后端是 vispy，但 vispy 画布初始化失败；已回退到 pyqtgraph。"),
+    ("VisPy 2D scatter canvas failed to initialize; switched to read-only placeholder. Try enabling Software OpenGL rendering in Settings.", "VisPy 二维散点画布初始化失败，已切换为只读占位视图。可尝试在设置中开启软件 OpenGL 渲染后重启。"),
+    ("VisPy 3D structure canvas failed to initialize; switched to read-only placeholder. Try enabling Software OpenGL rendering in Settings.", "VisPy 三维结构画布初始化失败，已切换为只读占位视图。可尝试在设置中开启软件 OpenGL 渲染后重启。"),
     ("No data selected!", "未选择数据！"),
     ("NEP data has not been loaded yet!", "尚未加载 NEP 数据！"),
     ("No active structures to summarise.", "没有可汇总的有效结构。"),
@@ -429,7 +430,7 @@ def _runtime_message_catalog() -> None:
     )
     QCoreApplication.translate(
         "RuntimeMessage",
-        "Current canvas backend is vispy, but vispy structure canvas failed to initialize; fallback to pyqtgraph.",
+        "VisPy 3D structure canvas failed to initialize; switched to read-only placeholder. Try enabling Software OpenGL rendering in Settings.",
     )
     for text, _replacement in (
         *_RUNTIME_PREFIX_REPLACEMENTS,

@@ -498,209 +498,26 @@ class TestNepResultPlotWidgetShiftEnergyBaseline(unittest.TestCase):
 
 
 class TestNepResultPlotWidgetCanvasFactory(unittest.TestCase):
-    def _set_canvas_config(self, canvas_type, threshold=50):
-        previous_canvas = Config.get("widget", "canvas_type", CanvasMode.PYQTGRAPH.value)
-        threshold_option = nep_view_module.AUTO_VISPY_THRESHOLD_OPTION
-        previous_threshold = Config.get("widget", threshold_option, None)
-        self.addCleanup(lambda: Config.set("widget", "canvas_type", previous_canvas))
-        if previous_threshold is None:
-            self.addCleanup(lambda: Config.delete("widget", threshold_option))
-        else:
-            self.addCleanup(lambda: Config.set("widget", threshold_option, previous_threshold))
-        Config.set("widget", "canvas_type", canvas_type)
-        Config.set("widget", threshold_option, threshold)
-
-    @staticmethod
-    def _plot_dataset(points):
-        return SimpleNamespace(datasets=[SimpleNamespace(x=np.zeros(points, dtype=np.float32))])
-
-    def test_auto_canvas_prefers_pyqtgraph_below_threshold(self):
-        self._set_canvas_config(CanvasMode.AUTO.value, threshold=50)
+    def test_apply_canvas_mode_is_noop_when_unified_on_vispy(self):
         widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
-        widget._vispy_unavailable = False
+        self.assertFalse(nep_view_module.NepResultPlotWidget.apply_canvas_mode(widget, CanvasMode.VISPY.value))
 
-        canvas_type = nep_view_module.NepResultPlotWidget._desired_canvas_type_for_dataset(
-            widget, self._plot_dataset(49)
-        )
-
-        self.assertEqual(canvas_type, CanvasMode.PYQTGRAPH.value)
-
-    def test_auto_canvas_prefers_vispy_at_threshold(self):
-        self._set_canvas_config(CanvasMode.AUTO.value, threshold=50)
+    def test_set_dataset_plots_directly_on_vispy_canvas(self):
         widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
-        widget._vispy_unavailable = False
-
-        canvas_type = nep_view_module.NepResultPlotWidget._desired_canvas_type_for_dataset(
-            widget, self._plot_dataset(50)
-        )
-
-        self.assertEqual(canvas_type, CanvasMode.VISPY.value)
-
-    def test_auto_canvas_uses_total_points_across_result_plots(self):
-        self._set_canvas_config(CanvasMode.AUTO.value, threshold=50)
-        widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
-        widget._vispy_unavailable = False
-        dataset = SimpleNamespace(
-            datasets=[
-                SimpleNamespace(x=np.zeros(30, dtype=np.float32)),
-                SimpleNamespace(x=np.zeros(30, dtype=np.float32)),
-            ]
-        )
-
-        canvas_type = nep_view_module.NepResultPlotWidget._desired_canvas_type_for_dataset(widget, dataset)
-
-        self.assertEqual(canvas_type, CanvasMode.VISPY.value)
-
-    def test_manual_canvas_setting_overrides_auto_threshold(self):
-        self._set_canvas_config(CanvasMode.PYQTGRAPH.value, threshold=50)
-        widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
-        widget._vispy_unavailable = False
-
-        canvas_type = nep_view_module.NepResultPlotWidget._desired_canvas_type_for_dataset(
-            widget, self._plot_dataset(5000)
-        )
-
-        self.assertEqual(canvas_type, CanvasMode.PYQTGRAPH.value)
-
-    def test_manual_vispy_uses_pyqtgraph_when_vispy_unavailable(self):
-        self._set_canvas_config(CanvasMode.VISPY.value, threshold=50)
-        widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
-        widget._vispy_unavailable = True
-
-        canvas_type = nep_view_module.NepResultPlotWidget._desired_canvas_type_for_dataset(
-            widget, self._plot_dataset(5000)
-        )
-
-        self.assertEqual(canvas_type, CanvasMode.PYQTGRAPH.value)
-
-    def test_auto_canvas_uses_pyqtgraph_when_vispy_unavailable(self):
-        self._set_canvas_config(CanvasMode.AUTO.value, threshold=50)
-        widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
-        widget._vispy_unavailable = True
-
-        canvas_type = nep_view_module.NepResultPlotWidget._desired_canvas_type_for_dataset(
-            widget, self._plot_dataset(5000)
-        )
-
-        self.assertEqual(canvas_type, CanvasMode.PYQTGRAPH.value)
-
-    def test_set_dataset_switches_canvas_before_plotting(self):
-        widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
-        widget._canvas_type = CanvasMode.PYQTGRAPH.value
         widget.last_figure_num = 1
-        new_canvas = SimpleNamespace(
+        widget.canvas = SimpleNamespace(
             init_axes=MagicMock(),
             set_nep_result_data=MagicMock(),
             plot_nep_result=MagicMock(),
         )
         dataset = SimpleNamespace(datasets=[object(), object()])
 
-        def switch_canvas(canvas_type, *, dataset, preserve_state):
-            widget._canvas_type = canvas_type
-            widget.canvas = new_canvas
-            new_canvas.init_axes(len(dataset.datasets))
-            new_canvas.set_nep_result_data(dataset)
-            new_canvas.plot_nep_result(preserve_selection=preserve_state)
-            return True
+        nep_view_module.NepResultPlotWidget.set_dataset(widget, dataset)
 
-        widget.swith_canvas = MagicMock(side_effect=switch_canvas)
-
-        with patch.object(
-            nep_view_module.NepResultPlotWidget,
-            "_desired_canvas_type_for_dataset",
-            return_value=CanvasMode.VISPY.value,
-        ):
-            nep_view_module.NepResultPlotWidget.set_dataset(widget, dataset)
-
-        widget.swith_canvas.assert_called_once_with(
-            CanvasMode.VISPY.value,
-            dataset=dataset,
-            preserve_state=True,
-        )
-        new_canvas.init_axes.assert_called_once_with(2)
-        new_canvas.set_nep_result_data.assert_called_once_with(dataset)
-        new_canvas.plot_nep_result.assert_called_once_with(preserve_selection=True)
-
-    def test_manual_pyqtgraph_can_accept_one_time_large_result_switch(self):
-        self._set_canvas_config(CanvasMode.PYQTGRAPH.value, threshold=50)
-        widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
-        widget._canvas_type = CanvasMode.PYQTGRAPH.value
-        widget._vispy_unavailable = False
-        widget.last_figure_num = 1
-        widget.canvas = SimpleNamespace(nep_result_data=None)
-        dataset = self._plot_dataset(50)
-        widget.swith_canvas = MagicMock(return_value=True)
-
-        with patch.object(widget, "_confirm_large_dataset_vispy_switch", return_value=True) as confirm_mock:
-            nep_view_module.NepResultPlotWidget.set_dataset(widget, dataset)
-
-        confirm_mock.assert_called_once_with(50)
-        widget.swith_canvas.assert_called_once_with(
-            CanvasMode.VISPY.value,
-            dataset=dataset,
-            preserve_state=True,
-        )
-
-    def test_large_result_switch_prompt_is_only_shown_once(self):
-        option = nep_view_module.LARGE_DATASET_CANVAS_PROMPTED_OPTION
-        previous = Config.get("widget", option, None)
-        self.addCleanup(
-            lambda: Config.delete("widget", option)
-            if previous is None
-            else Config.set("widget", option, previous)
-        )
-        Config.delete("widget", option)
-        widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
-        widget._parent = None
-        box = SimpleNamespace(
-            yesButton=SimpleNamespace(setText=MagicMock()),
-            cancelButton=SimpleNamespace(setText=MagicMock()),
-            setClosableOnMaskClicked=MagicMock(),
-            exec=MagicMock(return_value=True),
-        )
-
-        with patch.object(nep_view_module, "MessageBox", return_value=box) as message_box:
-            first = nep_view_module.NepResultPlotWidget._confirm_large_dataset_vispy_switch(widget, 100000)
-            second = nep_view_module.NepResultPlotWidget._confirm_large_dataset_vispy_switch(widget, 100000)
-
-        self.assertTrue(first)
-        self.assertFalse(second)
-        message_box.assert_called_once()
-
-    def test_auto_switch_notice_is_only_sent_once(self):
-        option = nep_view_module.AUTO_VISPY_NOTICE_SHOWN_OPTION
-        previous = Config.get("widget", option, None)
-        self.addCleanup(
-            lambda: Config.delete("widget", option)
-            if previous is None
-            else Config.set("widget", option, previous)
-        )
-        Config.delete("widget", option)
-        widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
-
-        with patch.object(nep_view_module.MessageManager, "send_info_message") as info_mock:
-            nep_view_module.NepResultPlotWidget._show_auto_vispy_notice_once(widget, 100000)
-            nep_view_module.NepResultPlotWidget._show_auto_vispy_notice_once(widget, 100000)
-
-        info_mock.assert_called_once()
-
-    def test_apply_canvas_mode_hot_switches_loaded_dataset(self):
-        self._set_canvas_config(CanvasMode.VISPY.value, threshold=50)
-        dataset = self._plot_dataset(10)
-        widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
-        widget._canvas_type = CanvasMode.PYQTGRAPH.value
-        widget._vispy_unavailable = False
-        widget.canvas = SimpleNamespace(nep_result_data=dataset)
-        widget.swith_canvas = MagicMock(return_value=True)
-
-        switched = nep_view_module.NepResultPlotWidget.apply_canvas_mode(widget, CanvasMode.VISPY.value)
-
-        self.assertTrue(switched)
-        widget.swith_canvas.assert_called_once_with(
-            CanvasMode.VISPY.value,
-            dataset=dataset,
-            preserve_state=True,
-        )
+        widget.canvas.init_axes.assert_called_once_with(2)
+        widget.canvas.set_nep_result_data.assert_called_once_with(dataset)
+        widget.canvas.plot_nep_result.assert_called_once_with()
+        self.assertEqual(widget.last_figure_num, 2)
 
     def test_failed_prepared_switch_keeps_existing_canvas(self):
         widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
@@ -746,7 +563,7 @@ class TestNepResultPlotWidgetCanvasFactory(unittest.TestCase):
             nep_view_module.NepResultPlotWidget.swith_canvas(widget, "pyqtgraph")
 
         self.assertIs(widget.canvas, canvas_obj)
-        create_mock.assert_called_once_with("pyqtgraph", widget)
+        create_mock.assert_called_once_with("vispy", widget)
         resolve_mock.assert_called_once_with(canvas_obj)
         widget._layout.addWidget.assert_called_once_with(host_widget)
 
@@ -768,7 +585,7 @@ class TestNepResultPlotWidgetCanvasFactory(unittest.TestCase):
             nep_view_module.NepResultPlotWidget.swith_canvas(widget, "vispy")
 
         warn_mock.assert_called_once_with(
-            "Current canvas backend is vispy, but vispy canvas failed to initialize; fallback to pyqtgraph."
+            "VisPy 2D scatter canvas failed to initialize; switched to read-only placeholder. Try enabling Software OpenGL rendering in Settings."
         )
         self.assertTrue(widget._canvas_fallback_warned)
 
@@ -803,7 +620,7 @@ class TestTrainingOverlayDialog(unittest.TestCase):
         ) as resolve_mock:
             dlg = dialog_module.TrainingOverlayDialog(parent=None, pca_data=pca_data, canvas_type="pyqtgraph")
 
-        create_mock.assert_called_once_with("pyqtgraph", dlg)
+        create_mock.assert_called_once_with("vispy", dlg)
         resolve_mock.assert_called_once_with(fake_canvas)
         fake_canvas.init_axes.assert_called_once_with(1)
         fake_canvas.plot_nep_result.assert_called_once()
@@ -836,7 +653,7 @@ class TestTrainingOverlayDialog(unittest.TestCase):
         ):
             dlg = dialog_module.TrainingOverlayDialog(parent=None, pca_data={}, canvas_type="vispy")
 
-        self.assertIn("fallback to pyqtgraph", dlg._plot_hint_label.text().lower())
+        self.assertIn("read-only placeholder", dlg._plot_hint_label.text().lower())
 
 
 class _SparseBoxControl:

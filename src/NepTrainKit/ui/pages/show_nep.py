@@ -408,8 +408,7 @@ class ShowNepWidget(QWidget):
 
         self.struct_widget = QWidget(self)
         self.struct_widget_layout = QGridLayout(self.struct_widget)
-        canvas_type = Config.get("widget", "canvas_type", str(CanvasMode.PYQTGRAPH.value))
-        self.show_struct_widget, fallback = create_structure_plot(canvas_type, self.struct_widget)
+        self.show_struct_widget, fallback = create_structure_plot(CanvasMode.VISPY, self.struct_widget)
         struct_host = resolve_canvas_host_widget(self.show_struct_widget)
         struct_host.setStyleSheet(
             f"background-color: {palette.SURFACE}; "
@@ -418,7 +417,7 @@ class ShowNepWidget(QWidget):
         self.struct_widget_layout.addWidget(struct_host, 1, 0, 1, 1)
         if fallback and not self._structure_canvas_fallback_warned:
             MessageManager.send_warning_message(
-                "Current canvas backend is vispy, but vispy structure canvas failed to initialize; fallback to pyqtgraph."
+                "VisPy 3D structure canvas failed to initialize; switched to read-only placeholder. Try enabling Software OpenGL rendering in Settings."
             )
             self._structure_canvas_fallback_warned = True
         self.structure_toolbar = StructureToolBar(self.struct_widget)

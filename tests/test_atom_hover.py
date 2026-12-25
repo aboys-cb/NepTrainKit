@@ -217,7 +217,7 @@ def test_hover_filter_ignores_events_during_python_teardown(app):
     host.close()
 
 
-@pytest.mark.parametrize("backend", ["vispy", "pyqtgraph"])
+@pytest.mark.parametrize("backend", ["vispy"])
 def test_structure_views_pick_the_front_atom(app, backend):
     try:
         view, fallback = canvas_factory.create_structure_plot(backend, None)

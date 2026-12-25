@@ -661,9 +661,6 @@ class RunDetailPanel(QWidget):
         benchmark, entries = self._args
         if self.plot is not None:
             self.plot.clear()
-            plot_item = getattr(self.plot, "plotItem", None)
-            if plot_item is not None and getattr(plot_item, "legend", None) is not None:
-                plot_item.legend.clear()
         self.offset_checkbox.setVisible(bool(benchmark) and benchmark["protocol"] == "eos")
         if not benchmark:
             self.title_label.setText(self.tr("Click a cell to see its details"))
@@ -1015,7 +1012,7 @@ class RunDetailPanel(QWidget):
                 pen = QPen(curve.opts["pen"]) if curve.property("auxiliary") or curve.property("fixedStyle") else self._series_pen(key)
                 pen.setColor(color)
                 curve.setPen(pen)
-            if curve.opts["symbol"] is not None and hasattr(curve, "setSymbolBrush"):
+            if curve.opts["symbol"] is not None:
                 curve.setSymbolBrush(color)
                 if curve.opts["symbolPen"] is not None:
                     curve.setSymbolPen(color)
@@ -1070,8 +1067,7 @@ class RunDetailPanel(QWidget):
 
     def _configure_subplot(self, plot):
         plot.viewport().installEventFilter(self)
-        if hasattr(plot, "getViewBox"):
-            plot.getViewBox().state["wheelScaleFactor"] = -0.03
+        plot.getViewBox().state["wheelScaleFactor"] = -0.03
 
     def eventFilter(self, obj, event):
         if obj is self.plot_pane and event.type() == QEvent.Type.Resize and self._adaptive_layout:
@@ -1159,12 +1155,7 @@ class RunDetailPanel(QWidget):
 
     @staticmethod
     def _reset_plot_view(plot):
-        if hasattr(plot, "fit"):
-            plot.fit()
-            return
-        view = plot.getViewBox()
-        view.enableAutoRange(x=True, y=True)
-        view.updateAutoRange()
+        plot.fit()
 
     def _plot_efv(self, _benchmark: dict, runs: list[tuple[int, str, dict]]) -> None:
         xlabel = self.tr("Reference energy (eV/atom)")

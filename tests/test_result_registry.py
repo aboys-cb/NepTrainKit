@@ -208,3 +208,114 @@ def test_headless_dump_load_in_isolated_subprocess_does_not_import_ui(tmp_path):
     assert payload["qtgui_loaded"] is False
     assert payload["qtwidgets_loaded"] is False
     assert payload["src_rc_loaded"] is False
+
+
+def test_nep_model_type_loader_is_stateless_and_thread_safe(monkeypatch, tmp_path: Path):
+    import threading
+
+    dir_t0 = tmp_path / "type0"
+    dir_t3 = tmp_path / "type3"
+    dir_t0.mkdir()
+    dir_t3.mkdir()
+    (dir_t0 / "nep.txt").write_text("nep4 1 Fe\n", encoding="utf-8")
+    (dir_t3 / "nep.txt").write_text("nep4_temperature 1 Fe\n", encoding="utf-8")
+    xyz_t0 = dir_t0 / "train.xyz"
+    xyz_t3 = dir_t3 / "train.xyz"
+    xyz_t0.write_text("1\n\nFe 0 0 0\n", encoding="utf-8")
+    xyz_t3.write_text("1\n\nFe 0 0 0\n", encoding="utf-8")
+
+    loader = result_registry.NepModelTypeLoader(
+        "nep_train",
+        {0, 3},
+        result_registry.NepTrainResultData,
+    )
+    assert not hasattr(loader, "model_type")
+
+    recorded: list[tuple[str, int]] = []
+    lock = threading.Lock()
+
+    def fake_from_path(path_str: str, *, model_type=None, **_kwargs):
+        with lock:
+            recorded.append((path_str, model_type))
+        return SimpleNamespace(path=path_str, model_type=model_type)
+
+    monkeypatch.setattr(result_registry.NepTrainResultData, "from_path", staticmethod(fake_from_path))
+
+    # Direct load() without prior matches() still resolves the right model_type.
+    direct = loader.load(xyz_t3)
+    assert direct.model_type == 3
+    assert not hasattr(loader, "model_type")
+
+    # Concurrent matches() + load() on the shared singleton must never cross-contaminate.
+    barrier = threading.Barrier(4)
+    mismatches: list[tuple[str, int, int]] = []
+
+    def worker(target: Path, expected_type: int) -> None:
+        barrier.wait()
+        for _ in range(40):
+            assert loader.matches(target) is True
+            inst = loader.load(target)
+            if inst.model_type != expected_type:
+                mismatches.append((str(target), expected_type, inst.model_type))
+
+    threads = [
+        threading.Thread(target=worker, args=(xyz_t0, 0)),
+        threading.Thread(target=worker, args=(xyz_t3, 3)),
+        threading.Thread(target=worker, args=(xyz_t0, 0)),
+        threading.Thread(target=worker, args=(xyz_t3, 3)),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert mismatches == []
+
+
+def test_is_deepmd_path_bounds_depth_and_skips_ignored_dirs(tmp_path: Path):
+    from NepTrainKit.core.io.deepmd import is_deepmd_path
+
+    # Nonexistent or file path -> False
+    assert is_deepmd_path(tmp_path / "missing") is False
+    regular_file = tmp_path / "train.xyz"
+    regular_file.write_text("1\n\nFe 0 0 0\n", encoding="utf-8")
+    assert is_deepmd_path(regular_file) is False
+
+    # Depth 0
+    root0 = tmp_path / "depth0"
+    root0.mkdir()
+    (root0 / "type.raw").write_text("0\n", encoding="utf-8")
+    assert is_deepmd_path(root0) is True
+
+    # Depth 2 (typical DeepMD multi-system layout: root/data/case/type.raw)
+    root2 = tmp_path / "depth2"
+    (root2 / "data" / "case").mkdir(parents=True)
+    (root2 / "data" / "case" / "type.raw").write_text("0\n", encoding="utf-8")
+    assert is_deepmd_path(root2) is True
+
+    # Depth 4 (within default bound)
+    root4 = tmp_path / "depth4"
+    (root4 / "a" / "b" / "c" / "d").mkdir(parents=True)
+    (root4 / "a" / "b" / "c" / "d" / "type.raw").write_text("0\n", encoding="utf-8")
+    assert is_deepmd_path(root4) is True
+
+    # Depth 5 (exceeds default max_depth=4 -> bounded, returns False)
+    root5 = tmp_path / "depth5"
+    (root5 / "a" / "b" / "c" / "d" / "e").mkdir(parents=True)
+    (root5 / "a" / "b" / "c" / "d" / "e" / "type.raw").write_text("0\n", encoding="utf-8")
+    assert is_deepmd_path(root5) is False
+
+    # Ignored directories (.git, hidden, __pycache__, node_modules) are skipped
+    ignored = tmp_path / "ignored"
+    for skip_dir in (".git", ".hidden", "__pycache__", "node_modules"):
+        (ignored / skip_dir).mkdir(parents=True)
+        (ignored / skip_dir / "type.raw").write_text("0\n", encoding="utf-8")
+    assert is_deepmd_path(ignored) is False
+
+    # Symlink cycles do not hang or match through symlinked directories
+    sym_root = tmp_path / "sym_cycle"
+    sym_root.mkdir()
+    try:
+        (sym_root / "loop").symlink_to(sym_root, target_is_directory=True)
+    except OSError:
+        pass
+    assert is_deepmd_path(sym_root) is False

@@ -1,9 +1,9 @@
 """Architecture boundary ratchet tests for ``NepTrainKit.core``.
 
-These guardrails keep the headless core package free of UI and QtGui/QtWidgets
-dependencies, freeze the legacy ``PySide6.QtCore`` allowlist to its remaining
-files, and verify in isolated subprocesses that importing headless core/CLI
-modules never pulls in ``PySide6.QtGui``, ``PySide6.QtWidgets``, or
+These guardrails keep the headless core package 100% free of UI and PySide6
+dependencies (including ``PySide6.QtCore``), and verify in isolated
+subprocesses that importing headless core/CLI/MCP modules never pulls in
+``PySide6.QtCore``, ``PySide6.QtGui``, ``PySide6.QtWidgets``, or
 ``NepTrainKit.src_rc``.
 """
 
@@ -30,13 +30,8 @@ FORBIDDEN_IMPORT_PREFIXES = (
     "PySide6.QtWidgets",
 )
 
-# Frozen ratchet allowlist: only this single legacy file may still import
-# PySide6.QtCore. Adding another file must fail CI immediately.
-ALLOWED_CORE_QTCORE_FILES = frozenset(
-    {
-        "core/io/base.py",
-    }
-)
+# Zero PySide6 imports are allowed anywhere in NepTrainKit.core.
+ALLOWED_CORE_QTCORE_FILES = frozenset()
 
 HEADLESS_IMPORT_TARGETS = (
     "NepTrainKit.core.types",
@@ -44,6 +39,9 @@ HEADLESS_IMPORT_TARGETS = (
     "NepTrainKit.core.audit.engine",
     "NepTrainKit.core.validation.cli",
     "NepTrainKit.core.workflow",
+    "NepTrainKit.core.io.base",
+    "NepTrainKit.core.io.nep",
+    "NepTrainKit.mcp_server",
 )
 
 
@@ -185,6 +183,7 @@ def test_headless_core_imports_do_not_load_qt_gui_or_src_rc(module_name: str, tm
         "import importlib, json, sys\n"
         f"importlib.import_module({module_name!r})\n"
         "payload = {\n"
+        "    'qtcore': 'PySide6.QtCore' in sys.modules,\n"
         "    'qtgui': 'PySide6.QtGui' in sys.modules,\n"
         "    'qtwidgets': 'PySide6.QtWidgets' in sys.modules,\n"
         "    'src_rc': 'NepTrainKit.src_rc' in sys.modules,\n"
@@ -207,6 +206,7 @@ def test_headless_core_imports_do_not_load_qt_gui_or_src_rc(module_name: str, tm
         f"stderr:\n{result.stderr}\nstdout:\n{result.stdout}"
     )
     payload = json.loads(result.stdout.strip().splitlines()[-1])
+    assert payload["qtcore"] is False, f"{module_name} unexpectedly loaded PySide6.QtCore"
     assert payload["qtgui"] is False, f"{module_name} unexpectedly loaded PySide6.QtGui"
     assert payload["qtwidgets"] is False, f"{module_name} unexpectedly loaded PySide6.QtWidgets"
     assert payload["src_rc"] is False, f"{module_name} unexpectedly loaded NepTrainKit.src_rc"

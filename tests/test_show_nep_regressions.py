@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from NepTrainKit.config import Config
 from NepTrainKit.core.io import NepTrainResultData
-from NepTrainKit.core.io.base import NepPlotData, ResultData, StructureData, StructureSyncRule
+from NepTrainKit.core.io.base import NepPlotData, ResultData, SignalHook, StructureData, StructureSyncRule
 from NepTrainKit.core.io.importers import ase_atoms_to_structure
 from NepTrainKit.core.search import StructureFilterEngine
 from NepTrainKit.core.types import FilterField, SearchType, StructureFilterCondition, StructureFilterSpec, TextMatchMode
@@ -69,32 +69,31 @@ class LoadHarness(show_nep.ShowNepWidget):
         pass
 
 
-class GatedResult(QObject):
-    loadFinishedSignal = Signal()
-    predictionStatusSignal = Signal(str)
-
-    def __init__(self, *, succeeds=True, released=False):
-        super().__init__()
+class GatedResult:
+    def __init__(self, *, succeeds=True, released=False, status_message=None):
+        self.loadFinishedSignal = SignalHook()
+        self.predictionStatusSignal = SignalHook()
+        self.updateInfoSignal = SignalHook()
         self.load_flag = False
         self.succeeds = succeeds
+        self.status_message = status_message
+        self.load_thread_id = None
         self.started = threading.Event()
         self.release = threading.Event()
         self.cancelled = threading.Event()
         if released:
             self.release.set()
 
-    move_to_load_thread = ResultData.move_to_load_thread
-    _restore_load_thread_affinity = ResultData._restore_load_thread_affinity
-
     def request_cancel(self):
         self.cancelled.set()
 
-    @Slot()
     def load(self):
+        self.load_thread_id = threading.get_ident()
         self.started.set()
+        if self.status_message is not None:
+            self.predictionStatusSignal.emit(self.status_message)
         self.release.wait(3)
         self.load_flag = self.succeeds and not self.cancelled.is_set()
-        self._restore_load_thread_affinity()
         self.loadFinishedSignal.emit()
 
 
@@ -105,6 +104,8 @@ class LoadTip(QObject):
         super().__init__()
         self.closed = False
         self.success = False
+        self.contents = []
+        self.content_thread_ids = []
 
     def close(self):
         self.closed = True
@@ -112,6 +113,10 @@ class LoadTip(QObject):
 
     def setState(self, value):
         self.success = value
+
+    def setContent(self, message):
+        self.contents.append(message)
+        self.content_thread_ids.append(threading.get_ident())
 
 
 def pump_until(predicate):
@@ -123,11 +128,15 @@ def pump_until(predicate):
 
 
 def test_cancel_is_nonblocking_and_only_latest_load_publishes():
+    main_tid = threading.get_ident()
     viewer = LoadHarness()
     old = viewer.nep_result_data
-    first, skipped, latest = GatedResult(), GatedResult(released=True), GatedResult(released=True)
+    first = GatedResult()
+    skipped = GatedResult(released=True)
+    latest = GatedResult(released=True, status_message="Running NEP prediction: 1/2 structures")
     tips = [LoadTip() for _ in range(3)]
     published = []
+    publish_tids = []
     timer = QTimer()
     ticks = []
     timer.timeout.connect(lambda: ticks.append(1))
@@ -135,7 +144,13 @@ def test_cancel_is_nonblocking_and_only_latest_load_publishes():
         viewer._start_result_load(first, tips[0], (lambda: published.append(first),))
         pump_until(first.started.is_set)
         viewer._queue_after_load(lambda: viewer._start_result_load(skipped, tips[1], ()))
-        viewer._queue_after_load(lambda: viewer._start_result_load(latest, tips[2], (lambda: published.append(latest),)))
+        viewer._queue_after_load(
+            lambda: viewer._start_result_load(
+                latest,
+                tips[2],
+                (lambda: (published.append(latest), publish_tids.append(threading.get_ident())),),
+            )
+        )
         assert first.cancelled.is_set()
         assert not first.release.is_set()
         assert viewer.nep_result_data is old
@@ -146,14 +161,47 @@ def test_cancel_is_nonblocking_and_only_latest_load_publishes():
         pump_until(lambda: viewer._load_relay is None)
         assert not skipped.started.is_set()
         assert published == [latest]
+        assert publish_tids == [main_tid]
         assert viewer.nep_result_data is latest
         assert tips[0].closed and tips[2].success
-        assert latest.thread() is viewer.thread()
+        assert first.load_thread_id != main_tid
+        assert latest.load_thread_id != main_tid
+        assert tips[2].contents == ["Running NEP prediction: 1/2 structures"]
+        assert tips[2].content_thread_ids == [main_tid]
+        # Relay detached its hooks on completion; late emits must not hit deleted QObject.
+        QApplication.processEvents()
+        latest.predictionStatusSignal.emit("late status after cleanup")
+        latest.loadFinishedSignal.emit()
     finally:
         timer.stop()
         first.release.set()
         pump_until(lambda: viewer._load_relay is None)
         viewer.deleteLater()
+
+
+def test_update_info_signal_marshals_cross_thread_emits_to_gui_thread():
+    from NepTrainKit.ui.views.show_nep import loader as show_nep_loader
+
+    main_tid = threading.get_ident()
+    received_tids: list[int] = []
+    relay = show_nep_loader._UpdateInfoRelay(lambda: received_tids.append(threading.get_ident()))
+    signal = SignalHook()
+    signal.connect(relay.notify)
+
+    try:
+        # Same-thread emit runs synchronously on GUI thread
+        signal.emit()
+        assert received_tids == [main_tid]
+
+        # Background-thread emit marshals onto GUI thread via Qt QueuedConnection
+        worker = threading.Thread(target=signal.emit)
+        worker.start()
+        worker.join(timeout=3)
+        pump_until(lambda: len(received_tids) == 2)
+        assert received_tids == [main_tid, main_tid]
+    finally:
+        signal.disconnect()
+        relay.deleteLater()
 
 
 @pytest.mark.parametrize("outcome", ["failure", "cancel", "closing"])

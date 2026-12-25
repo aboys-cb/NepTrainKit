@@ -73,7 +73,10 @@ def get_user_config_path(*, create: bool = True) -> Path:
     ``create=False`` is reserved for startup error reporting, where attempting
     to create the directory again would hide the original failure.
     """
-    if platform.system() == 'Windows':
+    override = os.getenv('NEPTRAINKIT_CONFIG_DIR')
+    if override and override.strip():
+        config_path = Path(override.strip()).expanduser()
+    elif platform.system() == 'Windows':
         local = os.getenv('LOCALAPPDATA')
         if not local:
             user_profile = os.getenv('USERPROFILE')
@@ -82,7 +85,11 @@ def get_user_config_path(*, create: bool = True) -> Path:
             local_path = as_path(local)
         config_path = local_path / 'NepTrainKit'
     else:
-        config_path = Path.home() / '.config' / 'NepTrainKit'
+        xdg_config = os.getenv('XDG_CONFIG_HOME')
+        if xdg_config and xdg_config.strip():
+            config_path = Path(xdg_config.strip()).expanduser() / 'NepTrainKit'
+        else:
+            config_path = Path.home() / '.config' / 'NepTrainKit'
 
     return ensure_directory(config_path) if create else config_path
 

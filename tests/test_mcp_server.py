@@ -48,6 +48,8 @@ EXPECTED_TOOLS = (
     "validate_workflow",
     "build_workflow_prompt_pack",
     "validation_scorecard",
+    "inspect_seed_structures",
+    "dry_run_workflow",
 )
 
 
@@ -445,6 +447,7 @@ class TestMcpFiveToolsEndToEnd:
     def test_tool_2_list_cards_full_and_filtered(self, tmp_path: Path):
         server = MCPServer(allow_roots=[tmp_path])
 
+        # Default unfiltered list_cards returns lightweight summary with compact JSON.
         resp = server.handle_message(
             {
                 "jsonrpc": "2.0",
@@ -455,9 +458,38 @@ class TestMcpFiveToolsEndToEnd:
         )
         is_error, catalog = _parse_tool_payload(resp)
         assert is_error is False
+        assert catalog["detail"] == "summary"
         assert catalog["card_count"] == 44
         assert catalog["total_registered_cards"] == 44
+        summary_text = resp["result"]["content"][0]["text"]
+        assert "\n  " not in summary_text
+        for card in catalog["cards"]:
+            assert set(card) == {
+                "card_class",
+                "kind",
+                "group",
+                "requires_input",
+                "parameter_names",
+                "description",
+            }
 
+        # Explicit detail='full' unfiltered returns full schemas and is much larger.
+        resp_full = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": {"name": "list_cards", "arguments": {"detail": "full"}},
+            }
+        )
+        is_error, full_catalog = _parse_tool_payload(resp_full)
+        assert is_error is False
+        assert full_catalog["detail"] == "full"
+        assert "fields" in full_catalog["cards"][0]
+        full_text = resp_full["result"]["content"][0]["text"]
+        assert len(summary_text) * 4 < len(full_text)
+
+        # Non-empty cards filter defaults to detail='full'.
         resp_sub = server.handle_message(
             {
                 "jsonrpc": "2.0",
@@ -474,7 +506,28 @@ class TestMcpFiveToolsEndToEnd:
         )
         is_error, subset = _parse_tool_payload(resp_sub)
         assert is_error is False
+        assert subset["detail"] == "full"
         assert [c["card_class"] for c in subset["cards"]] == ["CardGroup", "SuperCellCard"]
+        assert "fields" in subset["cards"][1]
+
+        # Explicit detail='summary' with cards filter stays compact.
+        resp_sub_summary = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 22,
+                "method": "tools/call",
+                "params": {
+                    "name": "list_cards",
+                    "arguments": {"cards": ["SuperCellCard"], "detail": "summary"},
+                },
+            }
+        )
+        is_error, sub_summary = _parse_tool_payload(resp_sub_summary)
+        assert is_error is False
+        assert sub_summary["detail"] == "summary"
+        assert sub_summary["cards"][0]["card_class"] == "SuperCellCard"
+        assert sub_summary["cards"][0]["group"] == "lattice"
+        assert "super_scale" in sub_summary["cards"][0]["parameter_names"]
 
         resp_bad = server.handle_message(
             {
@@ -487,6 +540,18 @@ class TestMcpFiveToolsEndToEnd:
         is_error, err_payload = _parse_tool_payload(resp_bad)
         assert is_error is True
         assert "NoSuchCard" in err_payload["error"]
+
+        resp_bad_detail = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {"name": "list_cards", "arguments": {"detail": "verbose"}},
+            }
+        )
+        is_error, bad_detail_payload = _parse_tool_payload(resp_bad_detail)
+        assert is_error is True
+        assert bad_detail_payload["code"] == "bad_argument"
 
     def test_tool_3_validate_workflow_object_markdown_file_explosion_and_bad_schema(
         self, tmp_path: Path
@@ -869,6 +934,410 @@ class TestMcpFiveToolsEndToEnd:
         assert empty_listing["models"] == []
         assert not (empty_lib / "library.db").exists()
 
+    def test_tool_5_validation_scorecard_default_library_enforces_allow_root(
+        self, tmp_path: Path, monkeypatch
+    ):
+        outside_root = tmp_path / "outside_lib_parent"
+        sandbox_root = tmp_path / "sandbox"
+        outside_root.mkdir()
+        sandbox_root.mkdir()
+
+        lib_dir, meta = _build_populated_validation_library(outside_root)
+        monkeypatch.setenv("NEPTRAINKIT_LIBRARY", str(lib_dir))
+
+        # Omitting library_path must NOT escape --allow-root into the global library.
+        restricted_server = MCPServer(allow_roots=[sandbox_root])
+        resp_denied = restricted_server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "validation_scorecard", "arguments": {}},
+            }
+        )
+        is_error, denied = _parse_tool_payload(resp_denied)
+        assert is_error is True
+        assert denied["code"] == "path_denied"
+        assert "--allow-root" in denied["error"]
+        assert str(lib_dir) not in denied["error"]
+
+        # When --allow-root includes the default library, omitting library_path works.
+        allowed_server = MCPServer(allow_roots=[outside_root])
+        resp_ok = allowed_server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "validation_scorecard", "arguments": {}},
+            }
+        )
+        is_error, listing = _parse_tool_payload(resp_ok)
+        assert is_error is False
+        assert listing["suite_count"] == 1
+        assert listing["suites"][0]["name"] == meta["suite_name"]
+
+    def test_tool_6_inspect_seed_structures_metadata_privacy_and_bounds(self, tmp_path: Path):
+        secret_dir = tmp_path / "secret_seed_dir_9911"
+        secret_dir.mkdir()
+        seed_file = secret_dir / "private_seeds_9911.xyz"
+
+        unique_coord = 1.35792468
+        f0 = Atoms(
+            symbols=["Fe", "Fe", "Ni", "Ni"],
+            positions=[
+                [0.0, 0.0, 0.0],
+                [unique_coord, 1.43, 1.43],
+                [0.0, 1.43, 1.43],
+                [1.43, 0.0, 1.43],
+            ],
+            cell=[2.86, 2.86, 2.86],
+            pbc=[True, True, True],
+        )
+        f0.info["Config_type"] = "bcc_afm_seed"
+        f0.set_initial_magnetic_moments([[0.0, 0.0, 2.2], [0.0, 0.0, -2.2], [0.0, 0.0, 0.6], [0.0, 0.0, -0.6]])
+        f0.new_array("group", np.array(["A", "B", "A", "B"]))
+
+        f1 = Atoms(
+            symbols=["Fe", "Fe"],
+            positions=[[0.0, 0.0, 0.0], [1.43, 1.43, 1.43]],
+            cell=[2.86, 2.86, 2.86],
+            pbc=[True, True, False],
+        )
+        f1.info["Config_type"] = "bcc_plain"
+        ase_write(str(seed_file), [f0, f1], format="extxyz")
+
+        server = MCPServer(allow_roots=[tmp_path])
+        resp = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "inspect_seed_structures",
+                    "arguments": {"path": str(seed_file), "max_frames": 1},
+                },
+            }
+        )
+        is_error, payload = _parse_tool_payload(resp)
+        assert is_error is False
+        assert payload["read_only"] is True
+        assert payload["privacy"] == {"path_omitted": True, "raw_coordinates_omitted": True}
+        assert payload["frame_count"] == 2
+        assert payload["inspected_frame_count"] == 1
+        assert payload["truncated"] is True
+        assert payload["elements"] == ["Fe", "Ni"]
+        assert payload["atom_count_range"] == {"min": 2, "max": 4}
+        assert payload["config_types"] == ["bcc_afm_seed", "bcc_plain"]
+        assert payload["has_magnetic_moments"] is True
+        assert payload["has_group_array"] is True
+
+        frame0 = payload["frames"][0]
+        assert frame0["formula"] == "Fe2Ni2"
+        assert frame0["atom_count"] == 4
+        assert frame0["lattice"]["a"] == pytest.approx(2.86, abs=1e-4)
+        assert frame0["lattice"]["alpha"] == pytest.approx(90.0, abs=1e-4)
+        assert frame0["pbc"] == [True, True, True]
+        assert frame0["config_type"] == "bcc_afm_seed"
+        assert frame0["magnetic_moments"]["present"] is True
+        assert "initial_magmoms" in frame0["magnetic_moments"]["arrays"]
+        assert frame0["magnetic_moments"]["arrays"]["initial_magmoms"]["shape"] == [4, 3]
+        assert frame0["magnetic_moments"]["arrays"]["initial_magmoms"]["non_zero_count"] == 4
+        assert frame0["group"]["present"] is True
+        assert frame0["group"]["unique_values"] == ["A", "B"]
+
+        blob = json.dumps(payload, ensure_ascii=False)
+        for sensitive in (str(tmp_path), "secret_seed_dir_9911", "private_seeds_9911.xyz", str(unique_coord)):
+            assert sensitive not in blob
+
+        # max_frames cap enforced (>100 rejected).
+        resp_cap = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "inspect_seed_structures",
+                    "arguments": {"path": str(seed_file), "max_frames": 101},
+                },
+            }
+        )
+        is_error, cap_err = _parse_tool_payload(resp_cap)
+        assert is_error is True
+        assert cap_err["code"] == "bad_argument"
+
+    def test_tool_7_dry_run_workflow_success_generator_scale_block_and_card_errors(
+        self, tmp_path: Path
+    ):
+        work_dir = tmp_path / "dry_run_sandbox"
+        work_dir.mkdir()
+        seed_xyz = work_dir / "cu_seed.xyz"
+        ase_write(str(seed_xyz), [bulk("Cu", "fcc", a=3.6), bulk("Cu", "fcc", a=3.7)], format="extxyz")
+
+        before_files = sorted(p.name for p in work_dir.iterdir())
+        server = MCPServer(allow_roots=[work_dir])
+
+        # 1. Seed-based workflow executes on 1 seed frame in memory with zero disk writes.
+        wf_valid = {
+            "workflow_schema": 2,
+            "cards": [
+                {
+                    "class": "SuperCellCard",
+                    "check_state": True,
+                    "params": {"mode": "scale", "output_mode": "single", "super_scale": [2, 2, 2]},
+                },
+                {
+                    "class": "PerturbCard",
+                    "check_state": True,
+                    "params": {"max_num": 3, "max_distance": 0.05},
+                },
+            ],
+        }
+        resp_ok = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "dry_run_workflow",
+                    "arguments": {"workflow": wf_valid, "seed_path": str(seed_xyz), "max_outputs": 10},
+                },
+            }
+        )
+        is_error, ok_payload = _parse_tool_payload(resp_ok)
+        assert is_error is False
+        assert ok_payload["ok"] is True
+        assert ok_payload["status"] == "succeeded"
+        assert ok_payload["read_only"] is True
+        assert ok_payload["seed_total_frames"] == 2
+        assert ok_payload["seed_frames_used"] == 1
+        assert ok_payload["total_output_count"] == 3
+        assert ok_payload["atom_count_range"] == {"min": 8, "max": 8}
+        assert ok_payload["output_formulas"] == ["Cu8"]
+        assert [(s["card_class"], s["input_count"], s["output_count"]) for s in ok_payload["stages"]] == [
+            ("SuperCellCard", 1, 1),
+            ("PerturbCard", 1, 3),
+        ]
+        assert ok_payload["pair_distance_health"]["status"] == "ok"
+        assert ok_payload["pair_distance_health"]["min_pair_distance_angstrom"] > 2.0
+        assert sorted(p.name for p in work_dir.iterdir()) == before_files
+
+        # 2. Generator workflow succeeds without seed_path.
+        wf_gen = {
+            "workflow_schema": 2,
+            "cards": [
+                {
+                    "class": "CrystalPrototypeBuilderCard",
+                    "check_state": True,
+                    "params": {"lattice": "fcc", "element": "Al", "a_range": [4.0, 4.1, 0.1]},
+                }
+            ],
+        }
+        resp_gen = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "dry_run_workflow", "arguments": {"workflow": wf_gen}},
+            }
+        )
+        is_error, gen_payload = _parse_tool_payload(resp_gen)
+        assert is_error is False
+        assert gen_payload["ok"] is True
+        assert gen_payload["requires_input"] is False
+        assert gen_payload["seed_frames_used"] == 0
+        assert gen_payload["total_output_count"] == 2
+
+        # 3. Missing seed_path when workflow requires input returns seed_required error.
+        resp_need_seed = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "dry_run_workflow", "arguments": {"workflow": wf_valid}},
+            }
+        )
+        is_error, need_seed = _parse_tool_payload(resp_need_seed)
+        assert is_error is True
+        assert need_seed["code"] == "seed_required"
+
+        # 4. Combinatorial explosion is refused BEFORE execution.
+        wf_explosive = {
+            "workflow_schema": 2,
+            "cards": [
+                {
+                    "class": "CellStrainCard",
+                    "check_state": True,
+                    "params": {
+                        "axes": "triaxial",
+                        "x_range": [-5.0, 5.0, 1.0],
+                        "y_range": [-5.0, 5.0, 1.0],
+                        "z_range": [-5.0, 5.0, 1.0],
+                    },
+                },
+                {"class": "PerturbCard", "check_state": True, "params": {"max_num": 50}},
+            ],
+        }
+        resp_blocked = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "dry_run_workflow",
+                    "arguments": {"workflow": wf_explosive, "seed_path": str(seed_xyz)},
+                },
+            }
+        )
+        is_error, blocked_payload = _parse_tool_payload(resp_blocked)
+        assert is_error is False
+        assert blocked_payload["ok"] is False
+        assert blocked_payload["status"] == "scale_blocked"
+        assert blocked_payload["scale_estimate"]["risk_level"] == "blocked"
+
+        # 5a. Structure-dependent CardOperationError: missing initial magnetic moments.
+        wf_no_mag = {
+            "workflow_schema": 2,
+            "cards": [
+                {
+                    "class": "MagneticMomentRotationCard",
+                    "check_state": True,
+                    "params": {"max_angle": 15.0, "num_structures": 2},
+                }
+            ],
+        }
+        resp_no_mag = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "dry_run_workflow",
+                    "arguments": {"workflow": wf_no_mag, "seed_path": str(seed_xyz)},
+                },
+            }
+        )
+        is_error, no_mag_payload = _parse_tool_payload(resp_no_mag)
+        assert is_error is False
+        assert no_mag_payload["ok"] is False
+        assert no_mag_payload["status"] == "execution_failed"
+        assert no_mag_payload["error"]["message"]
+
+        # 5b. Structure-dependent CardOperationError: AFM/layer-group failure on unexpanded 1-atom cell.
+        prim_fe_xyz = work_dir / "prim_fe.xyz"
+        ase_write(str(prim_fe_xyz), [bulk("Fe", "bcc", a=2.86)], format="extxyz")
+        wf_afm_fail = {
+            "workflow_schema": 2,
+            "cards": [
+                {
+                    "class": "GroupLabelCard",
+                    "check_state": True,
+                    "params": {"miller_index": "001"},
+                },
+                {
+                    "class": "MagneticOrderCard",
+                    "check_state": True,
+                    "params": {
+                        "magmom_map": "Fe:2.2",
+                        "gen_fm": False,
+                        "gen_afm": True,
+                        "afm_mode": "group_ab",
+                    },
+                },
+            ],
+        }
+        resp_afm_fail = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {
+                    "name": "dry_run_workflow",
+                    "arguments": {"workflow": wf_afm_fail, "seed_path": str(prim_fe_xyz)},
+                },
+            }
+        )
+        is_error, afm_fail_payload = _parse_tool_payload(resp_afm_fail)
+        assert is_error is False
+        assert afm_fail_payload["ok"] is False
+        assert afm_fail_payload["status"] == "execution_failed"
+        assert afm_fail_payload["error"]["code"] == "group_label_too_few_layers"
+
+        # 5c. Structure-dependent CardOperationError: infeasible finite-cell stoichiometry.
+        wf_infeasible_alloy = {
+            "workflow_schema": 2,
+            "cards": [
+                {
+                    "class": "FiniteCellAlloyOccupancyCard",
+                    "check_state": True,
+                    "params": {
+                        "site_rules": json.dumps(
+                            {
+                                "Cu": {
+                                    "mode": "fixed_fraction",
+                                    "elements": ["Cu", "Ni"],
+                                    "composition": {"Cu": 0.5, "Ni": 0.5},
+                                }
+                            }
+                        ),
+                        "arrangements_per_composition": 1,
+                    },
+                }
+            ],
+        }
+        resp_infeasible = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": {
+                    "name": "dry_run_workflow",
+                    "arguments": {"workflow": wf_infeasible_alloy, "seed_path": str(seed_xyz)},
+                },
+            }
+        )
+        is_error, infeasible_payload = _parse_tool_payload(resp_infeasible)
+        assert is_error is False
+        assert infeasible_payload["ok"] is False
+        assert infeasible_payload["status"] == "execution_failed"
+        assert infeasible_payload["error"]["message"]
+
+        # 6. Close-contact health warning detected on overlapping output geometry.
+        overlap_xyz = work_dir / "overlap.xyz"
+        overlap_atoms = Atoms(
+            symbols=["Cu", "Cu"],
+            positions=[[0.0, 0.0, 0.0], [0.3, 0.0, 0.0]],
+            cell=[3.0, 3.0, 3.0],
+            pbc=True,
+        )
+        ase_write(str(overlap_xyz), [overlap_atoms], format="extxyz")
+        wf_overlap = {
+            "workflow_schema": 2,
+            "cards": [
+                {
+                    "class": "SuperCellCard",
+                    "check_state": True,
+                    "params": {"mode": "scale", "output_mode": "single", "super_scale": [1, 1, 1]},
+                },
+            ],
+        }
+        resp_crush = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "tools/call",
+                "params": {
+                    "name": "dry_run_workflow",
+                    "arguments": {"workflow": wf_overlap, "seed_path": str(overlap_xyz)},
+                },
+            }
+        )
+        is_error, crush_payload = _parse_tool_payload(resp_crush)
+        assert is_error is False
+        assert crush_payload["ok"] is True
+        assert crush_payload["pair_distance_health"]["status"] == "critical"
+        assert crush_payload["pair_distance_health"]["severe_overlap_count"] == 1
+        assert crush_payload["pair_distance_health"]["min_pair_distance_angstrom"] == pytest.approx(0.3, abs=1e-4)
+
 
 class TestMcpPathSecurityBoundary:
     def test_traversal_absolute_prefix_confusion_and_symlink_escape_are_rejected(
@@ -910,6 +1379,35 @@ class TestMcpPathSecurityBoundary:
             ("validate_workflow", {"workflow_path": str(allowed_dir / ".." / "outside" / "flow.json")}),
             ("build_workflow_prompt_pack", {"dataset_path": str(outside_xyz)}),
             ("validation_scorecard", {"library_path": str(outside_lib)}),
+            ("inspect_seed_structures", {"path": traversal_path}),
+            ("inspect_seed_structures", {"path": str(symlink_escape)}),
+            ("dry_run_workflow", {"workflow_path": str(allowed_dir / ".." / "outside" / "flow.json")}),
+            (
+                "dry_run_workflow",
+                {
+                    "workflow": {
+                        "workflow_schema": 2,
+                        "cards": [{"class": "SuperCellCard", "check_state": True, "params": {}}],
+                    },
+                    "seed_path": traversal_path,
+                },
+            ),
+            (
+                "dry_run_workflow",
+                {
+                    "workflow": {
+                        "workflow_schema": 2,
+                        "cards": [
+                            {
+                                "class": "FPSFilterDataCard",
+                                "check_state": True,
+                                "params": {"nep_path": str(outside_nep), "n_samples": 1},
+                            }
+                        ],
+                    },
+                    "seed_path": str(inside_xyz),
+                },
+            ),
         ):
             resp = server.handle_message(
                 {
@@ -1258,12 +1756,16 @@ class TestMcpCliAndSubprocessIsolation:
             "r2 = srv.call_tool('list_cards', {'cards': ['SuperCellCard']})\n"
             "r3 = srv.call_tool('validate_workflow', {'workflow': {'workflow_schema': 2, 'cards': [{'class': 'SuperCellCard', 'check_state': True, 'params': {}}]}})\n"
             "r5 = srv.call_tool('validation_scorecard', {'library_path': lib_path, 'suite': suite_name})\n"
+            "r6 = srv.call_tool('inspect_seed_structures', {'path': ds_path, 'max_frames': 2})\n"
+            "r7 = srv.call_tool('dry_run_workflow', {'workflow': {'workflow_schema': 2, 'cards': [{'class': 'SuperCellCard', 'check_state': True, 'params': {'mode': 'scale', 'output_mode': 'single', 'super_scale': [2, 1, 1]}}]}, 'seed_path': ds_path})\n"
             "qtcore_before_filter = 'PySide6.QtCore' in sys.modules\n"
             "r4 = srv.call_tool('build_workflow_prompt_pack', {'goal': 'PbTe EOS', 'audit_summary': r1['structuredContent'], 'max_cards': 6})\n"
             "report = {\n"
-            "    'errors': [r['isError'] for r in (r1, r2, r3, r4, r5)],\n"
+            "    'errors': [r['isError'] for r in (r1, r2, r3, r4, r5, r6, r7)],\n"
             "    'valid_wf': r3['structuredContent']['valid'],\n"
             "    'scorecard_rows': len(r5['structuredContent']['rows']),\n"
+            "    'seed_frames': r6['structuredContent']['frame_count'],\n"
+            "    'dry_run_ok': r7['structuredContent']['ok'],\n"
             "    'qtcore_before_filter': qtcore_before_filter,\n"
             "    'qtgui': 'PySide6.QtGui' in sys.modules,\n"
             "    'qtwidgets': 'PySide6.QtWidgets' in sys.modules,\n"
@@ -1292,9 +1794,11 @@ class TestMcpCliAndSubprocessIsolation:
         )
         assert proc.returncode == 0, f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}"
         report = json.loads(proc.stdout.strip().splitlines()[-1])
-        assert report["errors"] == [False, False, False, False, False]
+        assert report["errors"] == [False, False, False, False, False, False, False]
         assert report["valid_wf"] is True
         assert report["scorecard_rows"] == 2
+        assert report["seed_frames"] == 25
+        assert report["dry_run_ok"] is True
         assert report["qtcore_before_filter"] is False
         assert report["qtgui"] is False
         assert report["qtwidgets"] is False

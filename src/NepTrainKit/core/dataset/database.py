@@ -190,8 +190,10 @@ def migrate(path: str | Path) -> None:
     path = Path(path)
     if not path.exists():
         return
-    conn = sqlite3.connect(path, isolation_level=None)
+    conn = sqlite3.connect(path, timeout=5.0, isolation_level=None)
     try:
+        conn.execute("PRAGMA busy_timeout=5000;")
+        conn.execute("PRAGMA journal_mode=WAL;")
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version > SCHEMA_VERSION:
             raise RuntimeError("Database schema is newer than this application.")
@@ -221,12 +223,17 @@ class Database:
         self.path = Path(path)
         self.first=not self.path.exists()
         migrate(self.path)
-        self.engine = create_engine(f"sqlite:///{self.path}", future=True)
+        self.engine = create_engine(
+            f"sqlite:///{self.path}",
+            future=True,
+            connect_args={"timeout": 5.0},
+        )
         @event.listens_for(self.engine, "connect")
         def _fk_on(dbapi_conn, _):
             dbapi_conn.execute("PRAGMA foreign_keys=ON;")
             # Let the GUI and the command line read while the other writes.
             dbapi_conn.execute("PRAGMA busy_timeout=5000;")
+            dbapi_conn.execute("PRAGMA journal_mode=WAL;")
         Base.metadata.create_all(self.engine)
         if self.first:
             with self.engine.begin() as conn:

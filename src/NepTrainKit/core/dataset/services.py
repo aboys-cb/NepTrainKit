@@ -186,31 +186,80 @@ class ProjectService:
     """Manage creation and traversal of project hierarchies."""
     db: Database
 
-    def _build_tree(self, node: Project) -> ProjectItem:
-        """Recursively convert ORM project records into ProjectItem dataclasses."""
-        item = ProjectItem(
+    @staticmethod
+    def _project_item(node: Project) -> ProjectItem:
+        return ProjectItem(
             project_id=node.id,
             name=node.name,
             notes=node.notes,
             parent_id=node.parent_id,
             model_num=node.model_num,
         )
+
+    @classmethod
+    def _assemble_project_tree(
+        cls,
+        rows: Iterable[Project],
+        matched_ids: set[int] | None = None,
+    ) -> list[ProjectItem]:
+        items = {row.id: cls._project_item(row) for row in rows}
+        roots: list[ProjectItem] = []
+        for item in items.values():
+            parent = items.get(item.parent_id)
+            if parent is not None:
+                parent.children.append(item)
+            elif matched_ids is None or item.project_id in matched_ids:
+                roots.append(item)
+
+        visited: set[int] = set()
+
+        def _rollup_model_num(node: ProjectItem) -> int:
+            if node.project_id in visited:
+                return 0
+            visited.add(node.project_id)
+            total = node.model_num
+            for child in node.children:
+                total += _rollup_model_num(child)
+            node.model_num = total
+            return total
+
+        for root in roots:
+            _rollup_model_num(root)
+        return roots
+
+    def _build_tree(self, node: Project) -> ProjectItem:
+        """Recursively convert ORM project records into ProjectItem dataclasses."""
+        item = self._project_item(node)
         for child in node.children:
             child_item = self._build_tree(child)
             item.model_num += child_item.model_num
             item.children.append(child_item)
         return item
 
-    def search_projects(self,**kwargs) -> list[ProjectItem]:
-        """Return ProjectItem nodes matching the provided ORM filters."""
+    def search_projects(self, **kwargs) -> list[ProjectItem]:
+        """Return ProjectItem trees matching the provided ORM filters without N+1 queries."""
         with self.db.session() as session:
-            projects= (session.query(Project)
-                        .filter_by(**kwargs)
-                        .order_by(Project.created_at)
-                        .all())
+            if not kwargs:
+                rows = (
+                    session.query(Project)
+                    .order_by(Project.created_at, Project.id)
+                    .all()
+                )
+                return self._assemble_project_tree(rows)
 
-
-            return [self._build_tree(p) for p in projects]
+            matched_ids = set(
+                session.scalars(select(Project.id).filter_by(**kwargs))
+            )
+            if not matched_ids:
+                return []
+            subtree_ids = _descendant_ids(session, Project, list(matched_ids))
+            rows = (
+                session.query(Project)
+                .filter(Project.id.in_(subtree_ids))
+                .order_by(Project.created_at, Project.id)
+                .all()
+            )
+            return self._assemble_project_tree(rows, matched_ids=matched_ids)
 
 
     def get_project_by_id(self, project_id: int) -> ProjectItem|None:
@@ -356,12 +405,20 @@ class ModelService:
                 )
                 q = q.filter(~sub_exists)
 
-            q = q.order_by(mv.created_at.asc() if order_by_created_asc else mv.created_at.desc())
+            q = q.order_by(
+                mv.created_at.asc() if order_by_created_asc else mv.created_at.desc(),
+                mv.id.asc(),
+            )
             if offset: q = q.offset(offset)
             if limit:  q = q.limit(limit)
 
             models = q.all()
-            return [self._build_tree(m) for m in models]
+            items = {row.id: self._model_item(row) for row in models}
+            roots: list[ModelItem] = []
+            for item in items.values():
+                parent = items.get(item.parent_id)
+                (parent.children if parent is not None else roots).append(item)
+            return roots
 
     # --- Tag helpers ---
     @staticmethod
@@ -553,8 +610,7 @@ class ModelService:
                 if key in ("energy", "force", "virial") and value != getattr(mv, key):
                     mv.accuracy_source = None
                 setattr(mv, key, str(value) if key == "model_path" else value)
-            session.commit()
-            return mv
+        return mv
 
     def remove_model(self, model_id: int, *, dry_run=False, reviewed=None) -> DeletionImpact:
         """Preview or delete this version and its descendants within the same project."""

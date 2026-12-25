@@ -524,3 +524,141 @@ def test_tag_manager_refresh_prevents_stale_tags_on_note_save(registry, change):
     assert current.notes == "only notes edited"
     assert [item.name for item in current.tags] == expected
     assert not registry.tag_service.get_tags(name="old")
+
+
+def test_database_enables_wal_mode_and_busy_timeout(tmp_path):
+    import sqlite3
+    from NepTrainKit.core.dataset.database import Database
+
+    db_path = tmp_path / "wal_check.db"
+    db = Database(db_path)
+    try:
+        with db.engine.connect() as conn:
+            journal = conn.exec_driver_sql("PRAGMA journal_mode;").scalar_one()
+            busy_timeout = conn.exec_driver_sql("PRAGMA busy_timeout;").scalar_one()
+        assert str(journal).lower() == "wal"
+        assert int(busy_timeout) == 5000
+    finally:
+        db.engine.dispose()
+
+    # Re-opening an existing DB via migrate() also preserves WAL mode.
+    legacy_path = tmp_path / "legacy_rollback.db"
+    raw = sqlite3.connect(str(legacy_path))
+    raw.execute("PRAGMA journal_mode=DELETE;")
+    raw.execute("CREATE TABLE keep_me (id INTEGER PRIMARY KEY);")
+    raw.execute("PRAGMA user_version=4;")
+    raw.commit()
+    raw.close()
+
+    migrated = Database(legacy_path)
+    try:
+        with migrated.engine.connect() as conn:
+            journal = conn.exec_driver_sql("PRAGMA journal_mode;").scalar_one()
+        assert str(journal).lower() == "wal"
+    finally:
+        migrated.engine.dispose()
+
+
+def test_legacy_mlpman_adoption_uses_sqlite_backup_with_open_wal_writer(tmp_path, monkeypatch):
+    import sqlite3
+    from NepTrainKit.core.dataset.database import Database
+    import NepTrainKit.core.validation.library as library_module
+
+    monkeypatch.delenv(library_module.ENV_VAR, raising=False)
+    monkeypatch.setattr(library_module, "get_user_config_path", lambda *a, **kw: tmp_path)
+
+    legacy_db_path = tmp_path / "mlpman.db"
+    legacy_db = Database(legacy_db_path)
+    ProjectService(legacy_db).create_project("baseline")
+
+    # Open a second connection in WAL mode, write a committed row without checkpointing,
+    # and hold a read transaction open so the committed frame remains in the -wal file.
+    reader = sqlite3.connect(str(legacy_db_path))
+    reader.execute("BEGIN")
+    reader.execute("SELECT count(*) FROM projects").fetchone()
+    ProjectService(legacy_db).create_project("in_wal_only")
+
+    try:
+        library = Library()
+        adopted_projects = ProjectService(library.database).search_projects()
+        names = {item.name for item in adopted_projects}
+        assert {"baseline", "in_wal_only"} <= names
+    finally:
+        reader.rollback()
+        reader.close()
+        legacy_db.engine.dispose()
+        if library._database is not None:
+            library._database.engine.dispose()
+
+
+def test_project_search_avoids_n_plus_1_and_duplicate_children(tmp_path):
+    from sqlalchemy import event
+    from NepTrainKit.core.dataset.database import Database
+
+    db = Database(tmp_path / "project_tree.db")
+    try:
+        projects = ProjectService(db)
+        models = ModelService(db)
+        root_a = projects.create_project("root_a")
+        child_a = projects.create_project("child_a", parent_id=root_a.id)
+        grand_a = projects.create_project("grand_a", parent_id=child_a.id)
+        root_b = projects.create_project("root_b")
+        child_b = projects.create_project("child_b", parent_id=root_b.id)
+        models.add_version(grand_a.id, "m1", "NEP", "/m1")
+        models.add_version(child_a.id, "m2", "NEP", "/m2")
+        models.add_version(child_b.id, "m3", "NEP", "/m3")
+
+        queries: list[str] = []
+        listener = lambda *args: queries.append(args[2])
+        event.listen(db.engine, "before_cursor_execute", listener)
+        try:
+            unfiltered = projects.search_projects()
+            unfiltered_query_count = len(queries)
+            queries.clear()
+            filtered_roots = projects.search_projects(parent_id=None)
+            filtered_query_count = len(queries)
+        finally:
+            event.remove(db.engine, "before_cursor_execute", listener)
+
+        assert unfiltered_query_count == 1
+        assert filtered_query_count <= 3
+        assert [p.name for p in unfiltered] == ["root_a", "root_b"]
+        assert [p.name for p in filtered_roots] == ["root_a", "root_b"]
+        assert unfiltered[0].model_num == 2
+        assert unfiltered[0].children[0].name == "child_a"
+        assert unfiltered[0].children[0].model_num == 2
+        assert unfiltered[0].children[0].children[0].name == "grand_a"
+        assert unfiltered[0].children[0].children[0].model_num == 1
+        assert unfiltered[1].model_num == 1
+        assert unfiltered[1].children[0].name == "child_b"
+
+        sub = projects.get_project_by_id(child_a.id)
+        assert sub is not None
+        assert sub.name == "child_a"
+        assert sub.model_num == 2
+        assert [c.name for c in sub.children] == ["grand_a"]
+    finally:
+        db.engine.dispose()
+
+
+def test_orm_timestamp_defaults_are_naive_utc_without_deprecation_warnings(tmp_path):
+    import warnings
+    from NepTrainKit.core.dataset.database import Database
+    from NepTrainKit.core.dataset.models import Event
+
+    db = Database(tmp_path / "timestamps.db")
+    try:
+        projects = ProjectService(db)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", DeprecationWarning)
+            proj = projects.create_project("ts_proj")
+            with db.write_session() as session:
+                session.add(Event(entity_type="project", entity_id=proj.id, action="test"))
+        utcnow_warnings = [w for w in caught if "utcnow" in str(w.message)]
+        assert utcnow_warnings == []
+        with db.session() as session:
+            stored = session.get(Project, proj.id)
+            assert stored.created_at.tzinfo is None
+            assert stored.updated_at.tzinfo is None
+    finally:
+        db.engine.dispose()

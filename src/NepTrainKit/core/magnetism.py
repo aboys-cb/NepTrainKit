@@ -676,6 +676,8 @@ def set_initial_magmoms_safe(
 
 def prepare_magnetic_extxyz_export(atoms: Atoms) -> Atoms:
     """Return an EXTXYZ view using canonical ``spin`` without ASE aliases."""
+    from NepTrainKit.core.structure import sanitize_ase_atoms_info
+
     arrays = getattr(atoms, "arrays", {}) or {}
     spin = existing_moments(atoms) if "spin" in arrays else None
     if spin is None and "initial_magmoms" in arrays:
@@ -684,6 +686,7 @@ def prepare_magnetic_extxyz_export(atoms: Atoms) -> Atoms:
             spin = legacy
     exported = atoms.copy()
     exported.info.pop("_response_manifest_record", None)
+    sanitize_ase_atoms_info(exported)
     # Tangents are derived from grouped spin(coordinate) curves.  Keeping a
     # stale per-frame tangent would turn a preprocessing quantity into an
     # apparent DFT label, so production exports always remove it.

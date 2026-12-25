@@ -531,3 +531,144 @@ def test_deepmd_mforce_is_primary_and_spin_aliases_mforce(tmp_path: Path):
     assert result.mforce.title == "mforce"
     assert result.spin is result.mforce
     assert result.mforce.group_array.all_data.tolist() == [0]
+
+
+def test_ase_atoms_to_structure_preserves_float64_magnetic_precision_under_float32_mode(
+    tmp_path: Path,
+):
+    """In-memory ASE -> Structure conversion keeps 17-digit float64 magnetic arrays under default FLOAT32."""
+    prev_precision = Config.get("nep", "data_precision")
+    try:
+        Config.set("nep", "data_precision", DataPrecision.FLOAT32)
+        spin = np.array(
+            [[0.350000013812345, -0.12345678901234567, 1.0e-15], [0.0, 0.5, -2.1234567890123456]],
+            dtype=np.float64,
+        )
+        mforce = np.array(
+            [[-0.007276192312345, 0.9876543210987654, -1.0e-16], [1.234567890123456e-6, 0.0, 0.25]],
+            dtype=np.float64,
+        )
+        force_mag = np.array(
+            [[0.1111111111111111, -0.2222222222222222, 0.3333333333333333], [0.0, 0.0, 1.0e-15]],
+            dtype=np.float64,
+        )
+        atoms = bulk("Fe", "bcc", a=2.87, cubic=True)
+        atoms.set_array("forces", np.ones((2, 3), dtype=np.float64) * 0.25)
+        atoms.arrays.pop("initial_magmoms", None)
+        atoms.set_initial_magnetic_moments(spin)
+        atoms.set_array("mforce", mforce)
+        atoms.set_array("force_mag", force_mag)
+
+        structure = ase_atoms_to_structure(atoms)
+        assert structure.positions.dtype == np.float32
+        assert structure.forces.dtype == np.float32
+        assert structure.atomic_properties["spin"].dtype == np.float64
+        assert structure.atomic_properties["mforce"].dtype == np.float64
+        assert structure.atomic_properties["force_mag"].dtype == np.float64
+        np.testing.assert_array_equal(structure.atomic_properties["spin"], spin)
+        np.testing.assert_array_equal(structure.atomic_properties["mforce"], mforce)
+        np.testing.assert_array_equal(structure.atomic_properties["force_mag"], force_mag)
+
+        xyz_path = tmp_path / "mag_precise_export.xyz"
+        with xyz_path.open("w", encoding="utf-8") as handle:
+            structure.write(handle, atomic_float_digits=8)
+
+        # Read back with ASE (float64) to verify Structure.write emitted full 17-digit magnetic values.
+        reloaded_ase = ase_read(xyz_path, ":", format="extxyz")[0]
+        np.testing.assert_allclose(reloaded_ase.arrays["spin"], spin, rtol=0.0, atol=1e-15)
+        np.testing.assert_allclose(reloaded_ase.arrays["mforce"], mforce, rtol=0.0, atol=1e-15)
+        np.testing.assert_allclose(reloaded_ase.arrays["force_mag"], force_mag, rtol=0.0, atol=1e-15)
+    finally:
+        if prev_precision is None:
+            Config.delete("nep", "data_precision")
+        else:
+            Config.set("nep", "data_precision", prev_precision)
+
+
+def test_prepare_magnetic_extxyz_export_sanitizes_cif_spacegroup_defense_in_depth(tmp_path: Path):
+    """prepare_magnetic_extxyz_export strips multiline CIF Spacegroup metadata before ASE EXTXYZ write."""
+    from NepTrainKit.core.magnetism import prepare_magnetic_extxyz_export
+
+    atoms = bulk("Fe", "bcc", a=2.87, cubic=True)
+    atoms.info["spacegroup"] = Spacegroup(229)
+    atoms.info["multiline_note"] = "line1\nline2"
+    atoms.info["_response_manifest_record"] = {"internal": True}
+    atoms.info["virial"] = np.arange(1.0, 10.0, dtype=np.float64).reshape(3, 3)
+    atoms.arrays.pop("initial_magmoms", None)
+    atoms.set_initial_magnetic_moments([[0.0, 0.0, 2.2], [0.0, 0.0, -2.2]])
+    atoms.set_array("spin_tangent", np.ones((2, 3), dtype=np.float64))
+
+    exported = prepare_magnetic_extxyz_export(atoms)
+
+    # Original Atoms is left untouched.
+    assert isinstance(atoms.info["spacegroup"], Spacegroup)
+    assert "_response_manifest_record" in atoms.info
+    # Exported Atoms is safe for single-line EXTXYZ output.
+    assert exported.info["spacegroup"] == "I m -3 m"
+    assert "\n" not in exported.info["multiline_note"]
+    assert "_response_manifest_record" not in exported.info
+    assert exported.info["virial"].shape == (3, 3)
+    assert exported.info["virial"].dtype == np.float64
+
+    xyz_path = tmp_path / "prepared_cif_mag.xyz"
+    ase_write(xyz_path, exported, format="extxyz")
+    assert len(xyz_path.read_text(encoding="utf-8").splitlines()) == len(atoms) + 2
+    reloaded = ase_read(xyz_path, ":", format="extxyz")[0]
+    assert reloaded.info["spacegroup"] == "I m -3 m"
+    assert "spin" in reloaded.arrays
+    assert "initial_magmoms" not in reloaded.arrays
+
+
+def test_ase_atoms_to_structure_handles_six_component_virial_and_stress_conventions():
+    """ase_atoms_to_structure supports GPUMD and Voigt 6-component virial/stress tensors."""
+    gpumd_virial = np.array([10.0, 20.0, 30.0, 4.0, 5.0, 6.0], dtype=np.float64)
+    # Default 6-component info['virial'] follows GPUMD/NEP [xx, yy, zz, xy, yz, zx].
+    atoms_gpumd = bulk("Fe", "bcc", a=2.87, cubic=True)
+    atoms_gpumd.info["virial"] = gpumd_virial
+    struct_gpumd = ase_atoms_to_structure(atoms_gpumd)
+    assert struct_gpumd.additional_fields["virial"].shape == (6,)
+    np.testing.assert_allclose(struct_gpumd.nep_virial, gpumd_virial / len(atoms_gpumd))
+
+    # Explicit Voigt 6-component info['virial'] = [xx, yy, zz, yz, xz, xy] converts to GPUMD order.
+    voigt_virial = np.array([10.0, 20.0, 30.0, 5.0, 6.0, 4.0], dtype=np.float64)
+    atoms_voigt = bulk("Fe", "bcc", a=2.87, cubic=True)
+    atoms_voigt.info["virial"] = voigt_virial
+    atoms_voigt.info["neptrain_virial_order"] = "voigt"
+    struct_voigt = ase_atoms_to_structure(atoms_voigt)
+    assert struct_voigt.additional_fields["neptrain_virial_order"] == "gpumd"
+    np.testing.assert_allclose(struct_voigt.virial, gpumd_virial)
+    np.testing.assert_allclose(struct_voigt.nep_virial, gpumd_virial / len(atoms_voigt))
+
+    # 6-component info['stress'] defaults to ASE Voigt and expands to 9-component symmetric tensor.
+    voigt_stress = np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], dtype=np.float64)
+    atoms_stress = bulk("Fe", "bcc", a=2.87, cubic=True)
+    atoms_stress.info["stress"] = voigt_stress
+    struct_stress = ase_atoms_to_structure(atoms_stress)
+    np.testing.assert_allclose(
+        struct_stress.additional_fields["stress"],
+        [1.0, 6.0, 5.0, 6.0, 2.0, 4.0, 5.0, 4.0, 3.0],
+    )
+    np.testing.assert_allclose(
+        struct_stress.nep_virial,
+        -np.array([1.0, 2.0, 3.0, 6.0, 4.0, 5.0]) * struct_stress.volume / len(atoms_stress),
+        rtol=1e-6,
+    )
+
+    # Explicit GPUMD 6-component info['stress'] stays in GPUMD order.
+    gpumd_stress = np.array([1.0, 2.0, 3.0, 6.0, 4.0, 5.0], dtype=np.float64)
+    atoms_gpumd_stress = bulk("Fe", "bcc", a=2.87, cubic=True)
+    atoms_gpumd_stress.info["stress"] = gpumd_stress
+    atoms_gpumd_stress.info["neptrain_virial_order"] = "gpumd"
+    struct_gpumd_stress = ase_atoms_to_structure(atoms_gpumd_stress)
+    assert struct_gpumd_stress.additional_fields["stress"].shape == (6,)
+    np.testing.assert_allclose(
+        struct_gpumd_stress.nep_virial,
+        -gpumd_stress * struct_gpumd_stress.volume / len(atoms_gpumd_stress),
+        rtol=1e-6,
+    )
+
+    # Invalid length is rejected.
+    atoms_bad = bulk("Fe", "bcc", a=2.87, cubic=True)
+    atoms_bad.info["virial"] = np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float64)
+    with pytest.raises(ValueError, match="six or nine finite tensor values"):
+        ase_atoms_to_structure(atoms_bad)

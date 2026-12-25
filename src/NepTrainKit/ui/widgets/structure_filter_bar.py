@@ -201,6 +201,11 @@ def _detect_expression_unit(text: str) -> str:
     return ""
 
 
+def _condition_has_value(condition: StructureFilterCondition) -> bool:
+    """Return whether ``condition`` carries at least one non-blank value."""
+    return any(str(value).strip() for value in condition.text_values)
+
+
 def _surface_colors() -> tuple[str, str, str, str]:
     """Return theme-aware surface, border, text, and muted-text colors."""
     if isDarkTheme():
@@ -967,6 +972,7 @@ class StructureFilterEditorPopup(QFrame):
         self._rows: list[_ConditionRow] = []
         self._suggestions: dict[SearchType, dict[str, int]] = {}
         self._syncing = False
+        self._was_visible = False
         self._external_quick_filter_handler = False
         # Errors from previews started while typing are shown quietly; only an
         # explicit Done/Enter/Preview highlights the offending row.
@@ -1121,6 +1127,38 @@ class StructureFilterEditorPopup(QFrame):
         self._refresh_preset_menu()
         self._refresh_style()
 
+    def showEvent(self, event):
+        self._was_visible = True
+        super().showEvent(event)
+
+    def hideEvent(self, event):
+        was_visible = self._was_visible
+        self._was_visible = False
+        super().hideEvent(event)
+        if was_visible and not self._syncing:
+            self._prune_blank_rows(emit=True)
+
+    def _prune_blank_rows(self, *, emit: bool = True) -> bool:
+        """Drop untouched blank draft rows without disturbing filled conditions."""
+        blank_rows = [row for row in self._rows if not _condition_has_value(row.to_condition())]
+        if not blank_rows:
+            return False
+        for row in blank_rows:
+            self.rows_layout.removeWidget(row)
+            self._rows.remove(row)
+            row.hide()
+            row.deleteLater()
+        self._update_content_height()
+        spec = self.spec()
+        if hasattr(self, "_save_preset_action"):
+            self._save_preset_action.setEnabled(not spec.is_empty())
+        if spec.is_empty():
+            self._debounce.stop()
+            self.set_estimate(None, None)
+        if emit:
+            self.specChanged.emit(spec)
+        return True
+
     def resizeEvent(self, event):
         """Keep the Windows paint region inside the popup rect."""
         super().resizeEvent(event)
@@ -1260,11 +1298,7 @@ class StructureFilterEditorPopup(QFrame):
         if append:
             # Appended rows join the current AND/OR relation; drop blank drafts.
             current = self.spec()
-            kept = tuple(
-                condition
-                for condition in current.conditions
-                if any(str(value).strip() for value in condition.text_values)
-            )
+            kept = tuple(condition for condition in current.conditions if _condition_has_value(condition))
             spec = StructureFilterSpec(conditions=kept + spec.conditions, logic=current.logic)
         self.set_spec(spec)
         self._emit_spec()
@@ -1509,8 +1543,13 @@ class StructureFilterEditorPopup(QFrame):
     def _done(self) -> None:
         self._debounce.stop()
         self.mark_explicit_preview()
-        self.specChanged.emit(self.spec())
-        self.previewRequested.emit()
+        self._prune_blank_rows(emit=False)
+        spec = self.spec()
+        if hasattr(self, "_save_preset_action"):
+            self._save_preset_action.setEnabled(not spec.is_empty())
+        self.specChanged.emit(spec)
+        if not spec.is_empty():
+            self.previewRequested.emit()
         self.close()
 
     def focus_condition(self, condition_id: str | None) -> None:
@@ -1580,7 +1619,7 @@ class StructureFilterBar(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("structureFilterBar")
-        self.setFixedHeight(38)
+        self.setFixedHeight(40)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._spec = StructureFilterSpec()
         self._chips: list[FilterChip] = []
@@ -1616,8 +1655,8 @@ class StructureFilterBar(QFrame):
 
     def _build_ui(self) -> None:
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(6, 3, 6, 3)
-        layout.setSpacing(5)
+        layout.setContentsMargins(10, 4, 8, 4)
+        layout.setSpacing(8)
 
         self.chip_view = QWidget(self)
         self.chip_view.setObjectName("structureFilterChipView")
@@ -1627,7 +1666,7 @@ class StructureFilterBar(QFrame):
         self.chip_view.installEventFilter(self)
         self.chip_layout = QHBoxLayout(self.chip_view)
         self.chip_layout.setContentsMargins(0, 0, 0, 0)
-        self.chip_layout.setSpacing(4)
+        self.chip_layout.setSpacing(6)
         layout.addWidget(self.chip_view, 1)
 
         self.match_button = PushButton(self.tr("Matches —"), self)
@@ -1663,13 +1702,6 @@ class StructureFilterBar(QFrame):
         self.apply_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.apply_button.clicked.connect(self._apply_primary)
         install_fluent_tooltip(self.apply_button)
-        apply_btn_qss = (
-            "PrimaryPushButton#structureFilterApplyButton {"
-            " border-top-left-radius: 6px; border-bottom-left-radius: 6px;"
-            " border-top-right-radius: 0px; border-bottom-right-radius: 0px;"
-            " padding: 0 9px; font-size: 12px; font-weight: 600; }"
-        )
-        setCustomStyleSheet(self.apply_button, apply_btn_qss, apply_btn_qss)
         apply_layout.addWidget(self.apply_button)
 
         self.apply_mode_button = PrimaryToolButton(FluentIcon.CHEVRON_DOWN_MED, self.apply_group)
@@ -1680,20 +1712,9 @@ class StructureFilterBar(QFrame):
         self.apply_mode_button.setAccessibleName(self.tr("More selection actions"))
         install_fluent_tooltip(self.apply_mode_button)
         self.apply_mode_button.clicked.connect(self._show_apply_menu)
-        apply_mode_light = (
-            "PrimaryToolButton#structureFilterApplyModeButton {"
-            " border-top-left-radius: 0px; border-bottom-left-radius: 0px;"
-            " border-top-right-radius: 6px; border-bottom-right-radius: 6px;"
-            " border-left: 1px solid rgba(255, 255, 255, 0.28); padding: 0px; }"
-        )
-        apply_mode_dark = (
-            "PrimaryToolButton#structureFilterApplyModeButton {"
-            " border-top-left-radius: 0px; border-bottom-left-radius: 0px;"
-            " border-top-right-radius: 6px; border-bottom-right-radius: 6px;"
-            " border-left: 1px solid rgba(0, 0, 0, 0.22); padding: 0px; }"
-        )
-        setCustomStyleSheet(self.apply_mode_button, apply_mode_light, apply_mode_dark)
         apply_layout.addWidget(self.apply_mode_button)
+
+        self._refresh_split_apply_style(False, False)
 
         layout.addWidget(self.apply_group)
 
@@ -1790,11 +1811,7 @@ class StructureFilterBar(QFrame):
         if not text:
             return
         condition = parse_quick_filter_input(text)
-        kept = tuple(
-            existing
-            for existing in self._spec.conditions
-            if any(str(value).strip() for value in existing.text_values)
-        )
+        kept = tuple(existing for existing in self._spec.conditions if _condition_has_value(existing))
         spec = StructureFilterSpec(conditions=kept + (condition,), logic=self._spec.logic)
         self.quick_filter_edit.blockSignals(True)
         self.quick_filter_edit.clear()
@@ -1987,13 +2004,15 @@ class StructureFilterBar(QFrame):
         accent = themeColor().name()
         light = (
             "ToolButton#structureFilterInlineAdd {"
-            " background: transparent; border: 1px dashed #94A3B8; border-radius: 6px; padding: 0px; }"
-            f"ToolButton#structureFilterInlineAdd:hover {{ border-color: {accent}; background: rgba(15, 23, 42, 0.04); }}"
+            " background: #FFFFFF; border: 1px solid #CBD5E1; border-radius: 6px; padding: 0px; }"
+            f"ToolButton#structureFilterInlineAdd:hover {{ border-color: {accent}; background: #F1F5F9; }}"
+            f"ToolButton#structureFilterInlineAdd:pressed {{ border-color: {accent}; background: #E2E8F0; }}"
         )
         dark = (
             "ToolButton#structureFilterInlineAdd {"
-            " background: transparent; border: 1px dashed #5B606A; border-radius: 6px; padding: 0px; }"
-            f"ToolButton#structureFilterInlineAdd:hover {{ border-color: {accent}; background: rgba(255, 255, 255, 0.06); }}"
+            " background: #2F3237; border: 1px solid #4B5563; border-radius: 6px; padding: 0px; }"
+            f"ToolButton#structureFilterInlineAdd:hover {{ border-color: {accent}; background: #3A3D42; }}"
+            f"ToolButton#structureFilterInlineAdd:pressed {{ border-color: {accent}; background: #25282C; }}"
         )
         setCustomStyleSheet(button, light, dark)
 
@@ -2033,7 +2052,11 @@ class StructureFilterBar(QFrame):
         self._chips.clear()
         self._empty_hint = None
 
-        if not self._spec.conditions:
+        visible_conditions = [
+            condition for condition in self._spec.conditions if _condition_has_value(condition)
+        ]
+
+        if not visible_conditions:
             filter_entry = PushButton(FluentIcon.SEARCH, self.tr("+ Add filter (Ctrl+F)"), self.chip_view)
             filter_entry.setObjectName("structureFilterEmptyEntry")
             filter_entry.setFixedHeight(28)
@@ -2046,7 +2069,7 @@ class StructureFilterBar(QFrame):
             self.chip_layout.addStretch(1)
             return
 
-        if len(self._spec.conditions) >= 2:
+        if len(visible_conditions) >= 2:
             is_all = self._spec.logic == FilterLogic.ALL
             text = self.tr("AND") if is_all else self.tr("OR")
             logic_btn = PushButton(text, self.chip_view)
@@ -2062,12 +2085,15 @@ class StructureFilterBar(QFrame):
             install_fluent_tooltip(logic_btn)
             logic_btn.clicked.connect(self._toggle_logic)
             self._style_logic_button(logic_btn, self._spec.logic)
+            logic_font = logic_btn.font()
+            logic_font.setPixelSize(12)
+            logic_btn.setFont(logic_font)
             logic_btn.setFixedWidth(max(36, logic_btn.fontMetrics().horizontalAdvance(text) + 14))
             self.logic_button = logic_btn
             self.logic_label = logic_btn
             self.chip_layout.addWidget(logic_btn)
 
-        for condition in self._spec.conditions:
+        for condition in visible_conditions:
             kind, value = self._condition_summary(condition)
             chip = FilterChip(
                 condition.condition_id,
@@ -2083,7 +2109,7 @@ class StructureFilterBar(QFrame):
 
         add_btn = ToolButton(FluentIcon.ADD, self.chip_view)
         add_btn.setObjectName("structureFilterInlineAdd")
-        add_btn.setFixedSize(24, 28)
+        add_btn.setFixedSize(28, 28)
         add_btn.setIconSize(QSize(11, 11))
         add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         add_btn.setToolTip(self.tr("Add filter condition (Ctrl+F)"))
@@ -2139,6 +2165,36 @@ class StructureFilterBar(QFrame):
         raw_widths = [chip.sizeHint().width() for chip in self._chips]
         total_width = sum(raw_widths) + spacing * max(0, len(raw_widths) - 1)
         overflow_reserve = 38 + spacing
+
+        min_shared_chip_width = 112
+        if (
+            total_width > available
+            and len(self._chips) >= 2
+            and available >= len(self._chips) * min_shared_chip_width + spacing * (len(self._chips) - 1)
+        ):
+            target_sum = available - spacing * (len(self._chips) - 1)
+            widths = list(raw_widths)
+            deficit = sum(widths) - target_sum
+            while deficit > 0:
+                widest_idx = max(range(len(widths)), key=lambda idx: widths[idx])
+                if widths[widest_idx] <= min_shared_chip_width:
+                    break
+                take = min(deficit, widths[widest_idx] - min_shared_chip_width)
+                widths[widest_idx] -= take
+                deficit -= take
+            if deficit == 0:
+                for chip, orig, clamped in zip(self._chips, raw_widths, widths):
+                    if clamped < orig:
+                        chip.set_max_chip_width(clamped)
+                    chip.setVisible(True)
+                overflow = self._overflow_button
+                if overflow is not None:
+                    self.chip_layout.removeWidget(overflow)
+                    overflow.hide()
+                    overflow.deleteLater()
+                    self._overflow_button = None
+                return
+
         budget = available if total_width <= available else max(0, available - overflow_reserve)
 
         used = 0
@@ -2150,7 +2206,13 @@ class StructureFilterBar(QFrame):
                 chip.setVisible(True)
                 used += needed
                 visible_count += 1
-            elif index == 0 and self.chip_view.width() >= 120 and available >= 90:
+            elif visible_count > 0 and (budget - used - spacing) >= 104:
+                clamped = budget - used - spacing
+                chip.set_max_chip_width(clamped)
+                chip.setVisible(True)
+                used += spacing + clamped
+                visible_count += 1
+            elif index == 0 and self.chip_view.width() >= 120 and available >= 80:
                 max_first = max(72, available - (overflow_reserve if len(self._chips) > 1 else 0))
                 chip.set_max_chip_width(max_first)
                 chip.setVisible(True)
@@ -2271,6 +2333,128 @@ class StructureFilterBar(QFrame):
             self.match_button.adjustSize()
         self._refresh_actions()
 
+    def _refresh_split_apply_style(self, primary_enabled: bool, menu_enabled: bool) -> None:
+        """Keep the split apply button visually unified across all enable-state pairs."""
+        apply_radii = (
+            "border-top-left-radius: 6px; border-bottom-left-radius: 6px;"
+            " border-top-right-radius: 0px; border-bottom-right-radius: 0px;"
+            " border-right: none; padding: 0 9px; font-size: 12px; font-weight: 600;"
+        )
+        apply_light = (
+            f"PrimaryPushButton#structureFilterApplyButton {{ {apply_radii}"
+            " color: #FFFFFF; background-color: --ThemeColorPrimary;"
+            " border: 1px solid --ThemeColorLight1; border-bottom: 1px solid --ThemeColorDark1;"
+            " border-right: none; }"
+            f"PrimaryPushButton#structureFilterApplyButton:hover {{ {apply_radii}"
+            " color: #FFFFFF; background-color: --ThemeColorLight1;"
+            " border: 1px solid --ThemeColorLight2; border-bottom: 1px solid --ThemeColorDark1;"
+            " border-right: none; }"
+            f"PrimaryPushButton#structureFilterApplyButton:pressed {{ {apply_radii}"
+            " color: rgba(255, 255, 255, 0.78); background-color: --ThemeColorDark1;"
+            " border: 1px solid --ThemeColorDark1; border-right: none; }"
+            f"PrimaryPushButton#structureFilterApplyButton:disabled {{ {apply_radii}"
+            " color: #94A3B8; background-color: #E2E8F0;"
+            " border: 1px solid #CBD5E1; border-right: none; }"
+        )
+        apply_dark = (
+            f"PrimaryPushButton#structureFilterApplyButton {{ {apply_radii}"
+            " color: #000000; background-color: --ThemeColorPrimary;"
+            " border: 1px solid --ThemeColorLight1; border-bottom: 1px solid --ThemeColorLight2;"
+            " border-right: none; }"
+            f"PrimaryPushButton#structureFilterApplyButton:hover {{ {apply_radii}"
+            " color: #000000; background-color: --ThemeColorDark1;"
+            " border: 1px solid --ThemeColorLight1; border-bottom: 1px solid --ThemeColorLight2;"
+            " border-right: none; }"
+            f"PrimaryPushButton#structureFilterApplyButton:pressed {{ {apply_radii}"
+            " color: rgba(0, 0, 0, 0.65); background-color: --ThemeColorDark2;"
+            " border: 1px solid --ThemeColorDark2; border-right: none; }"
+            f"PrimaryPushButton#structureFilterApplyButton:disabled {{ {apply_radii}"
+            " color: #7C8492; background-color: #34373C;"
+            " border: 1px solid #4A4E57; border-right: none; }"
+        )
+        setCustomStyleSheet(self.apply_button, apply_light, apply_dark)
+
+        mode_radii = (
+            "border-top-left-radius: 0px; border-bottom-left-radius: 0px;"
+            " border-top-right-radius: 6px; border-bottom-right-radius: 6px;"
+            " padding: 0px;"
+        )
+        if primary_enabled:
+            mode_light = (
+                f"PrimaryToolButton#structureFilterApplyModeButton {{ {mode_radii}"
+                " background-color: --ThemeColorPrimary;"
+                " border: 1px solid --ThemeColorLight1; border-bottom: 1px solid --ThemeColorDark1;"
+                " border-left: 1px solid rgba(255, 255, 255, 0.3); }"
+                f"PrimaryToolButton#structureFilterApplyModeButton:hover {{ {mode_radii}"
+                " background-color: --ThemeColorLight1;"
+                " border: 1px solid --ThemeColorLight2; border-bottom: 1px solid --ThemeColorDark1;"
+                " border-left: 1px solid rgba(255, 255, 255, 0.3); }"
+                f"PrimaryToolButton#structureFilterApplyModeButton:pressed {{ {mode_radii}"
+                " background-color: --ThemeColorDark1;"
+                " border: 1px solid --ThemeColorDark1;"
+                " border-left: 1px solid rgba(255, 255, 255, 0.3); }"
+                f"PrimaryToolButton#structureFilterApplyModeButton:disabled {{ {mode_radii}"
+                " background-color: #E2E8F0; border: 1px solid #CBD5E1;"
+                " border-left: 1px solid #CBD5E1; }"
+            )
+            mode_dark = (
+                f"PrimaryToolButton#structureFilterApplyModeButton {{ {mode_radii}"
+                " background-color: --ThemeColorPrimary;"
+                " border: 1px solid --ThemeColorLight1; border-bottom: 1px solid --ThemeColorLight2;"
+                " border-left: 1px solid rgba(255, 255, 255, 0.3); }"
+                f"PrimaryToolButton#structureFilterApplyModeButton:hover {{ {mode_radii}"
+                " background-color: --ThemeColorDark1;"
+                " border: 1px solid --ThemeColorLight1; border-bottom: 1px solid --ThemeColorLight2;"
+                " border-left: 1px solid rgba(255, 255, 255, 0.3); }"
+                f"PrimaryToolButton#structureFilterApplyModeButton:pressed {{ {mode_radii}"
+                " background-color: --ThemeColorDark2;"
+                " border: 1px solid --ThemeColorDark2;"
+                " border-left: 1px solid rgba(255, 255, 255, 0.3); }"
+                f"PrimaryToolButton#structureFilterApplyModeButton:disabled {{ {mode_radii}"
+                " background-color: #34373C; border: 1px solid #4A4E57;"
+                " border-left: 1px solid #4A4E57; }"
+            )
+            self.apply_mode_button.setProperty("splitTone", "primary")
+            self.apply_mode_button.setIcon(FluentIcon.CHEVRON_DOWN_MED)
+        else:
+            mode_light = (
+                f"PrimaryToolButton#structureFilterApplyModeButton {{ {mode_radii}"
+                " background-color: #E2E8F0; color: #475569;"
+                " border: 1px solid #CBD5E1; border-left: 1px solid #CBD5E1; }"
+                f"PrimaryToolButton#structureFilterApplyModeButton:hover {{ {mode_radii}"
+                " background-color: #CBD5E1; color: #1E293B;"
+                " border: 1px solid #94A3B8; border-left: 1px solid #94A3B8; }"
+                f"PrimaryToolButton#structureFilterApplyModeButton:pressed {{ {mode_radii}"
+                " background-color: #BCC8D8; color: #1E293B;"
+                " border: 1px solid #94A3B8; border-left: 1px solid #94A3B8; }"
+                f"PrimaryToolButton#structureFilterApplyModeButton:disabled {{ {mode_radii}"
+                " background-color: #E2E8F0; color: #94A3B8;"
+                " border: 1px solid #CBD5E1; border-left: 1px solid #CBD5E1; }"
+            )
+            mode_dark = (
+                f"PrimaryToolButton#structureFilterApplyModeButton {{ {mode_radii}"
+                " background-color: #3A3D42; color: #CBD5E1;"
+                " border: 1px solid #4A4E57; border-left: 1px solid #4A4E57; }"
+                f"PrimaryToolButton#structureFilterApplyModeButton:hover {{ {mode_radii}"
+                " background-color: #464A52; color: #F1F5F9;"
+                " border: 1px solid #5D6370; border-left: 1px solid #5D6370; }"
+                f"PrimaryToolButton#structureFilterApplyModeButton:pressed {{ {mode_radii}"
+                " background-color: #2F3237; color: #CBD5E1;"
+                " border: 1px solid #4A4E57; border-left: 1px solid #4A4E57; }"
+                f"PrimaryToolButton#structureFilterApplyModeButton:disabled {{ {mode_radii}"
+                " background-color: #34373C; color: #7C8492;"
+                " border: 1px solid #4A4E57; border-left: 1px solid #4A4E57; }"
+            )
+            dark = isDarkTheme()
+            if menu_enabled:
+                icon_color = QColor("#CBD5E1") if dark else QColor("#475569")
+                self.apply_mode_button.setProperty("splitTone", "neutral")
+            else:
+                icon_color = QColor("#7C8492") if dark else QColor("#94A3B8")
+                self.apply_mode_button.setProperty("splitTone", "disabled")
+            self.apply_mode_button.setIcon(FluentIcon.CHEVRON_DOWN_MED.icon(color=icon_color))
+        setCustomStyleSheet(self.apply_mode_button, mode_light, mode_dark)
+
     def _refresh_actions(self) -> None:
         has_query = not self._spec.is_empty()
         if self._result_current and self._match_count is not None:
@@ -2282,6 +2466,7 @@ class StructureFilterBar(QFrame):
         menu_enabled = self._result_current or has_query or self._selection_count > 0
         self.apply_button.setEnabled(primary_enabled)
         self.apply_mode_button.setEnabled(menu_enabled)
+        self._refresh_split_apply_style(primary_enabled, menu_enabled)
         if primary_enabled:
             self.apply_button.setToolTip(self.tr("Replace current selection with matching structures"))
         elif self._result_current and self._match_count == 0:
@@ -2345,6 +2530,10 @@ class StructureFilterBar(QFrame):
         if self._overflow_button is not None:
             self._style_overflow_button(self._overflow_button)
         self._refresh_match_style(self._match_state)
+        self._refresh_split_apply_style(
+            self.apply_button.isEnabled(),
+            self.apply_mode_button.isEnabled(),
+        )
         for chip in self._chips:
             chip._refresh_style()
         self._popup._refresh_style()

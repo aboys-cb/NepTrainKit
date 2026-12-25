@@ -190,6 +190,25 @@ def _extract_xy_arrays(dataset: Any) -> tuple[np.ndarray | None, np.ndarray | No
     return None, None
 
 
+def _format_metric_value(
+    value: float,
+    display_unit: str,
+    metric_unit: str,
+    metric_scale: float,
+) -> str:
+    """Format an error metric, promoting milli-units to base units when ``|value| >= 1.0``."""
+    if not np.isfinite(value):
+        return ""
+    if metric_scale > 1.0 and display_unit and abs(value) >= 1.0:
+        if abs(value) >= 10000.0:
+            return f"{value:.2e} {display_unit}".strip()
+        return f"{value:.2f} {display_unit}".strip()
+    scaled = value * metric_scale
+    if abs(scaled) >= 10000.0:
+        return f"{scaled:.2e} {metric_unit}".strip()
+    return f"{scaled:.2f} {metric_unit}".strip()
+
+
 def compute_fallback_dataset_metrics(dataset: Any) -> dict[str, Any]:
     """Compute a ``get_dataset_metrics``-compatible payload for mock or legacy canvases."""
     if dataset is None:
@@ -277,10 +296,16 @@ def compute_fallback_dataset_metrics(dataset: Any) -> dict[str, Any]:
             if ss_tot > 0.0:
                 r2 = float(1.0 - ss_res / ss_tot)
 
-    if not rmse_text and np.isfinite(rmse):
-        rmse_text = f"{rmse * metric_scale:.2f} {metric_unit}".strip()
+    should_promote_rmse = (
+        np.isfinite(rmse)
+        and metric_scale > 1.0
+        and bool(display_unit)
+        and abs(rmse) >= 1.0
+    )
+    if np.isfinite(rmse) and (should_promote_rmse or not rmse_text):
+        rmse_text = _format_metric_value(rmse, display_unit, metric_unit, metric_scale)
     if np.isfinite(mae):
-        mae_text = f"{mae * metric_scale:.2f} {metric_unit}".strip()
+        mae_text = _format_metric_value(mae, display_unit, metric_unit, metric_scale)
     if np.isfinite(r2):
         r2_text = f"{r2:.4f}"
 
@@ -313,17 +338,19 @@ class _CompactSegmentedPill(QFrame):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self._object_name = object_name
+        self._compact = False
         self.setObjectName(object_name)
-        self.setFixedHeight(24)
+        self.setFixedHeight(28)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._value = options[0][0] if options else ""
         self._buttons: dict[str, QPushButton] = {}
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
 
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(2, 2, 2, 2)
-        layout.setSpacing(2)
+        self._layout = QHBoxLayout(self)
+        self._layout.setContentsMargins(3, 2, 3, 2)
+        self._layout.setSpacing(3)
 
         for index, (value, label, tooltip) in enumerate(options):
             button = QPushButton(label, self)
@@ -333,28 +360,61 @@ class _CompactSegmentedPill(QFrame):
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             button.setToolTip(tooltip)
-            button.setFixedHeight(20)
+            button.setFixedHeight(22)
             button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             button.clicked.connect(lambda _checked=False, v=value: self._handle_click(v))
             self._group.addButton(button, index)
             self._buttons[value] = button
-            layout.addWidget(button)
+            self._layout.addWidget(button)
+
+        self._apply_style()
+        if self._value:
+            self.set_value(self._value)
+
+    def is_compact(self) -> bool:
+        """Return whether tighter padding is active for narrow widths."""
+        return self._compact
+
+    def set_compact(self, compact: bool) -> None:
+        """Toggle tighter padding/spacing when the parent header is narrow."""
+        target = bool(compact)
+        if target == self._compact:
+            return
+        self._compact = target
+        self._apply_style()
+
+    def _apply_style(self) -> None:
+        object_name = self._object_name
+        if self._compact:
+            self._layout.setContentsMargins(2, 2, 2, 2)
+            self._layout.setSpacing(2)
+            outer_radius = 6
+            inner_radius = 4
+            font_size = "11px"
+            h_padding = 6
+        else:
+            self._layout.setContentsMargins(3, 2, 3, 2)
+            self._layout.setSpacing(3)
+            outer_radius = 7
+            inner_radius = 5
+            font_size = "11.5px"
+            h_padding = 10
 
         self.setStyleSheet(
             f"QFrame#{object_name} {{"
             f" background-color: {palette.SURFACE_SUBTLE};"
             f" border: 1px solid {palette.BORDER};"
-            f" border-radius: 6px;"
+            f" border-radius: {outer_radius}px;"
             f"}}"
             f"QFrame#{object_name} QPushButton {{"
             f" background-color: transparent;"
             f" border: 1px solid transparent;"
-            f" border-radius: 4px;"
+            f" border-radius: {inner_radius}px;"
             f" color: {palette.TEXT_SECONDARY};"
-            f" font-size: 11px;"
+            f" font-size: {font_size};"
             f" font-weight: 500;"
             f" min-width: 0px;"
-            f" padding: 0 6px;"
+            f" padding: 0 {h_padding}px;"
             f"}}"
             f"QFrame#{object_name} QPushButton:hover:!checked {{"
             f" background-color: {palette.SURFACE_HOVER};"
@@ -367,8 +427,12 @@ class _CompactSegmentedPill(QFrame):
             f" font-weight: 600;"
             f"}}"
         )
-        if self._value:
-            self.set_value(self._value)
+        for button in self._buttons.values():
+            button.ensurePolished()
+            button.updateGeometry()
+        self._layout.invalidate()
+        self._layout.activate()
+        self.updateGeometry()
 
     def value(self) -> str:
         """Return the currently selected option value."""
@@ -404,7 +468,7 @@ class PlotStageHeaderBar(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("plotStageHeaderBar")
-        self.setFixedHeight(36)
+        self.setFixedHeight(40)
         self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self._has_metrics = False
@@ -425,8 +489,8 @@ class PlotStageHeaderBar(QFrame):
 
         layout = QHBoxLayout(self)
         layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
-        layout.setContentsMargins(8, 0, 8, 0)
-        layout.setSpacing(5)
+        layout.setContentsMargins(14, 0, 12, 0)
+        layout.setSpacing(8)
 
         # Left zone: normalized scientific title + unit / subtitle caption
         self.title_label = QLabel(self)
@@ -453,6 +517,7 @@ class PlotStageHeaderBar(QFrame):
             f" color: {palette.TEXT_SECONDARY};"
             f" font-size: 11.5px;"
             f" font-weight: 500;"
+            f" padding-left: 3px;"
             f"}}"
         )
         self.unit_label.hide()
@@ -466,7 +531,7 @@ class PlotStageHeaderBar(QFrame):
         self.metrics_container.setStyleSheet("background: transparent; border: none;")
         metrics_layout = QHBoxLayout(self.metrics_container)
         metrics_layout.setContentsMargins(0, 0, 0, 0)
-        metrics_layout.setSpacing(4)
+        metrics_layout.setSpacing(6)
 
         mono_family = _monospace_font_family()
         self.rmse_chip = QLabel(self.metrics_container)
@@ -475,12 +540,12 @@ class PlotStageHeaderBar(QFrame):
             f"QLabel#plotRmseChip {{"
             f" background-color: {palette.ACCENT_SOFT};"
             f" border: 1px solid {palette.ACCENT_BORDER};"
-            f" border-radius: 10px;"
+            f" border-radius: 11px;"
             f" color: {palette.ACCENT_PRESSED};"
             f" font-family: {mono_family};"
             f" font-size: 11px;"
             f" font-weight: 700;"
-            f" padding: 1px 6px;"
+            f" padding: 2px 8px;"
             f"}}"
         )
         metrics_layout.addWidget(self.rmse_chip)
@@ -488,12 +553,12 @@ class PlotStageHeaderBar(QFrame):
         neutral_chip_style = (
             f" background-color: {palette.SURFACE_SUBTLE};"
             f" border: 1px solid {palette.BORDER};"
-            f" border-radius: 10px;"
+            f" border-radius: 11px;"
             f" color: {palette.TEXT_PRIMARY};"
             f" font-family: {mono_family};"
             f" font-size: 11px;"
             f" font-weight: 500;"
-            f" padding: 1px 6px;"
+            f" padding: 2px 8px;"
         )
         self.mae_chip = QLabel(self.metrics_container)
         self.mae_chip.setObjectName("plotMaeChip")
@@ -510,7 +575,7 @@ class PlotStageHeaderBar(QFrame):
 
         self.controls_divider = QFrame(self)
         self.controls_divider.setObjectName("plotHeaderDivider")
-        self.controls_divider.setFixedSize(1, 16)
+        self.controls_divider.setFixedSize(1, 18)
         self.controls_divider.setStyleSheet(
             f"QFrame#plotHeaderDivider {{ background-color: {palette.BORDER}; border: none; }}"
         )
@@ -518,6 +583,13 @@ class PlotStageHeaderBar(QFrame):
         layout.addWidget(self.controls_divider, 0, Qt.AlignmentFlag.AlignVCenter)
 
         # Compact segmented controls: Focus Mode + Thumbnail Dock
+        self._controls_container = QWidget(self)
+        self._controls_container.setObjectName("plotHeaderControls")
+        self._controls_container.setStyleSheet("background: transparent; border: none;")
+        self._controls_layout = QHBoxLayout(self._controls_container)
+        self._controls_layout.setContentsMargins(0, 0, 0, 0)
+        self._controls_layout.setSpacing(10)
+
         self.range_mode_control = _CompactSegmentedPill(
             (
                 (
@@ -536,12 +608,12 @@ class PlotStageHeaderBar(QFrame):
                 ),
             ),
             object_name="plotRangeModeControl",
-            parent=self,
+            parent=self._controls_container,
         )
         self.range_mode_control.valueRequested.connect(self.rangeModeRequested.emit)
         self.smart_focus_button = self.range_mode_control.button_for("smart")
         self.full_range_button = self.range_mode_control.button_for("full")
-        layout.addWidget(self.range_mode_control, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._controls_layout.addWidget(self.range_mode_control, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.thumbnail_dock_control = _CompactSegmentedPill(
             (
@@ -559,12 +631,15 @@ class PlotStageHeaderBar(QFrame):
                 ),
             ),
             object_name="plotThumbnailDockControl",
-            parent=self,
+            parent=self._controls_container,
         )
         self.thumbnail_dock_control.valueRequested.connect(self.thumbnailDockRequested.emit)
         self.dock_bottom_button = self.thumbnail_dock_control.button_for("bottom")
         self.dock_side_button = self.thumbnail_dock_control.button_for("side")
-        layout.addWidget(self.thumbnail_dock_control, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._controls_layout.addWidget(
+            self.thumbnail_dock_control, 0, Qt.AlignmentFlag.AlignVCenter
+        )
+        layout.addWidget(self._controls_container, 0, Qt.AlignmentFlag.AlignVCenter)
 
     @property
     def range_mode(self) -> str:
@@ -577,7 +652,7 @@ class PlotStageHeaderBar(QFrame):
         return self.thumbnail_dock_control.value()
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt override
-        return QSize(0, self.height() or 36)
+        return QSize(0, self.height() or 40)
 
     def has_visible_metrics(self) -> bool:
         """Return whether parity fit metric chips are currently displayed."""
@@ -679,8 +754,8 @@ class PlotStageHeaderBar(QFrame):
         """Compute the exact row width from currently visible header widgets."""
         layout = self.layout()
         margins = layout.contentsMargins() if layout is not None else None
-        spacing = layout.spacing() if layout is not None else 5
-        width = (margins.left() + margins.right()) if margins is not None else 16
+        spacing = layout.spacing() if layout is not None else 8
+        width = (margins.left() + margins.right()) if margins is not None else 26
 
         visible_widths = [
             widget.sizeHint().width()
@@ -688,15 +763,13 @@ class PlotStageHeaderBar(QFrame):
                 self.title_label,
                 self.unit_label,
                 self.controls_divider,
-                self.range_mode_control,
-                self.thumbnail_dock_control,
             )
             if not widget.isHidden()
         ]
 
         if not self.metrics_container.isHidden():
             m_layout = self.metrics_container.layout()
-            m_spacing = m_layout.spacing() if m_layout is not None else 4
+            m_spacing = m_layout.spacing() if m_layout is not None else 6
             chip_widths = [
                 chip.sizeHint().width()
                 for chip in (self.rmse_chip, self.mae_chip, self.r2_chip)
@@ -707,16 +780,39 @@ class PlotStageHeaderBar(QFrame):
                     sum(chip_widths) + m_spacing * (len(chip_widths) - 1)
                 )
 
+        if not self._controls_container.isHidden():
+            c_spacing = self._controls_layout.spacing()
+            control_widths = [
+                control.sizeHint().width()
+                for control in (self.range_mode_control, self.thumbnail_dock_control)
+                if not control.isHidden()
+            ]
+            if control_widths:
+                visible_widths.append(
+                    sum(control_widths) + c_spacing * (len(control_widths) - 1)
+                )
+
         if not visible_widths:
             return width
-        return width + sum(visible_widths) + spacing * (len(visible_widths) - 1)
+        # Include the stretch item between the left and right zones in gap count.
+        return width + sum(visible_widths) + spacing * len(visible_widths)
 
     def _sync_responsive_visibility(self) -> None:
         """Progressively compact secondary captions/chips when the plot pane is narrow."""
+        layout = self.layout()
+        if layout is not None:
+            layout.setContentsMargins(14, 0, 12, 0)
+            layout.setSpacing(8)
+        self.range_mode_control.set_compact(False)
+        self.thumbnail_dock_control.set_compact(False)
+        self._controls_layout.setSpacing(10)
+
         self.unit_label.setVisible(bool(self._unit_text))
         self.rmse_chip.setVisible(bool(self._has_metrics and self._rmse_text))
         self.mae_chip.setVisible(bool(self._has_metrics and self._mae_text))
         self.r2_chip.setVisible(bool(self._has_metrics and self._r2_text))
+        self.metrics_container.setVisible(self._has_metrics)
+        self.controls_divider.setVisible(self._has_metrics)
 
         if self.isVisible() and self.width() > 0:
             available = self.width()
@@ -726,10 +822,24 @@ class PlotStageHeaderBar(QFrame):
                 if not secondary.isHidden():
                     secondary.hide()
 
+            if available < 420 or self._required_row_width() > available:
+                self.range_mode_control.set_compact(True)
+                self.thumbnail_dock_control.set_compact(True)
+                self._controls_layout.setSpacing(6)
+                if available < 420 and layout is not None:
+                    layout.setContentsMargins(8, 0, 8, 0)
+                    layout.setSpacing(4)
+
+            if self._required_row_width() > available and self._has_metrics:
+                self.rmse_chip.hide()
+                self.metrics_container.hide()
+                self.controls_divider.hide()
+
         if self.metrics_container.layout() is not None:
             self.metrics_container.layout().invalidate()
-        if self.layout() is not None:
-            self.layout().invalidate()
+        self._controls_layout.invalidate()
+        if layout is not None:
+            layout.invalidate()
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override
         super().resizeEvent(event)
@@ -817,7 +927,7 @@ class OutlierCalloutPill(QPushButton):
         self.setObjectName("outlierCalloutPill")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.setFixedHeight(24)
+        self.setFixedHeight(26)
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self._current_mode = "smart"
         self._target_mode: str | None = None
@@ -840,11 +950,11 @@ class OutlierCalloutPill(QPushButton):
                 f"QPushButton#outlierCalloutPill {{"
                 f" background-color: {palette.ACCENT_SOFT};"
                 f" border: 1px solid {palette.ACCENT_BORDER};"
-                f" border-radius: 12px;"
+                f" border-radius: 13px;"
                 f" color: {palette.ACCENT_PRESSED};"
                 f" font-size: 11.5px;"
                 f" font-weight: 600;"
-                f" padding: 0 11px;"
+                f" padding: 0 12px;"
                 f"}}"
                 f"QPushButton#outlierCalloutPill:hover {{"
                 f" background-color: {palette.SURFACE_ACTIVE};"
@@ -862,11 +972,11 @@ class OutlierCalloutPill(QPushButton):
             f"QPushButton#outlierCalloutPill {{"
             f" background-color: {palette.WARNING_SOFT};"
             f" border: 1px solid {palette.WARNING_BORDER};"
-            f" border-radius: 12px;"
+            f" border-radius: 13px;"
             f" color: {palette.WARNING_STRONG};"
             f" font-size: 11.5px;"
             f" font-weight: 700;"
-            f" padding: 0 11px;"
+            f" padding: 0 12px;"
             f"}}"
             f"QPushButton#outlierCalloutPill:hover {{"
             f" background-color: {palette.WARNING_SOFT};"
@@ -948,7 +1058,7 @@ class OutlierCalloutPill(QPushButton):
         self.show()
         self.position_in_parent()
 
-    def position_in_parent(self, inset_x: int = 78, inset_y: int = 12) -> None:
+    def position_in_parent(self, inset_x: int = 86, inset_y: int = 26) -> None:
         """Anchor the pill inside the top-left of the main plot, clear of axis labels."""
         parent = self.parentWidget()
         if parent is None:
@@ -956,7 +1066,7 @@ class OutlierCalloutPill(QPushButton):
         self.adjustSize()
         hint = self.sizeHint()
         width = max(hint.width(), self.minimumWidth())
-        height = max(hint.height(), self.minimumHeight(), 24)
+        height = max(hint.height(), self.minimumHeight(), 26)
         parent_w = parent.width()
         parent_h = parent.height()
         if parent_w > 0:

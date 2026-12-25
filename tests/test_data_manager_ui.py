@@ -125,16 +125,9 @@ class TestDataManagerUi(unittest.TestCase):
         header = model_widget._view.header()
 
         self.assertFalse(header.stretchLastSection())
-        self.assertEqual(
-            header.sectionResizeMode(7),
-            QHeaderView.ResizeMode.ResizeToContents,
-        )
-        self.assertGreaterEqual(
-            header.sectionSizeHint(7),
-            header.fontMetrics().horizontalAdvance(
-                model_widget._model.headerData(7, Qt.Orientation.Horizontal)
-            ),
-        )
+        # Created-at column is permanently moved into the selected-potential details card & tooltip
+        # so toggling the left sidebar never shifts visible table columns.
+        self.assertTrue(model_widget._view.isColumnHidden(7))
 
     def test_model_row_click_emits_own_project_id_from_any_column(self):
         model_widget = ModelItemWidget()
@@ -281,7 +274,6 @@ if __name__ == "__main__":
 
 def test_registry_filters_projects_and_shares_live_validation_roles(scored, monkeypatch):
     monkeypatch.setenv("NEPTRAINKIT_LIBRARY", str(scored.service.library.root))
-    monkeypatch.setattr(data_manager_module, "seed_nep_data_git", lambda *_: None)
     page = data_manager_module.DataManagerWidget()
     page.resize(750, 600)
     page.show()
@@ -316,7 +308,6 @@ def test_registry_filters_projects_and_shares_live_validation_roles(scored, monk
 
 def test_registry_refresh_preserves_its_own_suite(scored, monkeypatch):
     monkeypatch.setenv("NEPTRAINKIT_LIBRARY", str(scored.service.library.root))
-    monkeypatch.setattr(data_manager_module, "seed_nep_data_git", lambda *_: None)
     other = scored.service.create_suite("EOS only", [scored.eos["id"]])
     page = data_manager_module.DataManagerWidget()
     page.show()
@@ -363,7 +354,6 @@ def test_registry_metric_picker_uses_the_same_cached_metric_for_every_model(scor
     from PySide6.QtWidgets import QMenu
 
     monkeypatch.setenv("NEPTRAINKIT_LIBRARY", str(scored.service.library.root))
-    monkeypatch.setattr(data_manager_module, "seed_nep_data_git", lambda *_: None)
     page = data_manager_module.DataManagerWidget()
     page.show()
     QApplication.processEvents()
@@ -420,7 +410,6 @@ def test_projects_open_in_show_nep_and_dockable_project_sidebar(scored, monkeypa
     from NepTrainKit.ui.pages.show_nep import ShowNepWidget
 
     monkeypatch.setenv("NEPTRAINKIT_LIBRARY", str(scored.service.library.root))
-    monkeypatch.setattr(data_manager_module, "seed_nep_data_git", lambda *_: None)
 
     class CustomHost(QWidget):
         def __init__(self):
@@ -509,3 +498,310 @@ def test_projects_open_in_show_nep_and_dockable_project_sidebar(scored, monkeypa
     fallback_host.close()
     page.close()
     host.close()
+
+
+def test_fresh_potential_library_starts_empty_without_nep_data(tmp_path, monkeypatch):
+    monkeypatch.setenv("NEPTRAINKIT_LIBRARY", str(tmp_path / "fresh-library"))
+    page = data_manager_module.DataManagerWidget()
+    page.show()
+    QApplication.processEvents()
+    try:
+        assert page.project_service.search_projects() == []
+        assert page.data_item_widget.model_item_dict == {}
+        assert not page.data_item_widget.empty_hint.isHidden()
+    finally:
+        page.close()
+        page.deleteLater()
+
+
+def test_potential_library_inline_filters_and_multi_select_compare(scored, monkeypatch):
+    from PySide6.QtCore import QItemSelectionModel
+
+    monkeypatch.setenv("NEPTRAINKIT_LIBRARY", str(scored.service.library.root))
+    page = data_manager_module.DataManagerWidget()
+    navigated = []
+    page.navigateRequested.connect(navigated.append)
+    page.resize(1120, 640)
+    page.show()
+    QApplication.processEvents()
+    view = page.data_item_widget
+    try:
+        # Architecture/Elements and Tags remain visible at 1120px width.
+        assert not view._view.isColumnHidden(2)
+        assert not view._view.isColumnHidden(6)
+
+        # Quick search matches elements directly without needing a redundant element filter control.
+        view.quick_search.setText("Pb Te")
+        assert view.count_label.text().endswith("versions") or view.count_label.text() == "1 version"
+        assert view.count_label.text() != "0 versions"
+        view.quick_search.setText("Au")
+        assert view.count_label.text() == "0 versions"
+        view.quick_search.clear()
+        assert view.count_label.text() != "0 versions"
+
+        # Multi-selecting 2+ potentials surfaces Compare selected and hands off to Validation.
+        assert view.compare_selected_button.isHidden()
+        selection = view._view.selectionModel()
+        selection.clearSelection()
+        selection.select(
+            view._model.index(0, 0),
+            QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
+        )
+        selection.select(
+            view._model.index(1, 0),
+            QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
+        )
+        QApplication.processEvents()
+        assert not view.compare_selected_button.isHidden()
+        assert "(2)" in view.compare_selected_button.text()
+        selected_ids = view.selected_model_ids()
+        assert len(selected_ids) == 2
+
+        view.compare_selected_button.click()
+        QApplication.processEvents()
+        assert navigated == [page.validation_page]
+        active_ids = set(page.library_widget.comparison_curve_ids())
+        assert set(selected_ids) <= active_ids
+    finally:
+        page.close()
+        page.deleteLater()
+
+
+def test_project_sidebar_smooth_animation(scored, monkeypatch):
+    from PySide6.QtCore import QEventLoop, QTimer
+
+    monkeypatch.setenv("NEPTRAINKIT_LIBRARY", str(scored.service.library.root))
+    page = data_manager_module.DataManagerWidget()
+    page.resize(1120, 640)
+    page.show()
+    QApplication.processEvents()
+    try:
+        assert page.project_sidebar.isHidden()
+        page.set_project_sidebar_open(True, animate=True)
+        assert page._sidebar_anim is not None
+        assert not page.project_sidebar.isHidden()
+        assert page.data_item_widget.manage_projects.isChecked()
+
+        loop = QEventLoop()
+        page._sidebar_anim.finished.connect(loop.quit)
+        QTimer.singleShot(1500, loop.quit)
+        loop.exec()
+        QApplication.processEvents()
+        assert page._sidebar_anim is None
+        assert not page.project_sidebar.isHidden()
+        assert page.project_sidebar.width() >= 220
+
+        page.set_project_sidebar_open(False, animate=True)
+        assert page._sidebar_anim is not None
+        assert not page.data_item_widget.manage_projects.isChecked()
+        loop = QEventLoop()
+        page._sidebar_anim.finished.connect(loop.quit)
+        QTimer.singleShot(1500, loop.quit)
+        loop.exec()
+        QApplication.processEvents()
+        assert page._sidebar_anim is None
+        assert page.project_sidebar.isHidden()
+    finally:
+        page.close()
+        page.deleteLater()
+
+
+def test_role_dropdown_menu_stays_open_and_triggers_role_change(scored, monkeypatch):
+    from qfluentwidgets import RoundMenu
+
+    monkeypatch.setenv("NEPTRAINKIT_LIBRARY", str(scored.service.library.root))
+    page = data_manager_module.DataManagerWidget()
+    page.resize(1120, 640)
+    page.show()
+    QApplication.processEvents()
+    view = page.data_item_widget
+    try:
+        target_id = scored.fresh["id"]
+        role_index = next(
+            view._model.index(row, 9)
+            for row in range(view._model.rowCount())
+            if view._model.index(row, 0).data() == target_id
+        )
+        rect = view._view.visualRect(role_index)
+        dropdown_pos = QPoint(rect.right() - 20, rect.center().y())
+        QTest.mouseClick(view._view.viewport(), Qt.MouseButton.LeftButton, pos=dropdown_pos)
+        QTest.qWait(60)
+        QApplication.processEvents()
+
+        menu = view._active_popup_menu
+        assert isinstance(menu, RoundMenu)
+        assert menu.isVisible()
+
+        baseline_action = next(
+            action for action in menu.actions() if action.text() == "Set as baseline"
+        )
+        baseline_action.trigger()
+        menu.close()
+        QApplication.processEvents()
+
+        assert view.role(target_id) == "baseline"
+        assert view._active_popup_menu is None
+    finally:
+        page.close()
+        page.deleteLater()
+
+
+def test_potential_library_streamlined_ui_detail_card_and_batch_ops(scored, tmp_path, monkeypatch):
+    from PySide6.QtCore import QItemSelectionModel
+    from NepTrainKit.core.dataset.services import ModelService, ProjectService, TagService
+    from NepTrainKit.ui.widgets.project_registry import is_unrecorded_zero_rmse
+
+    monkeypatch.setenv("NEPTRAINKIT_LIBRARY", str(scored.service.library.root))
+    db = scored.service.db
+    ps = ProjectService(db)
+    ms = ModelService(db)
+    ts = TagService(db)
+    target_project = ps.create_project("Archive", "Archived potentials")
+    ts.create_tag("candidate", "#0F766E")
+
+    # Add a note and dataset path to one model so the detail card renders rich content.
+    train_xyz = tmp_path / "train.xyz"
+    train_xyz.write_text(
+        '1\nLattice="3 0 0 0 3 0 0 0 3" Properties=species:S:1:pos:R:3 pbc="T T T"\nPb 0 0 0\n',
+        encoding="utf-8",
+    )
+    ms.modify_model(scored.new["id"], notes="Added liquid snapshots", dataset_path=str(train_xyz))
+
+    # Legacy all-zero placeholder without accuracy_source is treated as unrecorded.
+    zero_placeholder = ModelItem(
+        model_id=8888,
+        model_type="NEP",
+        name="legacy-zero",
+        data_size=0,
+        energy=0.0,
+        force=0.0,
+        virial=0.0,
+        parent_id=None,
+        project_id=1,
+        model_path="",
+        notes="",
+        created_at=None,
+        accuracy_source=None,
+    )
+    assert is_unrecorded_zero_rmse(zero_placeholder)
+
+    page = data_manager_module.DataManagerWidget()
+    page.resize(1240, 700)
+    page.show()
+    QApplication.processEvents()
+    view = page.data_item_widget
+    try:
+        # Created-at column (7) stays permanently hidden even on wide screens.
+        assert view._view.isColumnHidden(7)
+        # With suites present, suite controls & column 8 are visible; without suites they hide cleanly.
+        assert not view.suite_filter.isHidden()
+        assert not view._view.isColumnHidden(8)
+        view.set_has_suites(False)
+        assert view.suite_filter.isHidden()
+        assert view.metric_button.isHidden()
+        assert view._view.isColumnHidden(8)
+        view.set_has_suites(True)
+        assert not view.suite_filter.isHidden()
+
+        # Opening the left sidebar hides the redundant project_filter combobox.
+        assert not view.project_filter.isHidden()
+        page.set_project_sidebar_open(True, animate=False)
+        assert view.project_filter.isHidden()
+        page.set_project_sidebar_open(False, animate=False)
+        assert not view.project_filter.isHidden()
+
+        # Comparing-only quick filter appears when models have comparison roles and filters rows.
+        assert not view.comparing_only_button.isHidden()
+        total_before = view.count_label.text()
+        view.comparing_only_button.setChecked(True)
+        QApplication.processEvents()
+        assert view.count_label.text() != total_before
+        view.comparing_only_button.setChecked(False)
+        QApplication.processEvents()
+        assert view.count_label.text() == total_before
+
+        # Single selection surfaces the compact detail card with notes and dataset action.
+        row_idx = next(
+            view._model.index(row, 1)
+            for row in range(view._model.rowCount())
+            if view._model.index(row, 0).data() == scored.new["id"]
+        )
+        view._view.setCurrentIndex(row_idx)
+        QApplication.processEvents()
+        assert not view.detail_card.isHidden()
+        assert "Added liquid snapshots" in view.detail_notes.text()
+        assert not view.detail_dataset_dir_btn.isHidden()
+        view.detail_close_btn.click()
+        assert view.detail_card.isHidden()
+        view.detail_toggle_button.click()
+        assert not view.detail_card.isHidden()
+
+        # Multi-selecting 2 rows hides single-model detail card and shows batch actions.
+        sel = view._view.selectionModel()
+        sel.clearSelection()
+        sel.select(
+            view._model.index(0, 0),
+            QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
+        )
+        sel.select(
+            view._model.index(1, 0),
+            QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
+        )
+        QApplication.processEvents()
+        assert view.detail_card.isHidden()
+        assert not view.batch_actions_button.isHidden()
+
+        # Batch tag and batch move update DB cleanly.
+        selected_ids = view.selected_model_ids()
+        with patch.object(data_manager_module.MessageManager, "send_success_message"):
+            view.tag_selected_models("candidate")
+            view.move_selected_models(target_project.id)
+        reloaded = {m.model_id: m for m in ms.get_models_by_project_id(None)}
+        for mid in selected_ids:
+            assert reloaded[mid].project_id == target_project.id
+            assert any(t.name == "candidate" for t in reloaded[mid].tags)
+
+        # Batch deletion service preview + atomic delete removes selected models cleanly.
+        impact = ms.remove_models([scored.fresh["id"]], dry_run=True)
+        assert scored.fresh["id"] in impact.model_ids
+        ms.remove_models([scored.fresh["id"]], reviewed=impact)
+        assert scored.fresh["id"] not in {m.model_id for m in ms.get_models_by_project_id(None)}
+    finally:
+        page.close()
+        page.deleteLater()
+
+
+def test_edit_dialog_persists_dataset_path_and_search_uses_project_names(scored, tmp_path, monkeypatch):
+    from NepTrainKit.core.dataset.services import ModelService
+    from NepTrainKit.ui.widgets.dialogs.project_dialogs import AdvancedModelSearchDialog
+
+    train_xyz = tmp_path / "train.xyz"
+    train_xyz.write_text(
+        '1\nLattice="3 0 0 0 3 0 0 0 3" Properties=species:S:1:pos:R:3 pbc="T T T"\nFe 0 0 0\n',
+        encoding="utf-8",
+    )
+    service = ModelService(scored.service.db)
+    service.modify_model(scored.new["id"], dataset_path=str(train_xyz))
+    reloaded = next(
+        m for m in service.get_models_by_project_id(None) if m.model_id == scored.new["id"]
+    )
+    assert reloaded.dataset_ref["path"] == str(train_xyz.resolve())
+    assert "Pb" in reloaded.elements
+
+    # Element-aware advanced search works by project name and elements instead of raw IDs.
+    parent = QWidget()
+    parent.resize(800, 600)
+    dialog = AdvancedModelSearchDialog(parent, projects=[(reloaded.project_id, "PbTeProject")])
+    dialog.projectCombo.setCurrentIndex(dialog.projectCombo.findData(reloaded.project_id))
+    dialog.elementsEdit.setText("Pb, Te")
+    params = dialog.build_params()
+    assert params["project_id"] == reloaded.project_id
+    assert params["elements_all"] == ["Pb", "Te"]
+    found = service.search_models_advanced(**params)
+    assert any(m.model_id == scored.new["id"] for m in found)
+    none_found = service.search_models_advanced(elements_all=["Au"])
+    assert none_found == []
+    dialog.close()
+    dialog.deleteLater()
+    parent.close()
+    parent.deleteLater()

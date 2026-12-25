@@ -275,7 +275,7 @@ class NepTrainKitMainWindow(FluentWindow):
         audit_title = self.tr('Training Set Audit')
         make_data_title = self.tr('Make Dataset')
         validation_title = self.tr('Model validation')
-        projects_title = self.tr('Projects')
+        projects_title = self.tr('Potential Library')
         settings_title = self.tr('Settings')
 
         self._page_titles = {

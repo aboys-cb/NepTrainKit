@@ -93,7 +93,7 @@ def test_viewer_chooses_saved_potentials_and_persists_only_explicit_default(
     monkeypatch.setattr(manager, "_selected_model_id", lambda: other["id"])
 
     def open_row_menu(*, shown, enabled=True):
-        class InspectMenu(dataset_widget.QMenu):
+        class InspectMenu(dataset_widget.RoundMenu):
             def exec(self, _position):
                 visibility = self.actions()[-1]
                 icon = dataset_widget.FluentIcon.HIDE if shown and enabled else dataset_widget.FluentIcon.VIEW
@@ -107,7 +107,7 @@ def test_viewer_chooses_saved_potentials_and_persists_only_explicit_default(
                 if enabled:
                     visibility.trigger()
 
-        with patch.object(dataset_widget, "QMenu", InspectMenu):
+        with patch.object(dataset_widget, "RoundMenu", InspectMenu):
             manager.show_role_menu(saved["id"], QPoint())
 
     try:

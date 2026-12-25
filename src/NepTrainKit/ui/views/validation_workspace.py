@@ -1240,6 +1240,50 @@ class ValidationWorkspace(QWidget):
                 self._choose_model_role(model_id, role)
         return True
 
+    def select_registry_models(self, suite_id, model_ids):
+        """Load several models from the Potential Library directly into comparison."""
+        requested = list(dict.fromkeys(mid for mid in (model_ids or ()) if mid is not None))
+        if not requested:
+            return False
+        if self._run_task is not None:
+            MessageManager.send_info_message(self.tr("Wait for the current validation run to finish."))
+            return False
+        active = self.is_suite_loaded(suite_id)
+        if not active or any(self.model.row_of_model(mid) < 0 for mid in requested):
+            self.refresh(suite_id)
+        if not self.is_suite_loaded(suite_id):
+            return False
+        available = [mid for mid in requested if self.model.row_of_model(mid) >= 0]
+        skipped = [mid for mid in requested if mid not in available]
+        if not available:
+            reason = next(
+                (self._unavailable_models.get(mid) for mid in skipped if self._unavailable_models.get(mid)),
+                None,
+            )
+            MessageManager.send_info_message(
+                translate_runtime_message(reason)
+                if reason
+                else self.tr("None of the selected potentials are available for this suite.")
+            )
+            return False
+        baseline = self._state.baseline_model_id
+        current = next((mid for mid in available if mid != baseline), None)
+        selected = list(dict.fromkeys(([baseline] if baseline is not None else []) + available))
+        for mid in selected:
+            self.detail.set_series_visible(mid, True)
+        self._set_current_model(current)
+        self._controller.update_comparison_ids(selected)
+        self._load_groups(update_detail=False)
+        self._on_selection_changed()
+        if skipped:
+            MessageManager.send_info_message(
+                self.tr("Loaded {loaded} potentials; skipped {skipped} unavailable for this suite.").format(
+                    loaded=len(available),
+                    skipped=len(skipped),
+                )
+            )
+        return True
+
     def refresh_registered_models(self, model_id=None):
         if self._run_task is None:
             self.refresh()

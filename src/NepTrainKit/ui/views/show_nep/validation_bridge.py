@@ -554,7 +554,7 @@ def update_default_model_button(viewer: Any) -> None:
             "Uses the dataset model or existing results first, then a compatible default potential or built-in nep89."
         )
         if not viewer._library_nep_models:
-            label_hint += "\n" + _tr("Use the comparison menu on a saved model in Projects to add it to this list.")
+            label_hint += "\n" + _tr("Use the comparison menu on a saved model in Potential Library to add it to this list.")
     elif path is _OUTPUTS_ONLY:
         label_hint = _tr("Reads existing NEP outputs and leaves missing plots empty.")
     else:

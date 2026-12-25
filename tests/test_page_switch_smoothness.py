@@ -113,7 +113,6 @@ def test_data_manager_skips_redundant_refresh_until_registry_changed(tmp_path, m
     app = QApplication.instance() or QApplication([])
     service = ValidationService(Library(tmp_path / "dm-lib"))
     monkeypatch.setenv(library_module.ENV_VAR, str(service.library.root))
-    monkeypatch.setattr(data_manager_module, "seed_nep_data_git", lambda *_: None)
 
     page = data_manager_module.DataManagerWidget()
     try:

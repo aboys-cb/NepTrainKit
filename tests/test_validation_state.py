@@ -371,7 +371,6 @@ def test_validation_page_runs_independently_without_data_manager(tmp_path, monke
 
 def test_data_manager_and_validation_page_coordinate_as_peers(scored, tmp_path, monkeypatch):
     monkeypatch.setenv("NEPTRAINKIT_LIBRARY", str(scored.service.library.root))
-    monkeypatch.setattr(data_manager_module, "seed_nep_data_git", lambda *_: None)
 
     host = QWidget()
     validation_page = data_manager_module.ValidationPage(host, service=scored.service)

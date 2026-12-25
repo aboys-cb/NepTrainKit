@@ -2,18 +2,23 @@
 # -*- coding: utf-8 -*-
 # @Time    : 2025/8/27 17:18
 # @email    : 1747193328@qq.com
+import os
 from pathlib import Path
 import sqlite3
 
-from PySide6.QtCore import QCoreApplication, Qt, Signal
-from PySide6.QtWidgets import QDialog, QFrame, QLabel, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtCore import QCoreApplication, QEasingCurve, Qt, QVariantAnimation, Signal
+from PySide6.QtWidgets import QApplication, QDialog, QFrame, QLabel, QSplitter, QVBoxLayout, QWidget
 from sqlalchemy.exc import SQLAlchemyError
 
 from NepTrainKit import palette
 from NepTrainKit.config import Config
 from NepTrainKit.core import MessageManager
-from NepTrainKit.core.dataset.seed import seed_nep_data_git
-from NepTrainKit.core.dataset.services import ModelService, ProjectService, TagService
+from NepTrainKit.core.dataset.services import (
+    ModelService,
+    ProjectService,
+    TagService,
+    prune_legacy_nep_data_project,
+)
 from NepTrainKit.core.validation.library import get_library
 from NepTrainKit.core.validation.service import ValidationService, find_model_files
 from NepTrainKit.ui.messages import translate_runtime_message
@@ -33,6 +38,42 @@ def _dropped_models(mime_data):
             for model in find_model_files(url.toLocalFile())
         )
     )
+
+
+class _SlidingSidebarContainer(QWidget):
+    """Clip viewport that slides a rigid full-width card smoothly without inner layout reflow."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._card: QWidget | None = None
+        self._slide_target_width: int | None = None
+        self._margins = (14, 12, 0, 12)
+
+    def set_card(self, card: QWidget) -> None:
+        self._card = card
+        card.setParent(self)
+        self._layout_card()
+
+    def set_slide_target_width(self, width: int | None) -> None:
+        self._slide_target_width = width
+        self._layout_card()
+
+    def _layout_card(self) -> None:
+        if self._card is None:
+            return
+        left, top, right, bottom = self._margins
+        height = max(0, self.height() - top - bottom)
+        if self._slide_target_width is not None:
+            card_w = max(0, self._slide_target_width - left - right)
+            card_x = self.width() - right - card_w
+            self._card.setGeometry(card_x, top, card_w, height)
+        else:
+            card_w = max(0, self.width() - left - right)
+            self._card.setGeometry(left, top, card_w, height)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._layout_card()
 
 
 class _ModelDropPage(QWidget):
@@ -181,6 +222,9 @@ class ValidationPage(_ModelDropPage):
 
     def select_registry_model(self, suite_id, model_id=None, role="open"):
         return self.library_widget.select_registry_model(suite_id, model_id, role)
+
+    def select_registry_models(self, suite_id, model_ids):
+        return self.library_widget.select_registry_models(suite_id, model_ids)
 
     def _handle_inspect_structures_requested(self, structures: list, source_label: str) -> None:
         if not structures or self._parent is None:
@@ -338,6 +382,10 @@ class DataManagerWidget(_ModelDropPage):
         self._projects_dirty = True
         self._validation_page: ValidationPage | None = None
         self._owns_validation_page = False
+        self._sidebar_anim: QVariantAnimation | None = None
+        self._sidebar_target_open = False
+        self._sidebar_anim_target_width = 248
+        self._last_sidebar_width = 248
         # Finish the native drop before entering the modal import dialog.
         self.modelsDropped.connect(self._import_models, Qt.ConnectionType.QueuedConnection)
         self.openModelInShowNepRequested.connect(self._handle_open_model_in_show_nep)
@@ -455,10 +503,9 @@ class DataManagerWidget(_ModelDropPage):
         try:
             database = get_library().database
             if self._db is not database:
+                prune_legacy_nep_data_project(database)
                 model_service = ModelService(database)
                 project_service = ProjectService(database)
-                if self._db is None:
-                    seed_nep_data_git(database, project_service, model_service)
                 self._db = database
                 self._projects_dirty = True
                 self.model_service, self.project_service = model_service, project_service
@@ -517,6 +564,7 @@ class DataManagerWidget(_ModelDropPage):
         suite_ids = [suite["id"] for suite in suites]
         picker.setCurrentIndex(next((suite_ids.index(key) for key in preferred if key in suite_ids), 0))
         picker.blockSignals(False)
+        view.set_has_suites(bool(suites))
         self._update_suite_summary()
         self._projects_dirty = False
         self._displayed_db_signature = self._library_db_signature()
@@ -530,6 +578,7 @@ class DataManagerWidget(_ModelDropPage):
             view.project_filter.removeItem(search)
         view.project_filter.setCurrentIndex(max(0, view.project_filter.findData(key)))
         view.project_filter.blockSignals(False)
+        self.project_widget.sync_selected_project(key)
         view.load_models_by_project(project)
 
     def _update_suite_summary(self, *_):
@@ -587,6 +636,14 @@ class DataManagerWidget(_ModelDropPage):
     def compare_registered_model(self, model_id: int) -> None:
         self._set_registry_role(model_id, "compare")
 
+    def compare_selected_models(self, model_ids: list[int]) -> None:
+        """Open Validation with all selected registered potentials loaded for comparison."""
+        suite = self.data_item_widget.suite_filter.currentData()
+        page = self.validation_page
+        if page.select_registry_models(suite, model_ids):
+            self._update_suite_summary()
+            self.navigateRequested.emit(page)
+
     def open_model_in_show_nep(self, model_id: int) -> bool:
         """Emit a handoff request to open/apply a registered model in ``Show NEP``."""
         model = self.data_item_widget.model_item_dict.get(model_id)
@@ -636,14 +693,130 @@ class DataManagerWidget(_ModelDropPage):
             )
         )
 
-    def toggle_project_sidebar(self) -> None:
-        """Show or hide the dockable project tree sidebar beside the model registry."""
-        opening = self.project_sidebar.isHidden()
-        self.project_sidebar.setVisible(opening)
+    def _should_animate_sidebar(self, animate: bool | None) -> bool:
+        if animate is not None:
+            return bool(animate)
+        if not self.isVisible():
+            return False
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return False
+        app = QApplication.instance()
+        if app is not None and app.platformName() == "offscreen":
+            return False
+        return True
+
+    def _stop_sidebar_animation(self) -> None:
+        if self._sidebar_anim is not None:
+            self._sidebar_anim.stop()
+            self._sidebar_anim.deleteLater()
+            self._sidebar_anim = None
+
+    def _apply_sidebar_progress(self, value) -> None:
+        progress = max(0.0, min(1.0, float(value)))
+        target_w = self._sidebar_anim_target_width
+        width = int(round(target_w * progress))
+        self.project_sidebar.setMinimumWidth(width)
+        self.project_sidebar.setMaximumWidth(width)
+        total = max(self.width(), 780)
+        self.content_splitter.setSizes([width, max(360, total - width)])
+        self.project_sidebar._layout_card()
+        self.data_item_widget.set_sidebar_progress(progress)
+
+    def _finish_sidebar_animation(self) -> None:
+        opening = self._sidebar_target_open
+        self._sidebar_anim = None
+        self.project_sidebar.set_slide_target_width(None)
         if opening:
+            self.project_sidebar.setMinimumWidth(220)
+            self.project_sidebar.setMaximumWidth(340)
             total = max(self.width(), 780)
-            sidebar_w = min(300, max(240, total // 3))
-            self.content_splitter.setSizes([sidebar_w, max(480, total - sidebar_w)])
+            target = min(320, max(228, self._last_sidebar_width))
+            self.content_splitter.setSizes([target, max(440, total - target)])
+        else:
+            self.project_sidebar.hide()
+            self.project_sidebar.setMinimumWidth(220)
+            self.project_sidebar.setMaximumWidth(340)
+        self.data_item_widget.set_sidebar_open(opening, animating=False)
+
+    def set_project_sidebar_open(self, opening: bool, *, animate: bool | None = None) -> None:
+        """Show or hide the project sidebar with a smooth, reflow-free horizontal slide."""
+        opening = bool(opening)
+        was_animating = self._sidebar_anim is not None
+        self._sidebar_target_open = opening
+        self._stop_sidebar_animation()
+
+        total = max(self.width(), 780)
+        if not opening and not was_animating and not self.project_sidebar.isHidden() and self.project_sidebar.width() >= 200:
+            self._last_sidebar_width = self.project_sidebar.width()
+        target_w = min(320, max(228, self._last_sidebar_width))
+        self._sidebar_anim_target_width = target_w
+
+        if not self._should_animate_sidebar(animate):
+            self.project_sidebar.set_slide_target_width(None)
+            self.data_item_widget.set_sidebar_open(opening, animating=False)
+            if opening:
+                self.project_sidebar.setMinimumWidth(220)
+                self.project_sidebar.setMaximumWidth(340)
+                self.project_sidebar.show()
+                self.content_splitter.setSizes([target_w, max(440, total - target_w)])
+            else:
+                self.project_sidebar.hide()
+                self.project_sidebar.setMinimumWidth(220)
+                self.project_sidebar.setMaximumWidth(340)
+            return
+
+        if opening:
+            start_w = 0 if self.project_sidebar.isHidden() else min(target_w, self.project_sidebar.width())
+            start_p = start_w / target_w if target_w else 0.0
+            end_p = 1.0
+            base_duration = 220
+            easing = QEasingCurve.Type.OutCubic
+        else:
+            if self.project_sidebar.isHidden():
+                self.data_item_widget.set_sidebar_open(False, animating=False)
+                return
+            start_w = min(target_w, self.project_sidebar.width())
+            start_p = start_w / target_w if target_w else 1.0
+            end_p = 0.0
+            base_duration = 190
+            easing = QEasingCurve.Type.InOutCubic
+
+        duration = max(60, int(round(base_duration * abs(end_p - start_p))))
+
+        self.content_splitter.setUpdatesEnabled(False)
+        try:
+            self.data_item_widget.begin_sidebar_animation()
+            self.data_item_widget.set_sidebar_open(opening, animating=True)
+            self.project_sidebar.set_slide_target_width(target_w)
+            self.project_sidebar.setMinimumWidth(start_w)
+            self.project_sidebar.setMaximumWidth(start_w)
+            if opening and self.project_sidebar.isHidden():
+                self.project_sidebar.resize(start_w, self.content_splitter.height())
+                self.project_sidebar.show()
+            self.content_splitter.setSizes([start_w, max(360, total - start_w)])
+            self.project_sidebar._layout_card()
+            self.data_item_widget.set_sidebar_progress(start_p)
+        finally:
+            self.content_splitter.setUpdatesEnabled(True)
+
+        anim = QVariantAnimation(self)
+        anim.setStartValue(start_p)
+        anim.setEndValue(end_p)
+        anim.setDuration(duration)
+        anim.setEasingCurve(easing)
+        anim.valueChanged.connect(self._apply_sidebar_progress)
+        anim.finished.connect(self._finish_sidebar_animation)
+        self._sidebar_anim = anim
+        anim.start()
+
+    def toggle_project_sidebar(self) -> None:
+        """Toggle the dockable project tree sidebar beside the potential library."""
+        currently_open = (
+            self._sidebar_target_open
+            if self._sidebar_anim is not None
+            else not self.project_sidebar.isHidden()
+        )
+        self.set_project_sidebar_open(not currently_open)
 
     def _on_local_registry_changed(self, model_id=None):
         """Apply edits originating from this page or its project dialog immediately."""
@@ -670,25 +843,30 @@ class DataManagerWidget(_ModelDropPage):
             return self._validation_page.running_model_ids(self._db.path.parent)
 
         self.content_splitter = QSplitter(Qt.Orientation.Horizontal, self)
-        self.content_splitter.setChildrenCollapsible(False)
-        self.content_splitter.setHandleWidth(5)
+        self.content_splitter.setChildrenCollapsible(True)
+        self.content_splitter.setHandleWidth(4)
+        self.content_splitter.setStyleSheet("QSplitter::handle { background: transparent; }")
 
-        self.project_sidebar = QFrame(self.content_splitter)
+        self.project_sidebar = _SlidingSidebarContainer(self.content_splitter)
         self.project_sidebar.setObjectName("projectSidebar")
-        self.project_sidebar.setStyleSheet(
-            f"#projectSidebar {{ background: {palette.SURFACE}; border-right: 1px solid {palette.BORDER}; }}"
-        )
-        self.project_sidebar.setMinimumWidth(240)
-        self.project_sidebar.setMaximumWidth(380)
+        self.project_sidebar.setMinimumWidth(220)
+        self.project_sidebar.setMaximumWidth(340)
         self.project_dialog = self.project_sidebar
+
+        self.project_sidebar_card = QFrame(self.project_sidebar)
+        self.project_sidebar_card.setObjectName("projectSidebarCard")
+        self.project_sidebar_card.setStyleSheet(
+            f"#projectSidebarCard {{ background: white; border: 1px solid {palette.BORDER}; border-radius: 10px; }}"
+        )
+        self.project_sidebar.set_card(self.project_sidebar_card)
 
         self.project_widget = ProjectWidget(self, running_model_ids=running_model_ids)
         self.project_widget.set_docked_mode(True)
-        sidebar_layout = QVBoxLayout(self.project_sidebar)
+        sidebar_layout = QVBoxLayout(self.project_sidebar_card)
         sidebar_layout.setContentsMargins(0, 0, 0, 0)
         sidebar_layout.addWidget(self.project_widget)
         self.project_widget.setObjectName("project_widget")
-        self.project_widget.setAutoFillBackground(True)
+        self.project_widget.setAutoFillBackground(False)
         self.project_sidebar.hide()
 
         self.data_item_widget = ModelItemWidget(self, running_model_ids=running_model_ids)
@@ -702,10 +880,11 @@ class DataManagerWidget(_ModelDropPage):
         view.roleRequested.connect(self._set_registry_role)
         self.project_widget.projectChangedSignal.connect(self._select_project)
         self.project_widget.allProjectsRequested.connect(lambda: self._select_project(None))
-        self.project_widget.closeRequested.connect(self.project_sidebar.hide)
+        self.project_widget.closeRequested.connect(self._hide_project_sidebar)
         self.data_item_widget.importRequested.connect(self.import_model_path)
         self.data_item_widget.validateModelRequested.connect(self.validate_registered_model)
         self.data_item_widget.compareModelRequested.connect(self.compare_registered_model)
+        self.data_item_widget.compareSelectedRequested.connect(self.compare_selected_models)
         self.data_item_widget.openInShowNepRequested.connect(self.open_model_in_show_nep)
 
         self.content_splitter.addWidget(self.project_sidebar)
@@ -713,5 +892,60 @@ class DataManagerWidget(_ModelDropPage):
         self.content_splitter.setStretchFactor(0, 0)
         self.content_splitter.setStretchFactor(1, 1)
         self.gridLayout.addWidget(self.content_splitter)
+        self._init_drop_overlay()
         self.data_item_widget.modelsChanged.connect(self._on_local_registry_changed)
         self.project_widget.projectsChanged.connect(self._on_local_registry_changed)
+
+    def _init_drop_overlay(self) -> None:
+        self.drop_overlay = QFrame(self)
+        self.drop_overlay.setObjectName("potentialDropOverlay")
+        self.drop_overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.drop_overlay.setStyleSheet(
+            f"#potentialDropOverlay {{"
+            f" background: rgba(15, 118, 110, 0.08);"
+            f" border: 2px dashed {palette.ACCENT};"
+            f" border-radius: 12px;"
+            f"}}"
+        )
+        overlay_layout = QVBoxLayout(self.drop_overlay)
+        overlay_layout.setContentsMargins(24, 24, 24, 24)
+        pill = QLabel(self.tr("Drop NEP model files or folders here to import"), self.drop_overlay)
+        pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        pill.setStyleSheet(
+            f"background: white; color: {palette.ACCENT_PRESSED};"
+            f" border: 1px solid {palette.ACCENT_BORDER}; border-radius: 10px;"
+            f" padding: 12px 22px; font-size: 14px; font-weight: 600;"
+        )
+        overlay_layout.addStretch(1)
+        overlay_layout.addWidget(pill, 0, Qt.AlignmentFlag.AlignCenter)
+        overlay_layout.addStretch(1)
+        self.drop_overlay.hide()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        overlay = getattr(self, "drop_overlay", None)
+        if overlay is not None:
+            overlay.setGeometry(self.rect().adjusted(10, 10, -10, -10))
+
+    def dragEnterEvent(self, event):
+        super().dragEnterEvent(event)
+        overlay = getattr(self, "drop_overlay", None)
+        if overlay is not None and event.isAccepted():
+            overlay.setGeometry(self.rect().adjusted(10, 10, -10, -10))
+            overlay.show()
+            overlay.raise_()
+
+    def dragLeaveEvent(self, event):
+        overlay = getattr(self, "drop_overlay", None)
+        if overlay is not None:
+            overlay.hide()
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event):
+        overlay = getattr(self, "drop_overlay", None)
+        if overlay is not None:
+            overlay.hide()
+        _ModelDropPage.dropEvent(self, event)
+
+    def _hide_project_sidebar(self) -> None:
+        self.set_project_sidebar_open(False)

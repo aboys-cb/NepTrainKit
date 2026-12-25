@@ -15,10 +15,11 @@ from sqlalchemy.orm import aliased
 
 from .database import Database
 from .models import (
-    Tag, ModelVersionTag, BenchmarkRun,
+    Tag, ModelVersionTag, BenchmarkRun, BenchmarkSuite,
     Project,
     ModelVersion,
 )
+from NepTrainKit.core.validation.library import FileRef
 from NepTrainKit.core.validation.model_registry import (
     ModelDraft,
     build_model_version,
@@ -26,6 +27,9 @@ from NepTrainKit.core.validation.model_registry import (
     snapshot_model_draft,
     try_snapshot_model_for_db,
 )
+
+
+_UNSET = object()
 
 
 def _descendant_ids(session, model, roots, *scope):
@@ -134,6 +138,9 @@ class ModelItem:
     model_kind: str = ""
     accuracy_source: dict | None = None
     content_hash: str | None = None
+    elements: tuple[str, ...] = ()
+    source_path: str = ""
+    dataset_ref: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -340,6 +347,7 @@ class ModelService:
             tags_all: Iterable[str] | None = None,
             tags_any: Iterable[str] | None = None,
             tags_none: Iterable[str] | None = None,
+            elements_all: Iterable[str] | None = None,
             order_by_created_asc: bool = True,
             limit: int | None = None,
             offset: int | None = None,
@@ -348,6 +356,9 @@ class ModelService:
         names_all = self._normalize_names(tags_all) if tags_all else []
         names_any = self._normalize_names(tags_any) if tags_any else []
         names_none = self._normalize_names(tags_none) if tags_none else []
+        required_elements = {
+            token.casefold() for token in self._normalize_names(elements_all or ())
+        }
 
         with self.db.session() as session:
             mv = ModelVersion
@@ -409,10 +420,19 @@ class ModelService:
                 mv.created_at.asc() if order_by_created_asc else mv.created_at.desc(),
                 mv.id.asc(),
             )
-            if offset: q = q.offset(offset)
-            if limit:  q = q.limit(limit)
+            if not required_elements:
+                if offset: q = q.offset(offset)
+                if limit:  q = q.limit(limit)
 
             models = q.all()
+            if required_elements:
+                models = [
+                    row for row in models
+                    if required_elements <= {str(el).casefold() for el in (row.elements or ())}
+                ]
+                start = offset or 0
+                end = (start + limit) if limit else None
+                models = models[start:end]
             items = {row.id: self._model_item(row) for row in models}
             roots: list[ModelItem] = []
             for item in items.values():
@@ -460,6 +480,9 @@ class ModelService:
             model_id=node.id, name=node.name, notes=node.notes, parent_id=node.parent_id,
             project_id=node.project_id, model_type=node.model_type, model_kind=node.model_kind,
             accuracy_source=node.accuracy_source, content_hash=node.content_hash,
+            elements=tuple(str(e) for e in (node.elements or ())),
+            source_path=str(node.source_path or ""),
+            dataset_ref=dict(node.dataset_ref) if isinstance(node.dataset_ref, dict) else {},
             data_size=node.data_size, energy=node.energy, force=node.force, virial=node.virial,
             model_path=node.model_path, created_at=node.created_at,
             tags=[TagItem(name=t.name, tag_id=t.id, notes=t.notes, color=t.color) for t in node.tags],
@@ -608,6 +631,20 @@ class ModelService:
                 # This helper flushes rather than committing a partial model edit.
                 tag_objs = self._get_or_create_tags(tags, session)
                 mv.tags = set(tag_objs)
+            dataset_path = kwargs.pop("dataset_path", _UNSET)
+            if dataset_path is not _UNSET:
+                cleaned = str(dataset_path or "").strip()
+                existing_ref = original.dataset_ref if isinstance(original.dataset_ref, dict) else {}
+                if not cleaned:
+                    mv.dataset_ref = {}
+                elif cleaned == str(existing_ref.get("path", "") or "").strip() and mv is original:
+                    mv.dataset_ref = dict(existing_ref)
+                else:
+                    candidate = Path(cleaned).expanduser()
+                    if candidate.is_file():
+                        mv.dataset_ref = FileRef.of(candidate).to_dict()
+                    else:
+                        mv.dataset_ref = {"path": cleaned}
             for key, value in kwargs.items():
                 if key in ("energy", "force", "virial") and value != getattr(mv, key):
                     mv.accuracy_source = None
@@ -617,3 +654,151 @@ class ModelService:
     def remove_model(self, model_id: int, *, dry_run=False, reviewed=None) -> DeletionImpact:
         """Preview or delete this version and its descendants within the same project."""
         return _remove_registry_item(self.db, ModelVersion, model_id, dry_run=dry_run, reviewed=reviewed)
+
+    def remove_models(
+        self, model_ids: Iterable[int], *, dry_run: bool = False, reviewed: DeletionImpact | None = None
+    ) -> DeletionImpact:
+        """Preview or delete multiple model versions and their same-project descendants atomically."""
+        roots = sorted({int(mid) for mid in model_ids})
+        if not roots:
+            raise ValueError("Select at least one potential to delete.")
+        with self.db.write_session() as session:
+            targets = list(
+                session.scalars(select(ModelVersion).where(ModelVersion.id.in_(roots)))
+            )
+            if len(targets) != len(roots):
+                raise ValueError("The selection has changed. Review the deletion again.")
+            versions: set[int] = set()
+            for target in targets:
+                versions |= _descendant_ids(
+                    session, ModelVersion, [target.id], ModelVersion.project_id == target.project_id
+                )
+            transfers = preserve_shared_model_runs(session, versions, dry_run=dry_run)
+            lost_runs = int(
+                session.scalar(
+                    select(func.count(BenchmarkRun.id)).where(
+                        BenchmarkRun.model_id.in_(versions - transfers.keys())
+                    )
+                )
+                or 0
+            )
+            marker_time = min(
+                (t.created_at for t in targets if t.created_at is not None),
+                default=datetime.datetime.min,
+            )
+            impact = DeletionImpact(frozenset(), frozenset(versions), lost_runs, marker_time)
+            if dry_run:
+                return impact
+            if reviewed is not None and reviewed != impact:
+                raise ValueError("The selection has changed. Review the deletion again.")
+            session.execute(
+                update(ModelVersion)
+                .where(ModelVersion.parent_id.in_(versions), ModelVersion.id.not_in(versions))
+                .values(parent_id=None)
+            )
+            session.query(ModelVersion).filter(ModelVersion.id.in_(versions)).delete(
+                synchronize_session=False
+            )
+            return impact
+
+    def move_models_to_project(self, model_ids: Iterable[int], project_id: int) -> int:
+        """Move selected potentials into ``project_id`` atomically."""
+        ids = sorted({int(mid) for mid in model_ids})
+        if not ids:
+            return 0
+        with self.db.write_session() as session:
+            project = session.get(Project, int(project_id))
+            if project is None:
+                raise ValueError(f"Project {project_id} not found")
+            models = list(
+                session.scalars(select(ModelVersion).where(ModelVersion.id.in_(ids)))
+            )
+            moved_ids = {m.id for m in models}
+            moved = 0
+            for mv in models:
+                if mv.project_id == project.id:
+                    continue
+                if mv.parent_id is not None and mv.parent_id not in moved_ids:
+                    parent = session.get(ModelVersion, mv.parent_id)
+                    if parent is None or parent.project_id != project.id:
+                        mv.parent_id = None
+                mv.project_id = project.id
+                moved += 1
+            return moved
+
+    def add_tag_to_models(self, model_ids: Iterable[int], tag_name: str) -> int:
+        """Attach ``tag_name`` to every selected model without dropping existing tags."""
+        ids = sorted({int(mid) for mid in model_ids})
+        cleaned = str(tag_name or "").strip()
+        if not ids or not cleaned:
+            return 0
+        with self.db.write_session() as session:
+            tag_objs = self._get_or_create_tags([cleaned], session)
+            if not tag_objs:
+                return 0
+            tag_obj = tag_objs[0]
+            models = list(
+                session.scalars(select(ModelVersion).where(ModelVersion.id.in_(ids)))
+            )
+            updated = 0
+            for mv in models:
+                if tag_obj not in mv.tags:
+                    mv.tags.add(tag_obj)
+                    updated += 1
+            return updated
+
+
+_LEGACY_NEP_DATA_PREFIX = "https://gitlab.com/brucefan1983/nep-data"
+
+
+def prune_legacy_nep_data_project(db: Database) -> bool:
+    """Remove an untouched legacy ``NEP-Data`` seeded project from an existing DB.
+
+    Only deletes when the project matches the historical built-in seed notes, has
+    no subprojects, and every model inside it is an un-snapshotted GitLab URL
+    with no benchmark runs or suite baseline references.
+    """
+    with db.write_session() as session:
+        project = session.scalar(select(Project).where(Project.name == "NEP-Data"))
+        if project is None:
+            return False
+        notes = (project.notes or "").strip()
+        if not (
+            notes.startswith("Catalog nep-data@")
+            or _LEGACY_NEP_DATA_PREFIX in notes
+        ):
+            return False
+        has_children = session.scalar(
+            select(func.count(Project.id)).where(Project.parent_id == project.id)
+        )
+        if has_children:
+            return False
+        models = list(
+            session.scalars(select(ModelVersion).where(ModelVersion.project_id == project.id))
+        )
+        if any(
+            m.content_hash
+            or not (m.model_path or "").startswith(_LEGACY_NEP_DATA_PREFIX)
+            for m in models
+        ):
+            return False
+        model_ids = [m.id for m in models]
+        if model_ids:
+            has_runs = session.scalar(
+                select(func.count(BenchmarkRun.id)).where(BenchmarkRun.model_id.in_(model_ids))
+            )
+            has_baselines = session.scalar(
+                select(func.count(BenchmarkSuite.id)).where(
+                    BenchmarkSuite.baseline_model_id.in_(model_ids)
+                )
+            )
+            has_external_children = session.scalar(
+                select(func.count(ModelVersion.id)).where(
+                    ModelVersion.parent_id.in_(model_ids),
+                    ModelVersion.project_id != project.id,
+                )
+            )
+            if has_runs or has_baselines or has_external_children:
+                return False
+        session.query(Project).filter_by(id=project.id).delete(synchronize_session=False)
+        return True

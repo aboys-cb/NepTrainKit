@@ -1,7 +1,7 @@
 """Tree models and delegates supporting tagged dataset display."""
 
 from PySide6.QtCore import QAbstractItemModel, QModelIndex, Qt, QRect, QSize
-from PySide6.QtGui import QColor, QPainter, QPen, QBrush, QIcon
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QBrush, QIcon
 from PySide6.QtWidgets import QStyledItemDelegate, QStyleOptionViewItem, QWidget, QLineEdit, QCompleter
 
 
@@ -267,41 +267,62 @@ class TagDelegate(QStyledItemDelegate):
         return QSize(total_width, height)
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index):
-        """Draw rounded rectangles for each tag with contrasting text."""
+        """Draw vertically centered rounded tag pills with subtle overflow indicator."""
+        from PySide6.QtWidgets import QStyle
+
         tags = index.data(Qt.DisplayRole)
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        opt.text = ""
+        if opt.widget is not None:
+            opt.widget.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
         if not tags:
-            super().paint(painter, option, index)
             return
 
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing)
 
-        rect = option.rect
-        x, y = rect.x() + 4, rect.y() + 2
-        spacing = 4
-        padding = 6
-        tag_height = rect.height() - 4
-
-        font = option.font
-        font.setPointSize(font.pointSize() - 1)
+        rect = opt.rect.adjusted(6, 0, -6, 0)
+        font = QFont(opt.font)
+        font.setPointSizeF(max(8.0, font.pointSizeF() - 1.5))
         painter.setFont(font)
+        fm = painter.fontMetrics()
 
-        for tag_info in tags:
+        spacing = 5
+        padding = 7
+        tag_height = min(22, max(18, rect.height() - 8))
+        y = rect.center().y() - tag_height // 2
+        x = rect.left()
+
+        for i, tag_info in enumerate(tags):
             tag = tag_info["name"]
-            color = tag_info["color"]
-            tag_width = painter.fontMetrics().horizontalAdvance(tag) + padding * 2
-            r = QRect(x, y, tag_width, tag_height)
-
-            painter.setBrush(QBrush(QColor(color)))
-            painter.setPen(Qt.NoPen)
-            painter.drawRoundedRect(r, 6, 6)
-
-            painter.setPen(QPen(Qt.black))
-            painter.drawText(r, Qt.AlignCenter, tag)
-
-            x += tag_width + spacing
-            if x > rect.right():
+            color = QColor(tag_info["color"])
+            tag_width = fm.horizontalAdvance(tag) + padding * 2
+            remaining = len(tags) - i
+            overflow_reserve = 28 if remaining > 1 else 0
+            if x > rect.left() and x + tag_width + overflow_reserve > rect.right():
+                badge_text = f"+{remaining}"
+                badge_w = fm.horizontalAdvance(badge_text) + 10
+                badge_rect = QRect(x, y, min(badge_w, max(0, rect.right() - x)), tag_height)
+                if badge_rect.width() >= 18:
+                    painter.setBrush(QBrush(QColor("#E5E7EB")))
+                    painter.setPen(Qt.NoPen)
+                    painter.drawRoundedRect(badge_rect, tag_height // 2, tag_height // 2)
+                    painter.setPen(QPen(QColor("#4B5563")))
+                    painter.drawText(badge_rect, Qt.AlignCenter, badge_text)
                 break
+            draw_w = min(tag_width, max(0, rect.right() - x))
+            if draw_w < 16:
+                break
+            r = QRect(x, y, draw_w, tag_height)
+            painter.setBrush(QBrush(color))
+            painter.setPen(QPen(color.darker(112), 1))
+            painter.drawRoundedRect(r, 6, 6)
+            luminance = 0.299 * color.red() + 0.587 * color.green() + 0.114 * color.blue()
+            painter.setPen(QPen(QColor("#111827") if luminance > 140 else QColor("#FFFFFF")))
+            elided = fm.elidedText(tag, Qt.ElideRight, max(4, draw_w - padding))
+            painter.drawText(r, Qt.AlignCenter, elided)
+            x += draw_w + spacing
 
         painter.restore()
 

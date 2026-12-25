@@ -42,7 +42,6 @@ class ToolbarHost(QWidget):
 def toolbar(scored, monkeypatch):
     keep_created_styles_alive()
     monkeypatch.setattr(manager_module, "get_library", lambda: scored.service.library)
-    monkeypatch.setattr(manager_module, "seed_nep_data_git", lambda *_: None)
     monkeypatch.setattr(manager_module, "ValidationWorkspace", lambda parent: ValidationWorkspace(parent, scored.service))
     host = ToolbarHost()
     page = manager_module.DataManagerWidget(host)
@@ -436,7 +435,6 @@ def test_library_pages_open_on_demand_and_recover_from_bad_library(tmp_path, mon
 
     bad = tmp_path / "library"
     monkeypatch.delenv(ENV_VAR)
-    monkeypatch.setattr(manager_module, "seed_nep_data_git", lambda *_: None)
     settings = {(CONFIG_SECTION, CONFIG_LIBRARY_PATH): str(bad), ("nep", _DEFAULT_NEP_MODEL): "1" * 64}
     original_get = Config.get
     monkeypatch.setattr(Config, "get", lambda section, key, fallback=None: settings.get((section, key), original_get(section, key, fallback)))

@@ -185,6 +185,50 @@
         <source>Close</source>
         <translation>关闭</translation>
     </message>
+    <message>
+        <source>Advanced search - potentials</source>
+        <translation>高级搜索 - 势函数</translation>
+    </message>
+    <message>
+        <source>Advanced potential search</source>
+        <translation>势函数高级搜索</translation>
+    </message>
+    <message>
+        <source>All projects</source>
+        <translation>全部项目</translation>
+    </message>
+    <message>
+        <source>e.g. Fe, Ni (contains all)</source>
+        <translation>例如 Fe, Ni（需全部包含）</translation>
+    </message>
+    <message>
+        <source>Project:</source>
+        <translation>项目：</translation>
+    </message>
+    <message>
+        <source>Elements:</source>
+        <translation>元素：</translation>
+    </message>
+    <message>
+        <source>Pick elements from the periodic table</source>
+        <translation>从元素周期表多选元素</translation>
+    </message>
+    <message>
+        <source>tag1, tag2 (must include all)</source>
+        <translation>tag1, tag2（须全部包含）</translation>
+    </message>
+    <message>
+        <source>tag1, tag2 (exclude)</source>
+        <translation>tag1, tag2（排除）</translation>
+    </message>
+    <message>
+        <source>Include tags:</source>
+        <translation>包含标签：</translation>
+    </message>
+    <message>
+        <source>Exclude tags:</source>
+        <translation>排除标签：</translation>
+    </message>
 </context>
 <context>
     <name>AlloyElementRuleRow</name>
@@ -9360,6 +9404,10 @@ Fixed periodic reference structures; keep input magnetic order and moment magnit
         <source>Selected potential {name} in Dataset Display. Open a dataset to evaluate with it.</source>
         <translation>已在数据集展示中选中势函数 {name}。请打开数据集以使用该势函数评估。</translation>
     </message>
+    <message>
+        <source>Drop NEP model files or folders here to import</source>
+        <translation>松开即可导入 NEP 势函数文件或目录</translation>
+    </message>
 </context>
 <context>
     <name>DatasetSummaryMessageBox</name>
@@ -16708,6 +16756,50 @@ Baseline model: {baseline}</source>
         <source>Historical RMSE (unverified)</source>
         <translation>历史 RMSE（未校验）</translation>
     </message>
+    <message>
+        <source>Edit potential</source>
+        <translation>编辑势函数</translation>
+    </message>
+    <message>
+        <source>Optional training dataset file or folder (e.g. train.xyz)</source>
+        <translation>可选：训练数据文件或目录（如 train.xyz）</translation>
+    </message>
+    <message>
+        <source>Choose training dataset file</source>
+        <translation>选择训练数据文件</translation>
+    </message>
+    <message>
+        <source>Open dataset folder</source>
+        <translation>打开数据所在目录</translation>
+    </message>
+    <message>
+        <source>Training data</source>
+        <translation>训练数据</translation>
+    </message>
+    <message>
+        <source>Editing a saved potential: identical bytes update only the path; changed weights create a new version while preserving history.</source>
+        <translation>编辑已保存的势函数：权重内容不变时只更新路径；内容变化会创建新版本，并保留原版本与历史结果。</translation>
+    </message>
+    <message>
+        <source>Elements: {elements}</source>
+        <translation>元素：{elements}</translation>
+    </message>
+    <message>
+        <source>Weights snapshotted in library</source>
+        <translation>权重已快照入库</translation>
+    </message>
+    <message>
+        <source>Path reference only (no snapshot)</source>
+        <translation>仅记录路径（无本地快照）</translation>
+    </message>
+    <message>
+        <source>Select training dataset</source>
+        <translation>选择训练数据集</translation>
+    </message>
+    <message>
+        <source>Dataset path does not exist: {path}</source>
+        <translation>训练数据路径不存在：{path}</translation>
+    </message>
 </context>
 <context>
     <name>ModelItemWidget</name>
@@ -17065,6 +17157,242 @@ All child items will also be deleted.</source>
         <location filename="../ui/views/dataset_widget.py" line="841" />
         <source>Model content changed; created a new version while preserving the previous version, baseline, and historical results.</source>
         <translation>模型内容已变化；已创建新版本，同时保留原版本、基准势与历史结果。</translation>
+    </message>
+    <message>
+        <source>Potential Library</source>
+        <translation>势函数库</translation>
+    </message>
+    <message>
+        <source>Compare selected</source>
+        <translation>对比所选</translation>
+    </message>
+    <message>
+        <source>Compare all selected potentials together in Model Validation</source>
+        <translation>将所选势函数一并送入“模型验证”进行对比</translation>
+    </message>
+    <message>
+        <source>Search name, project, elements, tags, or notes</source>
+        <translation>搜索名称、项目、元素、标签或备注</translation>
+    </message>
+    <message>
+        <source>Element</source>
+        <translation>元素</translation>
+    </message>
+    <message>
+        <source>All elements</source>
+        <translation>全部元素</translation>
+    </message>
+    <message>
+        <source>Tag</source>
+        <translation>标签</translation>
+    </message>
+    <message>
+        <source>All tags</source>
+        <translation>全部标签</translation>
+    </message>
+    <message>
+        <source>No matching potentials</source>
+        <translation>没有匹配的势函数</translation>
+    </message>
+    <message>
+        <source>Compare selected potentials</source>
+        <translation>对比所选势函数</translation>
+    </message>
+    <message>
+        <source>Compare selected ({count})</source>
+        <translation>对比所选 ({count})</translation>
+    </message>
+    <message>
+        <source>Compare selected potentials ({count})</source>
+        <translation>对比所选势函数 ({count})</translation>
+    </message>
+    <message>
+        <source>No potentials in this project yet. Drop a nep.txt file or folder here, or click New model.</source>
+        <translation>当前项目还没有势函数。将 nep.txt 文件或文件夹拖到此处，或点击“新建模型”。</translation>
+    </message>
+    <message>
+        <source>No potentials yet. Drop a nep.txt file or training folder here, or click New model.</source>
+        <translation>还没有登记势函数。将 nep.txt 文件或训练目录拖到此处，或点击“新建模型”。</translation>
+    </message>
+    <message>
+        <source>Potential info</source>
+        <translation>势函数信息</translation>
+    </message>
+    <message>
+        <source>Elements: {elements}</source>
+        <translation>元素：{elements}</translation>
+    </message>
+    <message>
+        <source>Training data: {path}</source>
+        <translation>训练数据：{path}</translation>
+    </message>
+    <message>
+        <source>Architecture / elements</source>
+        <translation>架构 / 元素</translation>
+    </message>
+    <message>
+        <source>Projects</source>
+        <translation>项目</translation>
+    </message>
+    <message>
+        <source>Show or hide the project sidebar</source>
+        <translation>显示或隐藏左侧项目栏</translation>
+    </message>
+    <message>
+        <source>Elements</source>
+        <translation>元素</translation>
+    </message>
+    <message>
+        <source>Filter potentials by elements using the periodic table</source>
+        <translation>通过元素周期表多选筛选包含指定元素的势函数</translation>
+    </message>
+    <message>
+        <source>Clear element filter</source>
+        <translation>清除元素筛选</translation>
+    </message>
+    <message>
+        <source>Elements: {elements} (click to edit)</source>
+        <translation>已选元素：{elements}（点击修改）</translation>
+    </message>
+    <message>
+        <source>Edit potential…</source>
+        <translation>编辑势函数…</translation>
+    </message>
+    <message>
+        <source>Open training data folder</source>
+        <translation>打开训练数据目录</translation>
+    </message>
+    <message>
+        <source>No training dataset path is recorded for this potential.</source>
+        <translation>该势函数未记录训练数据路径。</translation>
+    </message>
+    <message>
+        <source>Training dataset path does not exist: {path}</source>
+        <translation>训练数据路径不存在：{path}</translation>
+    </message>
+    <message>
+        <source>Batch actions</source>
+        <translation>批量操作</translation>
+    </message>
+    <message>
+        <source>Move, tag, or delete all selected potentials</source>
+        <translation>批量移动项目、添加标签或删除所选势函数</translation>
+    </message>
+    <message>
+        <source>Import model file…</source>
+        <translation>导入模型文件…</translation>
+    </message>
+    <message>
+        <source>Scan folder to import…</source>
+        <translation>扫描文件夹导入…</translation>
+    </message>
+    <message>
+        <source>Toggle details panel</source>
+        <translation>切换详情栏</translation>
+    </message>
+    <message>
+        <source>Show or hide selected potential details</source>
+        <translation>显示或隐藏选中势函数的详情栏</translation>
+    </message>
+    <message>
+        <source>Comparing</source>
+        <translation>仅看对比</translation>
+    </message>
+    <message>
+        <source>Show only potentials currently in validation comparison</source>
+        <translation>只显示当前处于验证对比中的势函数</translation>
+    </message>
+    <message>
+        <source>Show NEP</source>
+        <translation>数据集展示</translation>
+    </message>
+    <message>
+        <source>Edit</source>
+        <translation>编辑</translation>
+    </message>
+    <message>
+        <source>Hide details panel</source>
+        <translation>收起详情栏</translation>
+    </message>
+    <message>
+        <source>Model folder</source>
+        <translation>模型目录</translation>
+    </message>
+    <message>
+        <source>Copy model path</source>
+        <translation>复制模型路径</translation>
+    </message>
+    <message>
+        <source>Copied path to clipboard</source>
+        <translation>已复制路径到剪贴板</translation>
+    </message>
+    <message>
+        <source>Select folder containing NEP models</source>
+        <translation>选择包含 NEP 模型的文件夹</translation>
+    </message>
+    <message>
+        <source>Move to project</source>
+        <translation>移动到项目</translation>
+    </message>
+    <message>
+        <source>Snapshotted</source>
+        <translation>已快照</translation>
+    </message>
+    <message>
+        <source>Path only</source>
+        <translation>仅路径</translation>
+    </message>
+    <message>
+        <source>No notes recorded yet — click Edit to add notes or training dataset path.</source>
+        <translation>暂无备注 —— 点击“编辑”补充备注或关联训练数据路径。</translation>
+    </message>
+    <message>
+        <source>Add tag</source>
+        <translation>添加标签</translation>
+    </message>
+    <message>
+        <source>{count} selected potentials</source>
+        <translation>所选的 {count} 个势函数</translation>
+    </message>
+    <message>
+        <source>Delete selected ({count})</source>
+        <translation>删除所选 ({count})</translation>
+    </message>
+    <message>
+        <source>Deleted {count} potentials</source>
+        <translation>已删除 {count} 个势函数</translation>
+    </message>
+    <message>
+        <source>Moved {count} potentials to {project}</source>
+        <translation>已将 {count} 个势函数移动到 {project}</translation>
+    </message>
+    <message>
+        <source>Selected potentials are already in {project}</source>
+        <translation>所选势函数已在项目 {project} 中</translation>
+    </message>
+    <message>
+        <source>Added tag {tag} to {count} potentials</source>
+        <translation>已为 {count} 个势函数添加标签 {tag}</translation>
+    </message>
+    <message>
+        <source>Selected potentials already have tag {tag}</source>
+        <translation>所选势函数已包含标签 {tag}</translation>
+    </message>
+    <message>
+        <source>Notes</source>
+        <translation>备注</translation>
+    </message>
+    <message>
+        <source>Training data</source>
+        <translation>训练数据</translation>
+    </message>
+    <message>
+        <source>Advanced search</source>
+        <translation>高级搜索</translation>
+    </message>
+    <message>
+        <source>Advanced search (periodic table &amp; tags)</source>
+        <translation>高级搜索（元素周期表 / 标签逻辑）</translation>
     </message>
 </context>
 <context>
@@ -18289,6 +18617,10 @@ Do you want to continue?</source>
         <source>Dataset: {total:,} frames · Sel {selected:,} · #{frame}</source>
         <translation>数据集：{total:,} 帧 · 选中 {selected:,} · #{frame}</translation>
     </message>
+    <message>
+        <source>Potential Library</source>
+        <translation>势函数库</translation>
+    </message>
 </context>
 <context>
     <name>NepTrainResultData</name>
@@ -19262,6 +19594,30 @@ Do you want to continue?</source>
         <source>Choose {symbol}</source>
         <translation>选择 {symbol}</translation>
     </message>
+    <message>
+        <source>Filter by elements</source>
+        <translation>按元素筛选</translation>
+    </message>
+    <message>
+        <source>Click elements to toggle multi-selection. Matching potentials contain all chosen elements.</source>
+        <translation>点击元素可多选；仅显示同时包含所选全部元素的势函数。</translation>
+    </message>
+    <message>
+        <source>Clear</source>
+        <translation>清空</translation>
+    </message>
+    <message>
+        <source>Apply</source>
+        <translation>应用</translation>
+    </message>
+    <message>
+        <source>Apply ({count})</source>
+        <translation>应用 ({count})</translation>
+    </message>
+    <message>
+        <source>Selected ({count}): {elements}</source>
+        <translation>已选 ({count})：{elements}</translation>
+    </message>
 </context>
 <context>
     <name>PerturbCard</name>
@@ -19535,6 +19891,10 @@ Do you want to continue?</source>
         <source>Parent</source>
         <translation>父级</translation>
     </message>
+    <message>
+        <source>Project info</source>
+        <translation>项目信息</translation>
+    </message>
 </context>
 <context>
     <name>ProjectWidget</name>
@@ -19652,6 +20012,22 @@ All child items will also be deleted.</source>
         <location filename="../ui/views/project_view.py" line="140" />
         <source>Hide projects sidebar</source>
         <translation>隐藏项目侧边栏</translation>
+    </message>
+    <message>
+        <source>Projects</source>
+        <translation>项目分组</translation>
+    </message>
+    <message>
+        <source>All potentials</source>
+        <translation>全部势函数</translation>
+    </message>
+    <message>
+        <source>All potentials ({count})</source>
+        <translation>全部势函数 ({count})</translation>
+    </message>
+    <message>
+        <source>Show potentials from all projects</source>
+        <translation>显示所有项目中的势函数</translation>
     </message>
 </context>
 <context>
@@ -25870,6 +26246,10 @@ Do you want to load the new working path?</source>
 Do you want to load the new working path?</source>
         <translation>当前数据集有未导出的更改，加载新数据集将会丢弃这些更改。
 仍要加载新的工作路径吗？</translation>
+    </message>
+    <message>
+        <source>Use the comparison menu on a saved model in Potential Library to add it to this list.</source>
+        <translation>在“势函数库”中打开已保存势函数的对比菜单，可将其添加到此列表。</translation>
     </message>
 </context>
 <context>
@@ -35739,6 +36119,14 @@ Type: {kind} · Elements: {elements}</source>
         <source>Click a cell to see its details</source>
         <translation>单击单元格查看详情</translation>
     </message>
+    <message>
+        <source>None of the selected potentials are available for this suite.</source>
+        <translation>所选势函数均无法用于当前验证套件。</translation>
+    </message>
+    <message>
+        <source>Loaded {loaded} potentials; skipped {skipped} unavailable for this suite.</source>
+        <translation>已载入 {loaded} 个势函数；跳过 {skipped} 个当前套件不可用的版本。</translation>
+    </message>
 </context>
 <context>
     <name>ModelColorButton</name>
@@ -35938,6 +36326,14 @@ Validation records to delete: {runs}</source>
     <message>
         <source>Confirm deletion</source>
         <translation>确认删除</translation>
+    </message>
+    <message>
+        <source>Delete {name}?
+Model versions to delete: {versions}
+Validation records to delete: {runs}</source>
+        <translation>删除 {name}？
+将删除的模型版本数：{versions}
+将删除的验证记录数：{runs}</translation>
     </message>
 </context>
 <context>

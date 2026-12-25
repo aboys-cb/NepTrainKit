@@ -1613,7 +1613,6 @@ def test_viewer_handoff_checks_the_scorecard_rows_before_selecting(tmp_path, mak
 
     service = make_service()
     monkeypatch.setenv(library_module.ENV_VAR, str(service.library.root))
-    monkeypatch.setattr(data_manager, "seed_nep_data_git", lambda *_: None)
     first = _capture(service, tmp_path, "loaded")
     draft = ModelDraft.from_file(first["source_path"])
     original = first

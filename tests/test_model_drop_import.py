@@ -58,7 +58,6 @@ def test_find_models_prefers_valid_nep_then_detects_other_txt_headers(tmp_path):
 def model_page(tmp_path, monkeypatch):
     library = Library(tmp_path / "library")
     monkeypatch.setenv("NEPTRAINKIT_LIBRARY", str(library.root))
-    monkeypatch.setattr(data_manager, "seed_nep_data_git", lambda *args: None)
     monkeypatch.setattr(data_manager.MessageManager, "send_success_message", lambda *args: None)
     page = data_manager.DataManagerWidget()
     assert page.open_library()

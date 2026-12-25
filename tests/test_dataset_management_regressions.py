@@ -15,7 +15,7 @@ from sqlalchemy import select
 
 from test_validation_framework import FakePredictor, MODEL_HEADER, efv_frames, eos_frames, write_xyz, _import
 from test_validation_framework import make_service as make_service, model_file as model_file
-from NepTrainKit.core.dataset.catalog import import_dataset_catalog, load_dataset_catalog
+from NepTrainKit.core.dataset.catalog import import_dataset_catalog, parse_dataset_catalog
 from NepTrainKit.core.dataset.models import BenchmarkRun, ModelVersion, Project, Tag
 from NepTrainKit.core.dataset.services import ModelService, ProjectService
 from NepTrainKit.core.validation import Library, ValidationService
@@ -230,7 +230,32 @@ def test_catalog_failure_rolls_back_project_models_and_tags_then_retries(make_se
     projects, models = ProjectService(service.db), ModelService(service.db)
     previous = projects.create_project("previous")
     models.add_version(project_id=previous.id, name="keep", model_type="NEP", model_path="/keep", tags=["keep"], id=1000000)
-    catalog = load_dataset_catalog()
+    catalog = parse_dataset_catalog(
+        {
+            "schema_version": 1,
+            "catalog_id": "rollback-test",
+            "catalog_version": "1.0.0",
+            "source": {"url": "https://example.invalid/catalog"},
+            "project": {"name": "Rollback", "notes": "test"},
+            "models": [
+                {
+                    "id": 1,
+                    "name": "first",
+                    "model_type": "NEP",
+                    "model_path": "/first",
+                    "tags": ["first"],
+                },
+                {
+                    "id": 2,
+                    "parent_id": 1,
+                    "name": "second",
+                    "model_type": "NEP",
+                    "model_path": "/second",
+                    "tags": ["second"],
+                },
+            ],
+        }
+    )
     original = models.add_version
     calls = []
     def fail_second(**kwargs):
@@ -452,9 +477,8 @@ def test_result_write_failure_is_recorded_and_releases_transaction(make_service,
 @pytest.fixture
 def registry(tmp_path, monkeypatch):
     monkeypatch.setenv("NEPTRAINKIT_LIBRARY", str(tmp_path / "ui-library"))
-    with patch.object(data_manager, "seed_nep_data_git"):
-        page = data_manager.DataManagerWidget()
-        assert page.open_library()
+    page = data_manager.DataManagerWidget()
+    assert page.open_library()
     page.library_widget.refresh = Mock()
     yield page
     page.close()

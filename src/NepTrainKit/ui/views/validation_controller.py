@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
+import time
 from typing import Any
 
 from PySide6.QtCore import (
@@ -24,6 +25,7 @@ from PySide6.QtCore import (
     QItemSelectionModel,
     QSignalBlocker,
     Qt,
+    QTimer,
 )
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
@@ -50,7 +52,9 @@ from NepTrainKit import palette
 from NepTrainKit.config import Config
 from NepTrainKit.core import MessageManager
 from NepTrainKit.core.validation import SetRejectedError, SetTooLargeError, ValidationService
+from NepTrainKit.core.validation.accuracy import compare_frame_errors
 from NepTrainKit.core.validation.protocols import protocol_for_set
+from NepTrainKit.core.validation.scorecard import DEFAULT_TOLERANCE, compare as compare_scorecard_metric
 from NepTrainKit.core.validation.service import (
     ModelDraft,
     ModelRemovedDuringValidation,
@@ -119,6 +123,13 @@ class ValidationController:
         host._benchmarks = []
         host._scope_hint_text = ""
         host._scope_hint_tooltip = ""
+        self._progress_applied_count: int = 0
+        self._pending_progress_sets: set[str] = set()
+        self._last_progress_flush_at: float = 0.0
+        self._progress_flush_timer = QTimer(host)
+        self._progress_flush_timer.setSingleShot(True)
+        self._progress_flush_timer.setInterval(150)
+        self._progress_flush_timer.timeout.connect(self._flush_run_progress)
 
     # -- shared non-layout actions & models -----------------------------------
 
@@ -249,6 +260,8 @@ class ValidationController:
         host.detail.allGroupsRequested.connect(host._select_all_groups)
         host.detail.groupFocused.connect(host._focus_plot_group)
         host.detail.samplingRequested.connect(host.open_sampling)
+        host.detail.inspectFramesRequested.connect(self.inspect_frames)
+        host.detail.sendFramesToMakeDatasetRequested.connect(self.send_frames_to_make_dataset)
         host.detail.seriesVisibilityChanged.connect(self.on_detail_series_visibility_changed)
         if hasattr(host.detail, "accuracy_picker"):
             host.detail.accuracy_picker.currentItemChanged.connect(
@@ -994,7 +1007,202 @@ class ValidationController:
 
     # -- model / dataset / package actions ------------------------------------
 
-    def open_sampling(self, set_id: str):
+    def _select_worst_frame_indices(
+        self,
+        service: ValidationService,
+        benchmark: dict,
+        all_frames: list,
+        *,
+        max_frames: int = 20,
+    ) -> list[int]:
+        """Rank worst-error frames for the current model when run details exist."""
+        total = len(all_frames)
+        if total == 0:
+            return []
+        row = self.host.current_model_row()
+        model_id = row["model_id"] if row and row["model_id"] else None
+        if model_id is None and self.state.baseline_model_id:
+            model_id = self.state.baseline_model_id
+        if not model_id:
+            return list(range(total))
+        protocol_version = protocol_for_set(benchmark).version
+        run = service.latest_run(model_id, benchmark["id"], protocol_version=protocol_version)
+        if not run or run.get("status") != "succeeded":
+            return list(range(total))
+        try:
+            details = dict(service.run_details(run).get("details", {}))
+            if uses_accuracy_cards(benchmark):
+                details = service.accuracy_view_data(benchmark, run, details)
+        except OSError:
+            return list(range(total))
+
+        frame_errors = details.get("frame_errors") or {}
+        if frame_errors:
+            preferred = getattr(self.host.detail, "accuracy_quantity", "force")
+            order = (preferred, "force", "energy", "virial", "mforce")
+            quantity = next(
+                (
+                    key
+                    for key in dict.fromkeys(order)
+                    if any(v is not None for v in frame_errors.get(key, ()))
+                ),
+                None,
+            )
+            if quantity is not None:
+                baseline_errors = None
+                base_id = self.state.baseline_model_id
+                if base_id and base_id != model_id:
+                    base_run = service.latest_run(
+                        base_id, benchmark["id"], protocol_version=protocol_version
+                    )
+                    if base_run and base_run.get("status") == "succeeded":
+                        try:
+                            base_details = dict(service.run_details(base_run).get("details", {}))
+                            if uses_accuracy_cards(benchmark):
+                                base_details = service.accuracy_view_data(
+                                    benchmark, base_run, base_details
+                                )
+                            candidate = (base_details.get("frame_errors") or {}).get(quantity)
+                            if candidate and any(v is not None for v in candidate):
+                                baseline_errors = candidate
+                        except OSError:
+                            pass
+                points = compare_frame_errors(frame_errors[quantity], baseline_errors)
+                if points:
+                    ranked = sorted(points, key=lambda p: (-p["delta"], p["frame"]))
+                    return [
+                        int(p["frame"])
+                        for p in ranked[:max_frames]
+                        if 0 <= int(p["frame"]) < total
+                    ]
+
+        errors = details.get("errors")
+        if isinstance(errors, list) and errors:
+            scored_rows = [
+                (abs(float(err)), row_idx)
+                for row_idx, err in enumerate(errors)
+                if err is not None
+            ]
+            if scored_rows:
+                scored_rows.sort(key=lambda pair: (-pair[0], pair[1]))
+                summary = benchmark.get("summary") or {}
+                source_rows = summary.get("source_rows")
+                rows_meta = summary.get("rows") or []
+                picked: list[int] = []
+                for _, row_idx in scored_rows:
+                    if isinstance(source_rows, list) and row_idx < len(source_rows):
+                        candidates = source_rows[row_idx]
+                    elif row_idx < len(rows_meta) and rows_meta[row_idx].get("terms"):
+                        candidates = [term[0] for term in rows_meta[row_idx]["terms"]]
+                    else:
+                        candidates = [row_idx]
+                    for frame_idx in candidates:
+                        idx = int(frame_idx)
+                        if 0 <= idx < total and idx not in picked:
+                            picked.append(idx)
+                            if len(picked) >= max_frames:
+                                return picked
+                if picked:
+                    return picked
+
+        energy = details.get("energy") or {}
+        ref = energy.get("reference") or []
+        pred = energy.get("predicted") or []
+        if ref and len(ref) == len(pred):
+            scored_frames = [
+                (abs(float(p) - float(r)), idx)
+                for idx, (r, p) in enumerate(zip(ref, pred))
+                if r is not None and p is not None and idx < total
+            ]
+            if scored_frames:
+                scored_frames.sort(key=lambda pair: (-pair[0], pair[1]))
+                return [idx for _, idx in scored_frames[:max_frames]]
+
+        return list(range(total))
+
+    def _extract_item_frames(
+        self,
+        set_id: str,
+        frame_indices=None,
+        *,
+        max_frames: int = 20,
+    ) -> tuple[dict, list, str] | None:
+        service = self.view_service()
+        if service is None:
+            return None
+        base_set_id = set_id.partition("/")[0]
+        benchmark = service.get_set(base_set_id)
+        all_frames = list(service.set_frames(base_set_id))
+        if not all_frames:
+            return benchmark, [], benchmark["name"]
+        if frame_indices is not None:
+            chosen: list[int] = []
+            for raw in frame_indices:
+                try:
+                    idx = int(raw)
+                except (TypeError, ValueError):
+                    continue
+                if 0 <= idx < len(all_frames) and idx not in chosen:
+                    chosen.append(idx)
+        else:
+            chosen = self._select_worst_frame_indices(
+                service, benchmark, all_frames, max_frames=max_frames
+            )
+        selected_atoms = [all_frames[idx].copy() for idx in chosen]
+        label = f"{benchmark['name']} ({len(selected_atoms)} frames)" if selected_atoms else benchmark["name"]
+        return benchmark, selected_atoms, label
+
+    def inspect_frames(self, set_id: str, frame_indices=None):
+        """Send selected or worst-error benchmark frames to Dataset Display (Show NEP)."""
+        host = self.host
+        try:
+            extracted = self._extract_item_frames(set_id, frame_indices)
+            if extracted is None:
+                return None
+            _benchmark, atoms, label = extracted
+            if not atoms:
+                _message_manager().send_info_message(
+                    _tr("No frames are available to inspect for this validation item.")
+                )
+                return None
+            signal = getattr(host, "inspectStructuresRequested", None)
+            if signal is not None:
+                signal.emit(atoms, label)
+            return atoms
+        except Exception as error:
+            _message_manager().send_error_message(str(error))
+            return None
+
+    def send_frames_to_make_dataset(self, set_id: str, frame_indices=None):
+        """Send selected or worst-error benchmark frames to Make Dataset as active-learning seeds."""
+        host = self.host
+        try:
+            extracted = self._extract_item_frames(set_id, frame_indices)
+            if extracted is None:
+                return None
+            benchmark, atoms, _label = extracted
+            if not atoms:
+                _message_manager().send_info_message(
+                    _tr("No frames are available to send to Make Dataset.")
+                )
+                return None
+            short_name = benchmark["name"].rsplit(" / ", 1)[-1]
+            draft_title = _tr("Validation seeds · {name}").format(name=short_name)
+            signal = getattr(host, "sendToMakeDatasetRequested", None)
+            if signal is not None:
+                signal.emit(atoms, draft_title)
+            return {
+                "kind": "seed_structures",
+                "set_id": benchmark["id"],
+                "name": benchmark["name"],
+                "title": draft_title,
+                "structures": atoms,
+            }
+        except Exception as error:
+            _message_manager().send_error_message(str(error))
+            return None
+
+    def open_sampling(self, set_id: str, frame_indices=None):
         from NepTrainKit.core.validation.sampling import (
             magnetic_sampling_payload,
             sampling_payload,
@@ -1013,7 +1221,7 @@ class ValidationController:
             set_id = group_id.partition("/")[0]
             benchmark = service.get_set(set_id)
             if benchmark["protocol"] != "eos" and not is_magnetic_eos(benchmark):
-                return None
+                return self.send_frames_to_make_dataset(group_id, frame_indices=frame_indices)
             row = host.current_model_row()
             model = service.get_model(row["model_id"]) if row and row["model_id"] else None
             run = (
@@ -1459,6 +1667,10 @@ class ValidationController:
             for key, _ in jobs
         }
         host._run_records = []
+        self._progress_applied_count = 0
+        self._pending_progress_sets.clear()
+        self._last_progress_flush_at = 0.0
+        self._progress_flush_timer.stop()
         host._run_names = {
             job: f"{models.get(job[0], {}).get('name', job[0])} · {service.get_set(job[1])['name']}"
             for job in jobs
@@ -1510,6 +1722,126 @@ class ValidationController:
         task.start_work(evaluate_all)
         return task
 
+    def _apply_progress_run(self, model_id: int, set_id: str, run: dict) -> bool:
+        """Patch in-memory scorecard cells for one completed ``(model_id, set_id)`` run."""
+        host = self.host
+        columns = host.model._columns
+        rows = host.model._rows
+        matching_cols = [idx for idx, col in enumerate(columns) if col["set_id"] == set_id]
+        if not matching_cols or not rows:
+            return False
+        run_hash = host._run_hashes.get(model_id)
+        target_rows = [
+            idx
+            for idx, row in enumerate(rows)
+            if row["model_id"] == model_id
+            or (run_hash and row.get("content_hash") == run_hash)
+        ]
+        if not target_rows:
+            return False
+
+        status = run.get("status", "failed")
+        metrics = run.get("metrics") or {}
+        error = run.get("error", "")
+        run_id = run.get("id")
+        tolerance = self.state.tolerance if self.state.tolerance is not None else DEFAULT_TOLERANCE
+        baseline_row_idx = (
+            host.model.row_of_model(self.state.baseline_model_id)
+            if self.state.baseline_model_id is not None
+            else -1
+        )
+        baseline_row = rows[baseline_row_idx] if baseline_row_idx >= 0 else None
+        baseline_updated = baseline_row_idx in target_rows
+
+        for col_idx in matching_cols:
+            column = columns[col_idx]
+            value = metrics.get(column["metric"]) if status == "succeeded" else None
+            for row_idx in target_rows:
+                cell = rows[row_idx]["cells"][col_idx]
+                cell["status"] = status
+                cell["value"] = value
+                cell["error"] = error
+                cell["run_id"] = run_id
+                cell["previous_version"] = None
+
+        affected_rows = set(target_rows)
+        if baseline_row is not None:
+            rows_to_compare = range(len(rows)) if baseline_updated else target_rows
+            for col_idx in matching_cols:
+                column = columns[col_idx]
+                base_cell = baseline_row["cells"][col_idx]
+                base_value = base_cell["value"] if base_cell.get("status") == "succeeded" else None
+                for row_idx in rows_to_compare:
+                    row = rows[row_idx]
+                    cell = row["cells"][col_idx]
+                    if row.get("is_baseline"):
+                        cell["verdict"] = None
+                    else:
+                        cell_val = cell["value"] if cell.get("status") == "succeeded" else None
+                        cell["verdict"] = compare_scorecard_metric(
+                            cell_val,
+                            base_value,
+                            column["better"],
+                            tolerance,
+                            column.get("abs_tolerance", 0.0),
+                        )
+                    affected_rows.add(row_idx)
+
+        for row_idx in affected_rows:
+            row = rows[row_idx]
+            by_set: dict[str, str] = {}
+            for col, cell in zip(columns, row["cells"]):
+                by_set.setdefault(col["set_id"], cell.get("status", "missing"))
+            row["completed_sets"] = sum(s == "succeeded" for s in by_set.values())
+            row["failed_sets"] = sum(s == "failed" for s in by_set.values())
+            row["regressions"] = sum(cell.get("verdict") == "worse" for cell in row["cells"])
+            row["complete"] = bool(by_set) and all(
+                s in ("succeeded", "unsupported") for s in by_set.values()
+            )
+            if baseline_row is not None and not row.get("is_baseline"):
+                comparable = [
+                    cell
+                    for col, cell in zip(columns, row["cells"])
+                    if col["better"] != "none" and cell.get("status") == "succeeded"
+                ]
+                row["comparison_complete"] = row["complete"] and all(
+                    cell.get("verdict") is not None for cell in comparable
+                )
+
+        min_row, max_row = min(affected_rows), max(affected_rows)
+        min_col, max_col = min(matching_cols) + 1, max(matching_cols) + 1
+        host.model.dataChanged.emit(
+            host.model.index(min_row, min_col),
+            host.model.index(max_row, max_col),
+        )
+        return True
+
+    def _flush_run_progress(self) -> None:
+        host = self.host
+        if host._run_task is None or not self._pending_progress_sets:
+            self._pending_progress_sets.clear()
+            return
+        completed_sets = set(self._pending_progress_sets)
+        self._pending_progress_sets.clear()
+        self._last_progress_flush_at = time.monotonic()
+
+        progressive_refresh = getattr(host, "_refresh_progressive_items", None)
+        if callable(progressive_refresh):
+            progressive_refresh(completed_sets)
+        else:
+            row_count = host.metrics_model.rowCount()
+            col_count = host.metrics_model.columnCount()
+            if row_count > 0 and col_count > 0:
+                host.metrics_model.dataChanged.emit(
+                    host.metrics_model.index(0, 0),
+                    host.metrics_model.index(row_count - 1, col_count - 1),
+                )
+            if self.state.curves_expanded and any(
+                item["id"] in completed_sets for item in host.metrics_model.benchmarks
+            ):
+                host._update_detail()
+        host._update_run_scope()
+
     def on_run_progress(self, index: int) -> None:
         host = self.host
         host.run_summary.setText(
@@ -1517,9 +1849,26 @@ class ValidationController:
                 label=host._run_label, done=index + 1, total=host._run_total
             )
         )
+        new_records = host._run_records[self._progress_applied_count:]
+        self._progress_applied_count += len(new_records)
+        for (model_id, set_id), run in new_records:
+            if self._apply_progress_run(model_id, set_id, run):
+                self._pending_progress_sets.add(set_id)
+        if not self._pending_progress_sets:
+            return
+        now = time.monotonic()
+        elapsed = now - self._last_progress_flush_at
+        if index == 0 or index + 1 >= host._run_total or elapsed >= 0.15:
+            self._progress_flush_timer.stop()
+            self._flush_run_progress()
+        elif not self._progress_flush_timer.isActive():
+            remaining_ms = max(1, int((0.15 - elapsed) * 1000))
+            self._progress_flush_timer.start(remaining_ms)
 
     def on_run_finished(self) -> None:
         host = self.host
+        self._progress_flush_timer.stop()
+        self._pending_progress_sets.clear()
         task, host._run_task = host._run_task, None
         if getattr(getattr(host.window(), "_thread_shutdown", None), "closing", False):
             if task is not None:

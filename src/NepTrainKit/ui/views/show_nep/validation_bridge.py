@@ -362,14 +362,30 @@ def update_nep_model_combo(viewer: Any, *, include_library: bool = True) -> None
     preferred = config_cls.get("nep", _DEFAULT_NEP_MODEL)
     data = viewer.nep_result_data
     model_path = getattr(data, "nep_txt_path", None)
+    next_nep_file = getattr(viewer, "_next_nep_file", None)
+    next_nep_path = next_nep_file if isinstance(next_nep_file, Path) else None
     models = {}
     shortlist = config_cls.get_section(VIEWER_MODEL_SECTION)
-    if include_library and (preferred or shortlist or model_path):
+    library_objects_dir = None
+    if include_library:
         try:
             service = ValidationService()
             viewer._potential_library = service.library
+            library_objects_dir = (service.library.root / "objects").resolve()
             projects = {project["id"]: project["name"] for project in service.projects()}
-            records = sorted(service.models(), key=lambda model: not model["starred"])
+            baseline_ids = {
+                suite["baseline_model_id"]
+                for suite in service.suites()
+                if suite.get("baseline_model_id") is not None
+            }
+            records = sorted(
+                service.models(),
+                key=lambda model: (
+                    model["content_hash"] != preferred,
+                    model["id"] not in baseline_ids,
+                    not model["starred"],
+                ),
+            )
             for record in records:
                 project = projects.get(record["project_id"])
                 if project is None or any(
@@ -377,11 +393,37 @@ def update_nep_model_combo(viewer: Any, *, include_library: bool = True) -> None
                 ):
                     continue
                 digest = record["content_hash"]
-                if digest != preferred and digest != getattr(model_path, "name", None) and digest not in shortlist:
+                raw_pref = shortlist.get(digest)
+                explicitly_shown = (
+                    raw_pref is not None
+                    and str(raw_pref).strip().lower() not in {"0", "false", "no", "off", ""}
+                )
+                explicitly_hidden = (
+                    raw_pref is not None
+                    and str(raw_pref).strip().lower() in {"0", "false", "no", "off"}
+                )
+                is_starred = bool(record.get("starred"))
+                is_baseline = record["id"] in baseline_ids
+                is_active = digest in (
+                    preferred,
+                    getattr(model_path, "name", None),
+                    getattr(next_nep_path, "name", None),
+                )
+                if not (
+                    is_active
+                    or explicitly_shown
+                    or (not explicitly_hidden and (is_starred or is_baseline))
+                ):
                     continue
                 path = service.library.object_path(digest).resolve()
                 if path.is_file():
                     name = f'{project} / {record["name"]}'
+                    if is_starred:
+                        name = f"★ {name}"
+                    if is_baseline:
+                        name = QCoreApplication.translate(
+                            "ScorecardTableModel", "{name} (baseline model)"
+                        ).format(name=name)
                     if name in models.values():
                         name = f"{name} · {path.name[:8]}"
                     models.setdefault(path, name)
@@ -422,6 +464,17 @@ def update_nep_model_combo(viewer: Any, *, include_library: bool = True) -> None
             choices.setdefault(file, file.name)
     if model_path is not None and model_path.is_file():
         choices.setdefault(model_path.resolve(), model_path.name)
+    if next_nep_path is not None and next_nep_path.is_file():
+        resolved_next = next_nep_path.resolve()
+        in_library_objects = False
+        if library_objects_dir is not None:
+            try:
+                resolved_next.relative_to(library_objects_dir)
+                in_library_objects = True
+            except ValueError:
+                in_library_objects = False
+        if not in_library_objects:
+            choices.setdefault(resolved_next, resolved_next.name)
     choices[bundled_fn().resolve()] = _tr("Built-in nep89")
 
     if viewer._next_nep_file is not _OUTPUTS_ONLY and viewer._next_nep_file not in choices:

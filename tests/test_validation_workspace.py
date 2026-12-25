@@ -1228,3 +1228,148 @@ def test_gallery_discrete_ticks_use_indices_without_changing_curve_labels(scored
     w.gallery._open(item)
     assert w.detail.eos_plots[0].category_labels == categories
     w.close(); w.deleteLater()
+
+
+def test_inspector_toggle_controls_quantitative_inspector_and_remembers_user_choice(scored):
+    from NepTrainKit.ui.views.validation_workspace import ValidationWorkspace
+
+    w = ValidationWorkspace(service=scored.service)
+    w.resize(1320, 850)
+    w.open_scorecard(scored.suite["id"], scored.new["id"])
+    w.show()
+    QApplication.processEvents()
+    assert w.inspector_toggle.isVisible()
+    assert w.inspector_toggle.isChecked()
+    assert w.detail.inspector_panel.isVisible()
+    assert w.detail.multi_model_table.rowCount() > 0
+    assert w.detail.inspector_inspect_button.isVisible()
+    assert w.detail.inspector_sample_button.isVisible()
+
+    # Without an explicit user preference, narrow windows collapse the inspector automatically.
+    w.resize(800, 650)
+    QApplication.processEvents()
+    assert not w.inspector_toggle.isChecked()
+    assert not w.detail.inspector_panel.isVisible()
+
+    # Explicit user toggle ON persists across item and page switches even at narrow width.
+    w.inspector_toggle.click()
+    QApplication.processEvents()
+    assert w.inspector_toggle.isChecked()
+    assert w.detail.inspector_panel.isVisible()
+    w.open_item(scored.efv["id"])
+    QApplication.processEvents()
+    assert w.detail.inspector_panel.isVisible()
+    assert w.detail.inspector_sample_button.text() == "Send to Make Dataset"
+    w.show_page("items")
+    QApplication.processEvents()
+    assert not w.inspector_toggle.isVisible()
+    w.show_page("result", defer_curves=False)
+    QApplication.processEvents()
+    assert w.inspector_toggle.isVisible() and w.inspector_toggle.isChecked()
+    assert w.detail.inspector_panel.isVisible()
+
+    # Closing via the inspector header button remembers the OFF preference even on wide layouts.
+    w.detail.inspector_close_button.click()
+    QApplication.processEvents()
+    assert not w.inspector_toggle.isChecked()
+    assert not w.detail.inspector_panel.isVisible()
+    w.resize(1360, 820)
+    QApplication.processEvents()
+    assert not w.inspector_toggle.isChecked()
+    assert not w.detail.inspector_panel.isVisible()
+    w.close()
+    w.deleteLater()
+
+
+def test_empty_suite_displays_onboarding_ctas_and_inline_add_benchmark_menu(make_service, tmp_path, monkeypatch):
+    from NepTrainKit.ui.views.validation_workspace import ValidationWorkspace
+
+    service = make_service()
+    suite = service.create_suite("Empty suite")
+    w = ValidationWorkspace(service=service)
+    w.resize(1100, 720)
+    w.refresh(suite["id"])
+    w.show()
+    QApplication.processEvents()
+
+    assert w.pages.currentWidget() is w.matrix_card
+    assert w.add_benchmark_button.isVisible()
+    assert w.sidebar_add_button.isVisible()
+    menu_actions = w.add_benchmark_menu.actions()
+    for expected in (
+        w.import_action,
+        w.accuracy_action,
+        w.diagnostic_action,
+        w.import_files_action,
+        w.import_folder_action,
+        w.import_package_action,
+    ):
+        assert expected in menu_actions
+    assert w.empty_suite_panel.isVisible()
+    assert w.item_table.isHidden()
+
+    triggered = []
+    monkeypatch.setattr(w, "import_benchmark", lambda *, accuracy=False: triggered.append("accuracy" if accuracy else "import"))
+    monkeypatch.setattr(w, "show_diagnostic_editor", lambda: triggered.append("diagnostic"))
+    monkeypatch.setattr(w, "import_validation_package", lambda: triggered.append("package"))
+    w.cta_import_reference.click()
+    w.cta_compare_efv.click()
+    w.cta_new_diagnostic.click()
+    w.cta_import_package.click()
+    assert triggered == ["import", "accuracy", "diagnostic", "package"]
+
+    record = _import(service, tmp_path, eos_frames(), "added-eos")
+    service.add_to_suite(suite["id"], [record["id"]])
+    w.refresh(suite["id"])
+    QApplication.processEvents()
+    assert w.empty_suite_panel.isHidden()
+    assert w.item_table.isVisible()
+    w.close()
+    w.deleteLater()
+
+
+def test_progressive_batch_updates_refresh_completed_rows_before_batch_ends(scored, monkeypatch):
+    import threading
+    from NepTrainKit.ui.views.validation_workspace import ValidationWorkspace
+    from test_validation_ui import _wait_until
+
+    w = ValidationWorkspace(service=scored.service)
+    w.resize(1180, 760)
+    w.open_scorecard(scored.suite["id"], scored.fresh["id"])
+    w.show_page("items")
+    w.show()
+    QApplication.processEvents()
+    w.check_visible()
+    eos_row = next(r for r in range(w.item_table.rowCount()) if w.item_table.item(r, 0).data(Qt.ItemDataRole.UserRole) == scored.eos["id"])
+    efv_row = next(r for r in range(w.item_table.rowCount()) if w.item_table.item(r, 0).data(Qt.ItemDataRole.UserRole) == scored.efv["id"])
+    assert w.item_table.item(eos_row, 6).text() == "Not run"
+    assert w.item_table.item(efv_row, 6).text() == "Not run"
+
+    second_started = threading.Event()
+    release_second = threading.Event()
+    real_evaluate = scored.service.evaluate
+    calls = []
+
+    def gated_evaluate(model_id, set_id, *args, **kwargs):
+        calls.append((model_id, set_id))
+        if len(calls) == 2:
+            second_started.set()
+            assert release_second.wait(10)
+        return real_evaluate(model_id, set_id, *args, **kwargs)
+
+    monkeypatch.setattr(scored.service, "evaluate", gated_evaluate)
+    task = w.run_current()
+    assert task is not None
+    try:
+        assert _wait_until(lambda: second_started.is_set() and w.item_table.item(eos_row, 6).text() == "Computed")
+        assert w._run_task is not None
+        assert w.item_table.item(eos_row, 5).text() != "—"
+        assert w.sidebar_item_list.item(eos_row, 0).data(Qt.ItemDataRole.UserRole + 1)[2] == "Computed"
+        assert w.item_table.item(efv_row, 6).text() == "Not run"
+        assert "1 / 2" in w.run_summary.text()
+    finally:
+        release_second.set()
+        assert _wait_until(lambda: w._run_task is None)
+    assert w.item_table.item(efv_row, 6).text() == "Computed"
+    w.close()
+    w.deleteLater()

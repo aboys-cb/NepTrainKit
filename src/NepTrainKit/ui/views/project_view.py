@@ -67,6 +67,8 @@ class ProjectWidget(QWidget, DatasetManager):
     project_item_dict: dict[int, ProjectItem] = {}
     projectChangedSignal = Signal(ProjectItem)
     projectsChanged = Signal()
+    allProjectsRequested = Signal()
+    closeRequested = Signal()
 
     def __init__(self, parent=None, *, running_model_ids=frozenset):
         """Configure the project tree view, model, menus, and load trigger."""
@@ -125,8 +127,20 @@ class ProjectWidget(QWidget, DatasetManager):
             button.setToolTip(caption)
             toolbar.addWidget(button)
         toolbar.addSpacing(4)
+        self.all_projects_button = TransparentToolButton(FluentIcon.HOME, self)
+        self.all_projects_button.setAccessibleName(self.tr("All projects"))
+        self.all_projects_button.setToolTip(self.tr("Show models from all projects"))
+        self.all_projects_button.clicked.connect(self._request_all_projects)
+        self.all_projects_button.hide()
+        toolbar.addWidget(self.all_projects_button)
         self.new_project_button = PrimaryPushButton(FluentIcon.ADD, self.tr("New project"), self)
         toolbar.addWidget(self.new_project_button)
+        self.close_sidebar_button = TransparentToolButton(FluentIcon.CLOSE, self)
+        self.close_sidebar_button.setAccessibleName(self.tr("Hide projects sidebar"))
+        self.close_sidebar_button.setToolTip(self.tr("Hide projects sidebar"))
+        self.close_sidebar_button.clicked.connect(self.closeRequested)
+        self.close_sidebar_button.hide()
+        toolbar.addWidget(self.close_sidebar_button)
         self._layout.addLayout(toolbar)
         self._layout.addWidget(self._view, 1)
 
@@ -141,6 +155,23 @@ class ProjectWidget(QWidget, DatasetManager):
         self._view.selectionModel().currentChanged.connect(self._update_action_state)
         self._update_action_state()
         QTimer.singleShot(1, self.load)
+
+    def set_docked_mode(self, docked: bool) -> None:
+        """Show compact sidebar controls when embedded inline beside the model registry."""
+        docked = bool(docked)
+        self.all_projects_button.setVisible(docked)
+        self.close_sidebar_button.setVisible(docked)
+        if docked:
+            self._layout.setContentsMargins(10, 12, 10, 12)
+            self._layout.setSpacing(8)
+        else:
+            self._layout.setContentsMargins(16, 14, 16, 14)
+            self._layout.setSpacing(12)
+
+    def _request_all_projects(self) -> None:
+        self._view.clearSelection()
+        self._view.setCurrentIndex(QModelIndex())
+        self.allProjectsRequested.emit()
 
     def item_clicked(self, index):
         """Emit the selected project when a tree row is activated.

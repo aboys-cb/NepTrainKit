@@ -168,3 +168,81 @@ def test_error_comparison_preserves_duplicate_baseline_values_and_frame_identity
     assert 'Rank' in panel.eos_plots[0].axis_titles[0]
     assert FakePredictor.calls == calls
     w.close(); w.deleteLater()
+
+
+def test_frame_errors_dialog_and_card_actions_handoff_selected_and_worst_frames(scored, tmp_path, monkeypatch):
+    from qfluentwidgets import TransparentToolButton
+    from NepTrainKit.ui.widgets.accuracy_comparison_plot import _show_frames
+
+    frames = efv_frames()
+    item = _import(
+        scored.service,
+        tmp_path,
+        frames,
+        "regression-handoff",
+        protocol="response",
+        analysis=ResponseSpec(mode="slices").to_dict(),
+    )
+    suite = scored.service.create_suite("handoff", [item["id"]])
+    for model in (scored.old, scored.new):
+        scored.service.run_suite(model["id"], suite["id"])
+    scored.service.set_baseline(suite["id"], scored.old["id"])
+
+    w = ValidationWorkspace(service=scored.service)
+    w.resize(1100, 760)
+    w.open_scorecard(suite["id"], scored.new["id"])
+    w.show()
+    w.open_item(item["id"])
+    QApplication.processEvents()
+
+    inspected = []
+    sent = []
+    w.inspectStructuresRequested.connect(lambda atoms, label: inspected.append((atoms, label)))
+    w.sendToMakeDatasetRequested.connect(lambda atoms, title: sent.append((atoms, title)))
+
+    card = w.detail.eos_cards[0]
+    card.findChild(TransparentToolButton, "inspectAccuracyFramesButton").click()
+    card.findChild(TransparentToolButton, "sendAccuracyFramesButton").click()
+    assert len(inspected) == 1 and len(inspected[0][0]) == len(frames)
+    assert "regression-handoff" in inspected[0][1]
+    assert len(sent) == 1 and len(sent[0][0]) == len(frames)
+    assert "regression-handoff" in sent[0][1]
+
+    plot = w.detail.eos_plots[0]
+    inspected.clear()
+    sent.clear()
+
+    def pick_first_row_inspect(dialog):
+        table = dialog.findChild(TableWidget)
+        table.selectRow(0)
+        expected_frame = int(table.item(0, 0).data(0))
+        dialog.findChild(PushButton, "inspectFramesButton").click()
+        assert len(inspected) == 1 and len(inspected[0][0]) == 1
+        np.testing.assert_allclose(inspected[0][0][0].positions, frames[expected_frame].positions, atol=1e-6)
+        return 1
+
+    monkeypatch.setattr(QDialog, "exec", pick_first_row_inspect)
+    _show_frames(w.detail, "test", plot.comparison_points, {}, "meV/Å", set_id=item["id"])
+
+    def pick_two_rows_send(dialog):
+        table = dialog.findChild(TableWidget)
+        table.selectRow(0)
+        table.setRangeSelected(
+            table.item(0, 0).tableWidget().selectedRanges()[0], False
+        )
+        from PySide6.QtCore import QItemSelectionModel
+
+        for row in (0, 2):
+            table.selectionModel().select(
+                table.model().index(row, 0),
+                QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
+            )
+        dialog.findChild(PushButton, "sendFramesToMakeDatasetButton").click()
+        assert len(sent) == 1 and len(sent[0][0]) == 2
+        return 1
+
+    monkeypatch.setattr(QDialog, "exec", pick_two_rows_send)
+    _show_frames(w.detail, "test", plot.comparison_points, {}, "meV/Å", set_id=item["id"])
+
+    w.close()
+    w.deleteLater()

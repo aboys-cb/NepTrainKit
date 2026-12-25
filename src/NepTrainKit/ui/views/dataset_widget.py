@@ -1,6 +1,7 @@
 """Widgets for browsing and editing NEP model datasets."""
 
 import os
+from pathlib import Path
 
 from PySide6.QtCore import QModelIndex, QPoint, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QKeySequence, QShortcut
@@ -122,6 +123,7 @@ class ModelItemWidget(QWidget, DatasetManager):
     importRequested = Signal(str)
     validateModelRequested = Signal(int)
     compareModelRequested = Signal(int)
+    openInShowNepRequested = Signal(int)
     roleRequested = Signal(int, str)
     manageProjectsRequested = Signal()
 
@@ -495,6 +497,54 @@ class ModelItemWidget(QWidget, DatasetManager):
         if model_id is not None:
             self.compareModelRequested.emit(model_id)
 
+    def _resolve_model_open_path(self, model: ModelItem | None) -> str | None:
+        """Return a readable snapshot or local model path for ``Show NEP`` handoff."""
+        if model is None:
+            return None
+        digest = getattr(model, "content_hash", None)
+        if digest:
+            try:
+                from NepTrainKit.core.validation.library import Library, get_library
+
+                db = getattr(self, "db", None)
+                db_path = getattr(db, "path", None)
+                library = Library(db_path.parent, create=False) if db_path is not None else get_library()
+                snapshot = library.object_path(digest)
+                if snapshot.is_file():
+                    return str(snapshot.resolve())
+            except Exception:
+                pass
+        raw_path = (getattr(model, "model_path", "") or "").strip()
+        if raw_path and not raw_path.startswith(("http://", "https://")):
+            candidate = Path(raw_path)
+            if candidate.is_file():
+                return str(candidate.resolve())
+            if candidate.is_dir():
+                try:
+                    from NepTrainKit.core.validation.service import find_model_files
+
+                    found = find_model_files(candidate)
+                    if found:
+                        return str(Path(found[0]).resolve())
+                except Exception:
+                    pass
+                fallback = candidate / "nep.txt"
+                if fallback.is_file():
+                    return str(fallback.resolve())
+        return None
+
+    def open_in_show_nep(self) -> None:
+        model_id = self._selected_model_id()
+        if model_id is None:
+            return
+        model = self.model_item_dict.get(model_id)
+        if self._resolve_model_open_path(model) is None:
+            MessageManager.send_info_message(
+                self.tr("No readable local model file or library snapshot is available for this version.")
+            )
+            return
+        self.openInShowNepRequested.emit(model_id)
+
     def item_clicked(self, index: QModelIndex) -> None:
         """Emit the selected project's identifier when an item is clicked."""
         if not index.isValid():
@@ -508,13 +558,17 @@ class ModelItemWidget(QWidget, DatasetManager):
         self._menu_pos = QPoint()
         self.menu = RoundMenu(parent=self)
 
-        validate_action = Action(FluentIcon.PLAY, "作为当前势打开验证", self.menu)
+        validate_action = Action(FluentIcon.PLAY, self.tr("Open validation as current model"), self.menu)
         validate_action.triggered.connect(self.send_to_validation)
         self.menu.addAction(validate_action)
 
-        compare_action = Action(FluentIcon.ADD, "加入验证对比槽", self.menu)
+        compare_action = Action(FluentIcon.ADD, self.tr("Add to validation comparison"), self.menu)
         compare_action.triggered.connect(self.add_to_comparison)
         self.menu.addAction(compare_action)
+
+        open_show_nep_action = Action(FluentIcon.VIEW, self.tr("Open in Dataset Display"), self.menu)
+        open_show_nep_action.triggered.connect(self.open_in_show_nep)
+        self.menu.addAction(open_show_nep_action)
         self.menu.addSeparator()
 
         create_action = Action(self.tr("New"), self.menu)
@@ -539,6 +593,7 @@ class ModelItemWidget(QWidget, DatasetManager):
 
         self.validate_model_button = validate_action
         self.compare_model_button = compare_action
+        self.open_show_nep_button = open_show_nep_action
         self.modify_model_button = modify_action
         self.delete_model_button = delete_action
         self.open_folder_button = open_action
@@ -589,6 +644,12 @@ class ModelItemWidget(QWidget, DatasetManager):
             self.delete_model_button,
         ):
             button.setEnabled(has_selection)
+        selected_model = (
+            self.model_item_dict.get(self._selected_model_id()) if has_selection else None
+        )
+        self.open_show_nep_button.setEnabled(
+            has_selection and self._resolve_model_open_path(selected_model) is not None
+        )
 
     def manage_tags(self) -> None:
         """Open the tag management dialog and refresh tag data on close."""
@@ -776,7 +837,11 @@ class ModelItemWidget(QWidget, DatasetManager):
                 parent = parent.parent()
             self._view.scrollTo(matches[0])
         if saved.id != current_model.model_id:
-            MessageManager.send_success_message("模型内容已变化，已创建新版本；旧版本、基准势和历史结果保持不变。")
+            MessageManager.send_success_message(
+                self.tr(
+                    "Model content changed; created a new version while preserving the previous version, baseline, and historical results."
+                )
+            )
         else:
             MessageManager.send_success_message(self.tr("Model modified successfully"))
 

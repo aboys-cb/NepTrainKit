@@ -12,7 +12,7 @@ from time import perf_counter
 from typing import Any
 
 from loguru import logger
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QMetaMethod, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
@@ -135,6 +135,8 @@ class TrainingSetAuditWidget(QWidget):
     """Render audit plots, findings, and evidence for the active dataset."""
 
     selectStructuresSignal = Signal(list)
+    sendToMakeDatasetSignal = Signal(list, str)
+    workflowImportRequested = Signal(dict, bool)
     rerunAuditSignal = Signal()
     requestDatasetOpenSignal = Signal()
     requestStructureEvidenceSignal = Signal()
@@ -153,6 +155,7 @@ class TrainingSetAuditWidget(QWidget):
         super().__init__(parent)
         self.setObjectName("TrainingSetAuditWidget")
         self._result: AuditResult | None = None
+        self._result_data: Any = None
         self._all_slices: list[AuditSlice] = []
         self._all_topics: list[_AuditTopic] = []
         self._topics: list[_AuditTopic] = []
@@ -222,6 +225,7 @@ class TrainingSetAuditWidget(QWidget):
 
     def _set_empty_state(self) -> None:
         self._result = None
+        self._result_data = None
         self._all_slices = []
         self._all_topics = []
         self._topics = []
@@ -296,6 +300,15 @@ class TrainingSetAuditWidget(QWidget):
         for value in self.order_summary_values.values():
             value.setText("—")
         self.review_summary_label.clear()
+        if hasattr(self, "select_excluded_review_button"):
+            self.select_excluded_review_button.setEnabled(False)
+        if hasattr(self, "send_to_make_dataset_button"):
+            self.send_to_make_dataset_button.setEnabled(False)
+        if hasattr(self, "model_group_selector"):
+            self.model_group_selector.hide()
+        if hasattr(self, "model_error_table"):
+            self.model_error_table.setRowCount(0)
+            self.model_error_table.hide()
         self.label_availability_value.clear()
         self._populate_slice_table()
         self._clear_evidence()
@@ -359,11 +372,14 @@ class TrainingSetAuditWidget(QWidget):
         apply_selection_callback=None,
     ) -> None:
         """Attach the current ResultData to the embedded distribution explorer."""
+        self._result_data = data
         self.distribution_explorer.set_context(
             data=data,
             run_analysis_callback=run_analysis_callback,
             apply_selection_callback=apply_selection_callback,
         )
+        if self._result is not None:
+            self._update_model_scope_summary()
 
     def show_distribution_explorer(self) -> None:
         """Switch to the unified numeric-field distribution workspace."""
@@ -476,8 +492,32 @@ class TrainingSetAuditWidget(QWidget):
         self.composition_view_selector.blockSignals(False)
         self._fit_combo_to_contents(self.composition_view_selector, 170)
 
-        evidence_complete = phase_ready and (magnetic_ready or no_spin)
-        evidence_partial = phase_ready or magnetic_ready
+        sro_meta = (
+            self._result.overview_metrics.get("chemical_sro_inventory", {})
+            if self._result is not None
+            else {}
+        )
+        inventory = self._result.inventory if self._result is not None else None
+        chemical_sro_complete = (
+            self._result is not None
+            and (
+                self._result.chemical_sro_inventory is not None
+                or (
+                    isinstance(sro_meta, Mapping)
+                    and sro_meta.get("status") == "single-element"
+                )
+                or (
+                    inventory is not None
+                    and len(getattr(inventory, "elements", ())) < 2
+                )
+            )
+        )
+        chemical_sro_present = (
+            self._result is not None
+            and self._result.chemical_sro_inventory is not None
+        )
+        evidence_complete = phase_ready and (magnetic_ready or no_spin) and chemical_sro_complete
+        evidence_partial = phase_ready or magnetic_ready or chemical_sro_present
         self.composition_evidence_button.setVisible(not evidence_complete)
         self._set_fitted_button_text(
             self.composition_evidence_button,
@@ -797,6 +837,22 @@ class TrainingSetAuditWidget(QWidget):
             )
         self._update_review_summary()
 
+    def _excluded_review_indices(self) -> list[int]:
+        """Collect all structure indices from topics marked Exclude later or Isolation candidate."""
+        indices: set[int] = set()
+        for topic in self._topics:
+            state = self._review_states.get(
+                self._review_state_key(topic), "pending"
+            )
+            if state in {"exclude", "isolate"}:
+                indices.update(int(index) for index in topic.structure_indices)
+        return sorted(indices)
+
+    def _emit_excluded_review_structures(self) -> None:
+        indices = self._excluded_review_indices()
+        if indices:
+            self.selectStructuresSignal.emit(indices)
+
     def _update_review_summary(self) -> None:
         update_review_summary(self)
 
@@ -822,8 +878,16 @@ class TrainingSetAuditWidget(QWidget):
         )
         self.target_show_button.setEnabled(bool(indices))
 
-    def _update_model_scope_summary(self) -> None:
-        update_model_scope_summary(self)
+    def _update_model_scope_summary(self, index: int = -1) -> None:
+        update_model_scope_summary(self, index)
+
+    def _on_model_error_row_activated(self, row: int, _column: int = 0) -> None:
+        if not hasattr(self, "model_error_table"):
+            return
+        item = self.model_error_table.item(row, 0) if row >= 0 else None
+        indices = item.data(Qt.ItemDataRole.UserRole) if item is not None else ()
+        if isinstance(indices, (tuple, list)) and indices:
+            self.selectStructuresSignal.emit([int(idx) for idx in indices])
 
     def set_result(self, result: AuditResult) -> None:
         render_started = perf_counter()
@@ -1350,6 +1414,8 @@ class TrainingSetAuditWidget(QWidget):
             ),
         )
         self.send_button.setEnabled(False)
+        if hasattr(self, "send_to_make_dataset_button"):
+            self.send_to_make_dataset_button.setEnabled(False)
         self.view_distribution_button.setEnabled(False)
 
     def _on_slice_selection_changed(self) -> None:
@@ -1369,6 +1435,8 @@ class TrainingSetAuditWidget(QWidget):
             ),
         )
         self.send_button.setEnabled(bool(topic.structure_indices))
+        if hasattr(self, "send_to_make_dataset_button"):
+            self.send_to_make_dataset_button.setEnabled(bool(topic.structure_indices))
         self.view_distribution_button.setEnabled(bool(topic.plot_id))
         self._sync_review_state_selector(topic)
 
@@ -1376,6 +1444,14 @@ class TrainingSetAuditWidget(QWidget):
         topic = self._selected_topic()
         if topic is not None and topic.structure_indices:
             self.selectStructuresSignal.emit(list(topic.structure_indices))
+
+    def _emit_topic_to_make_dataset(self) -> None:
+        topic = self._selected_topic()
+        if topic is not None and topic.structure_indices:
+            self.sendToMakeDatasetSignal.emit(
+                list(topic.structure_indices),
+                topic.title,
+            )
 
     def _show_selected_topic_distribution(self) -> None:
         topic = self._selected_topic()
@@ -1568,18 +1644,42 @@ class TrainingSetAuditWidget(QWidget):
             )
         )
 
-    def create_ai_prompt_pack_dialog(self):
+    def _can_direct_import_workflow(self) -> bool:
+        """Return True when a host (e.g. MainWindow) can receive imported workflows."""
+        host = self.window()
+        if (
+            host is not None
+            and host is not self
+            and callable(getattr(host, "import_workflow_to_make_dataset", None))
+        ):
+            return True
+        try:
+            method = QMetaMethod.fromSignal(self.workflowImportRequested)
+            if method.isValid() and self.isSignalConnected(method):
+                return True
+        except Exception:
+            pass
+        return False
+
+    def create_ai_prompt_pack_dialog(self, *, allow_direct_import: bool | None = None):
         """Build an AI L1 prompt-pack dialog preloaded with the current audit."""
         from NepTrainKit.ui.widgets.ai_assistant_dialog import (
             AIPromptPackDialog,
         )
 
-        return AIPromptPackDialog(
+        direct_import = (
+            self._can_direct_import_workflow()
+            if allow_direct_import is None
+            else bool(allow_direct_import)
+        )
+        dialog = AIPromptPackDialog(
             self,
             audit_run=self._result,
-            allow_direct_import=False,
+            allow_direct_import=direct_import,
             initial_tab=0,
         )
+        dialog.workflowImportRequested.connect(self.workflowImportRequested.emit)
+        return dialog
 
     def _open_ai_prompt_pack_dialog(self, _checked: bool = False) -> None:
         if self._result is None:

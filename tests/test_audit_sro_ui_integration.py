@@ -530,3 +530,193 @@ def test_chemical_sro_reuses_magnetic_inventory_without_duplicate_native_pass(mo
     assert chem_inv.analyzed_structure_count == 3
     summary = summarize_chemical_sro_inventory(chem_inv)
     assert summary is not None and summary.shell_chemical_pairs
+
+
+def test_evidence_cache_has_no_duplicate_chemical_sro_helpers():
+    import ast
+
+    cache_path = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "NepTrainKit"
+        / "core"
+        / "audit"
+        / "evidence_cache.py"
+    )
+    tree = ast.parse(cache_path.read_text(encoding="utf-8-sig"))
+    names = [node.name for node in tree.body if isinstance(node, ast.FunctionDef)]
+    assert names.count("_chemical_sro_structure") == 1
+    assert names.count("_chemical_sro_point") == 1
+
+
+def test_per_structure_in_memory_cache_reuses_surviving_frames_after_deletion(monkeypatch):
+    from NepTrainKit.core.audit import (
+        build_phase_inventory,
+        magnetic_inventory as mag_inv_mod,
+        phase_inventory as phase_inv_mod,
+        sro_inventory as sro_inv_mod,
+    )
+
+    feco = _make_b2_feco_structures()
+    cuau = _make_nonmagnetic_cuau_structures()[0]
+    all_structures = [*feco, cuau]
+    geom_cache = StructureGeometryCache(all_structures)
+
+    # Full pass over (0, 1, 2) populates per-source_index caches on StructureGeometryCache.
+    full_indexed = [(i, all_structures[i]) for i in (0, 1, 2)]
+    full_inv = build_dataset_inventory(records_from_indexed_structures(full_indexed))
+    full_geom = geom_cache.snapshot((0, 1, 2))
+    phase_full, _ = build_phase_inventory(full_geom, full_inv, cache_owner=geom_cache)
+    mag_full, _ = build_magnetic_inventory(full_geom, full_inv, all_structures, cache_owner=geom_cache)
+    sro_full, _ = build_chemical_sro_inventory(
+        full_geom, full_inv, magnetic_inventory=mag_full, cache_owner=geom_cache
+    )
+    assert phase_full.analyzed_structure_count == 3
+    assert mag_full.analyzed_structure_count == 2
+    assert sro_full.analyzed_structure_count == 3
+
+    # Delete frame 1 -> new scope (0, 2) has a different scope_fingerprint,
+    # yet ZERO per-frame analyzers should run because per-source_index evidence is cached!
+    phase_calls: list[int] = []
+    mag_calls: list[int] = []
+    sro_calls: list[int] = []
+
+    orig_phase = phase_inv_mod._classify_structure_arrays
+    orig_mag = mag_inv_mod._analyze_structure
+    orig_sro = sro_inv_mod._analyze_structure_chemical_sro
+
+    def _spy_phase(*args, **kwargs):
+        phase_calls.append(1)
+        return orig_phase(*args, **kwargs)
+
+    def _spy_mag(*args, **kwargs):
+        mag_calls.append(1)
+        return orig_mag(*args, **kwargs)
+
+    def _spy_sro(*args, **kwargs):
+        sro_calls.append(1)
+        return orig_sro(*args, **kwargs)
+
+    monkeypatch.setattr(phase_inv_mod, "_classify_structure_arrays", _spy_phase)
+    monkeypatch.setattr(mag_inv_mod, "_analyze_structure", _spy_mag)
+    monkeypatch.setattr(sro_inv_mod, "_analyze_structure_chemical_sro", _spy_sro)
+
+    sub_indexed = [(i, all_structures[i]) for i in (0, 2)]
+    sub_inv = build_dataset_inventory(records_from_indexed_structures(sub_indexed))
+    sub_geom = geom_cache.snapshot((0, 2))
+
+    phase_sub, phase_hit = build_phase_inventory(sub_geom, sub_inv, cache_owner=geom_cache)
+    mag_sub, mag_hit = build_magnetic_inventory(sub_geom, sub_inv, all_structures, cache_owner=geom_cache)
+    sro_sub, sro_hit = build_chemical_sro_inventory(
+        sub_geom, sub_inv, magnetic_inventory=mag_sub, cache_owner=geom_cache
+    )
+
+    assert phase_calls == []
+    assert mag_calls == []
+    assert sro_calls == []
+    assert phase_hit is True
+    assert mag_hit is True
+    assert sro_hit is True
+    assert phase_sub.analyzed_structure_count == 2
+    assert mag_sub.analyzed_structure_count == 1
+    assert sro_sub.analyzed_structure_count == 2
+    assert {
+        s.source_index for p in phase_sub.composition_points for s in p.structures
+    } == {0, 2}
+    assert {
+        s.source_index for p in mag_sub.composition_points for s in p.structures
+    } == {0}
+    assert {
+        s.source_index for p in sro_sub.composition_points for s in p.structures
+    } == {0, 2}
+
+    # Mutating spin on frame 0 invalidates ONLY frame 0, not unaffected frame 1.
+    all_structures[0].atomic_properties["spin"] = (
+        np.asarray(all_structures[0].atomic_properties["spin"], dtype=np.float64) * 0.5
+    )
+    mag_calls.clear()
+    inv_01 = build_dataset_inventory(records_from_indexed_structures([(0, all_structures[0]), (1, all_structures[1])]))
+    geom_01 = geom_cache.snapshot((0, 1))
+    mag_mut, mag_mut_hit = build_magnetic_inventory(geom_01, inv_01, all_structures, cache_owner=geom_cache)
+    assert len(mag_calls) == 1
+    assert mag_mut_hit is False
+    assert mag_mut.analyzed_structure_count == 2
+
+
+def test_per_structure_disk_cache_reuses_surviving_frames_across_fresh_result_data(tmp_path, monkeypatch):
+    from NepTrainKit.core.audit import (
+        magnetic_inventory as mag_inv_mod,
+        phase_inventory as phase_inv_mod,
+        sro_inventory as sro_inv_mod,
+    )
+    from NepTrainKit.core.audit.engine import complete_structure_evidence
+
+    feco = _make_b2_feco_structures()
+    cuau = _make_nonmagnetic_cuau_structures()[0]
+    all_structures = [*feco, cuau]
+    xyz_path = tmp_path / "alloy.xyz"
+    xyz_path.write_text("dummy\n", encoding="utf-8")
+
+    class _VersionedResultData:
+        def __init__(self, structs, active_indices, version):
+            self._geom_cache = StructureGeometryCache(structs)
+            self.structure = SimpleNamespace(
+                all_data=list(structs),
+                now_data=[structs[i] for i in active_indices],
+                now_indices=np.asarray(active_indices, dtype=np.int64),
+                data=SimpleNamespace(version=version),
+                _geometry_cache=self._geom_cache,
+                geometry_snapshot=self._geom_cache.snapshot,
+            )
+            self.nep_txt_path = None
+            self.data_xyz_path = xyz_path
+            self.descriptor_path = tmp_path / "descriptor.out"
+
+    full_ds = _VersionedResultData(all_structures, [0, 1, 2], version=1)
+    base_full = build_training_set_audit(
+        full_ds,
+        dataset_id="alloy.xyz",
+        include_phase_inventory=False,
+        include_magnetic_inventory=False,
+        include_chemical_sro_inventory=False,
+    )
+    completed_full = complete_structure_evidence(full_ds, base_full)
+    assert completed_full.phase_inventory is not None
+    assert completed_full.magnetic_inventory is not None
+    assert completed_full.chemical_sro_inventory is not None
+
+    # Simulate deleting frame 1 in a fresh ResultData (brand-new in-memory StructureGeometryCache
+    # AND incremented structure.data.version which changes both dataset & scope fingerprints!).
+    sub_ds = _VersionedResultData(all_structures, [0, 2], version=2)
+    base_sub = build_training_set_audit(
+        sub_ds,
+        dataset_id="alloy.xyz",
+        include_phase_inventory=False,
+        include_magnetic_inventory=False,
+        include_chemical_sro_inventory=False,
+    )
+    assert base_sub.fingerprints.scope != base_full.fingerprints.scope
+    assert base_sub.fingerprints.dataset != base_full.fingerprints.dataset
+
+    phase_calls: list[int] = []
+    mag_calls: list[int] = []
+    sro_calls: list[int] = []
+
+    orig_phase = phase_inv_mod._classify_structure_arrays
+    orig_mag = mag_inv_mod._analyze_structure
+    orig_sro = sro_inv_mod._analyze_structure_chemical_sro
+
+    monkeypatch.setattr(phase_inv_mod, "_classify_structure_arrays", lambda *a, **k: (phase_calls.append(1), orig_phase(*a, **k))[1])
+    monkeypatch.setattr(mag_inv_mod, "_analyze_structure", lambda *a, **k: (mag_calls.append(1), orig_mag(*a, **k))[1])
+    monkeypatch.setattr(sro_inv_mod, "_analyze_structure_chemical_sro", lambda *a, **k: (sro_calls.append(1), orig_sro(*a, **k))[1])
+
+    completed_sub = complete_structure_evidence(sub_ds, base_sub)
+    assert phase_calls == []
+    assert mag_calls == []
+    assert sro_calls == []
+    assert completed_sub.phase_inventory.analyzed_structure_count == 2
+    assert completed_sub.magnetic_inventory.analyzed_structure_count == 1
+    assert completed_sub.chemical_sro_inventory.analyzed_structure_count == 2
+    assert completed_sub.overview_metrics["phase_inventory"]["cache_hit"] is True
+    assert completed_sub.overview_metrics["magnetic_inventory"]["cache_hit"] is True
+    assert completed_sub.overview_metrics["chemical_sro_inventory"]["cache_hit"] is True

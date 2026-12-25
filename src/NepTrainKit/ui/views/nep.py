@@ -989,23 +989,37 @@ class NepResultPlotWidget(QWidget):
         if not indices:
             MessageManager.send_info_message("No structures found in this bin.")
             return
+        clean = sorted({int(i) for i in indices if int(i) >= 0})
         mode = str(select_mode or "replace").strip().lower()
+        apply_result = getattr(self.canvas, "apply_selection_result", None)
         if mode == "add":
-            self.canvas.select_index(indices, False)
-            return
-        if mode == "intersect":
+            if callable(apply_result):
+                apply_result(clean, "add")
+            else:
+                self.canvas.select_index(clean, False)
+            target = clean
+        elif mode == "intersect":
             current = set(getattr(data, "select_index", set()))
-            target = sorted(current.intersection(int(i) for i in indices))
-            if current:
-                self.canvas.select_index(list(current), True)
-            if target:
-                self.canvas.select_index(target, False)
-            return
-
-        current = list(getattr(data, "select_index", set()))
-        if current:
-            self.canvas.select_index(current, True)
-        self.canvas.select_index(indices, False)
+            target = sorted(current.intersection(clean))
+            if callable(apply_result):
+                apply_result(target, "replace")
+            else:
+                if current:
+                    self.canvas.select_index(list(current), True)
+                if target:
+                    self.canvas.select_index(target, False)
+        else:
+            target = clean
+            if callable(apply_result):
+                apply_result(target, "replace")
+            else:
+                current = list(getattr(data, "select_index", set()))
+                if current:
+                    self.canvas.select_index(current, True)
+                if target:
+                    self.canvas.select_index(target, False)
+        if target:
+            self.structureIndexChanged.emit(target[0])
 
     def inverse_select(self):
         """Invert the current structure selection on the canvas."""

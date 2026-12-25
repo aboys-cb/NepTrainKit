@@ -952,6 +952,102 @@ def test_enter_submits_and_explicit_preview_flags_errors_but_auto_preview_stays_
     popup.close()
 
 
+def test_quick_filter_inline_enter_submits_expression_and_requests_replace(bar, qapp):
+    assert "Ctrl+F" in bar.quick_filter_edit.placeholderText()
+    # chip_layout item 0 remains the Filter conditions entry button
+    assert isinstance(bar.chip_layout.itemAt(0).widget(), QPushButton)
+
+    bar.set_suggestions(
+        {
+            SearchType.EXPRESSION: {
+                "force.norm": 10,
+                "natoms": 10,
+                "index": 10,
+                "x": 10,
+                "y": 10,
+            }
+        }
+    )
+    submitted = []
+    applied = []
+    bar.quickFilterSubmitted.connect(submitted.append)
+    bar.applyRequested.connect(applied.append)
+
+    bar.focus_quick_filter()
+    bar.quick_filter_edit.setText("natoms > 100 || x > 5")
+    QTest.keyClick(bar.quick_filter_edit, Qt.Key.Key_Return)
+    qapp.processEvents()
+
+    assert submitted == ["natoms > 100 || x > 5"]
+    assert applied == ["replace"]
+    assert len(bar.spec.conditions) == 1
+    assert bar.spec.conditions[0].field == FilterField.EXPRESSION
+    assert bar.spec.conditions[0].text_values == ("natoms > 100 || x > 5",)
+
+
+def test_structure_filter_controller_evaluates_plot_coords_and_tracks_plot_staleness(qapp):
+    import numpy as np
+    from types import SimpleNamespace
+    from ase import Atoms
+    from NepTrainKit.core.io.importers import ase_atoms_to_structure
+    from NepTrainKit.core.query_expr import PlotQueryContext, evaluate_dataset_expression
+    from NepTrainKit.ui.controllers.structure_filter_controller import StructureFilterController
+
+    structs = [
+        ase_atoms_to_structure(Atoms("Fe", positions=[[0, 0, 0]])),
+        ase_atoms_to_structure(Atoms("Fe2", positions=[[0, 0, 0], [1, 0, 0]])),
+        ase_atoms_to_structure(Atoms("Fe3", positions=[[0, 0, 0], [1, 0, 0], [2, 0, 0]])),
+    ]
+    dataset = SimpleNamespace(
+        structure=SimpleNamespace(
+            all_data=structs,
+            now_indices=np.array([0, 1, 2], dtype=np.int64),
+            data=SimpleNamespace(version=1),
+        ),
+        datasets=[],
+    )
+    dataset.search_config = lambda expr, _stype: evaluate_dataset_expression(dataset, expr)
+
+    current_ctx = [
+        PlotQueryContext(
+            x=np.array([0.0, 5.0, 10.0], dtype=np.float64),
+            y=np.array([0.0, 6.0, 2.0], dtype=np.float64),
+            structure_index=np.array([0, 1, 2], dtype=np.int64),
+            plot_key=("energy", 1),
+        )
+    ]
+
+    controller = StructureFilterController()
+    controller.set_dataset(dataset)
+    controller.set_plot_context_provider(lambda: current_ctx[0])
+    results = []
+    errors = []
+    controller.previewReady.connect(results.append)
+    controller.previewFailed.connect(errors.append)
+
+    controller.set_spec(_spec(_condition("plot-xy", FilterField.EXPRESSION, "x >= 5 && y >= 5")))
+    controller.preview()
+    for _ in range(100):
+        qapp.processEvents()
+        if results or errors:
+            break
+        QTest.qWait(10)
+
+    assert errors == []
+    assert len(results) == 1
+    assert results[0].indices == (1,)
+    assert controller.result_is_current() is True
+
+    # Switching to another plot invalidates result_is_current() for plot-coord queries.
+    current_ctx[0] = PlotQueryContext(
+        x=np.array([1.0, 2.0, 3.0], dtype=np.float64),
+        y=np.array([1.0, 2.0, 3.0], dtype=np.float64),
+        structure_index=np.array([0, 1, 2], dtype=np.int64),
+        plot_key=("force", 1),
+    )
+    assert controller.result_is_current() is False
+
+
 def test_clear_button_confirms_before_discarding_filled_conditions(bar, monkeypatch):
     bar.set_spec(_spec(_condition("tag", FilterField.CONFIG_TYPE, "surface")))
     popup = bar._popup

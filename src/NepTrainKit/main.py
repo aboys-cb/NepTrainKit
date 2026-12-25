@@ -26,6 +26,8 @@ from NepTrainKit.startup import load_config_class
 Config = load_config_class()
 
 import traceback
+from collections.abc import Mapping
+from copy import copy
 from pathlib import Path
 import warnings
 
@@ -55,6 +57,8 @@ _try_import_src_rc()
 from NepTrainKit.core.audit import build_training_set_audit
 from NepTrainKit.core.audit.engine import complete_structure_evidence
 from NepTrainKit.core.io.importers import ase_atoms_to_structure
+from NepTrainKit.core.magnetism import structure_to_ase
+from NepTrainKit.core.structure import Structure
 from NepTrainKit.ui.canvas.gl_probe import apply_startup_opengl_preference
 from NepTrainKit.ui.pages import *
 from NepTrainKit.ui.messages import MessageManager
@@ -232,6 +236,16 @@ class NepTrainKitMainWindow(FluentWindow):
         self.validation_page.samplingWorkflowRequested.connect(
             self.open_eos_sampling_workflow
         )
+        for page in (self.validation_page, self.data_manager_interface):
+            inspect_sig = getattr(page, "inspectStructuresRequested", None)
+            if inspect_sig is not None:
+                inspect_sig.connect(self._handle_inspect_structures_request)
+            send_sig = getattr(page, "sendToMakeDatasetRequested", None)
+            if send_sig is not None:
+                send_sig.connect(self._handle_send_to_make_dataset_request)
+            open_model_sig = getattr(page, "openModelInShowNepRequested", None)
+            if open_model_sig is not None:
+                open_model_sig.connect(self._handle_open_model_in_show_nep_request)
         self._audited_result_data = None
         self._audited_result_signature = None
         self._audited_result = None
@@ -256,6 +270,16 @@ class NepTrainKitMainWindow(FluentWindow):
         self.training_set_audit_interface.selectStructuresSignal.connect(
             self.handle_training_set_audit_selection
         )
+        send_make_sig = getattr(
+            self.training_set_audit_interface, "sendToMakeDatasetSignal", None
+        )
+        if send_make_sig is not None:
+            send_make_sig.connect(self.handle_training_set_audit_send_to_make_dataset)
+        workflow_import_sig = getattr(
+            self.training_set_audit_interface, "workflowImportRequested", None
+        )
+        if workflow_import_sig is not None:
+            workflow_import_sig.connect(self.import_workflow_to_make_dataset)
         self.training_set_audit_interface.rerunAuditSignal.connect(
             lambda: self.open_training_set_audit(force=True)
         )
@@ -533,11 +557,61 @@ class NepTrainKitMainWindow(FluentWindow):
         self.switchTo(self.show_nep_interface)
         self.show_nep_interface.open_file()
 
-    def open_make_dataset_output(self, structures: list) -> None:
-        """Convert card outputs in memory and open them in Dataset Display."""
+    def _handle_inspect_structures_request(self, payload, source_name: str = "") -> None:
+        if isinstance(payload, Mapping):
+            structures = list(payload.get("structures") or ())
+            resolved_name = str(
+                payload.get("source_name") or payload.get("title") or source_name or ""
+            )
+        else:
+            structures = list(payload) if payload is not None else []
+            resolved_name = str(source_name or "")
+        self.open_structures_in_show_nep(structures, source_name=resolved_name)
+
+    def _handle_send_to_make_dataset_request(
+        self,
+        payload,
+        title: str = "",
+        workflow: dict | None = None,
+    ) -> None:
+        if isinstance(payload, Mapping):
+            structures = list(payload.get("structures") or ())
+            resolved_title = str(payload.get("title") or payload.get("name") or title or "")
+            resolved_workflow = payload.get("workflow", workflow)
+        else:
+            structures = list(payload) if payload is not None else []
+            resolved_title = str(title or "")
+            resolved_workflow = workflow
+        self.open_seed_structures_in_make_dataset(
+            structures,
+            title=resolved_title,
+            workflow=resolved_workflow,
+        )
+
+    def _handle_open_model_in_show_nep_request(
+        self,
+        payload,
+        dataset_path: str | None = None,
+    ) -> None:
+        if isinstance(payload, Mapping):
+            model_path = str(payload.get("model_path") or payload.get("path") or "")
+            resolved_dataset = payload.get("dataset_path", dataset_path)
+        else:
+            model_path = str(payload or "")
+            resolved_dataset = dataset_path
+        self.open_model_in_show_nep(model_path, dataset_path=resolved_dataset)
+
+    def open_structures_in_show_nep(
+        self,
+        structures: list,
+        *,
+        source_name: str = "",
+        _empty_message: str | None = None,
+    ) -> None:
+        """Convert ``ase.Atoms`` or ``Structure`` objects in memory and open them in Show NEP."""
         if not structures:
             MessageManager.send_info_message(
-                self.tr("The workflow output is empty.")
+                _empty_message or self.tr("No structures available to display.")
             )
             return
         thread = getattr(self, "_make_dataset_handoff_thread", None)
@@ -565,12 +639,16 @@ class NepTrainKitMainWindow(FluentWindow):
         )
 
         source_structures = list(structures)
+        display_name = str(source_name or "").strip() or self.tr("Imported structures")
 
         def _prepare_handoff() -> list:
-            return [
-                ase_atoms_to_structure(atoms)
-                for atoms in source_structures
-            ]
+            converted = []
+            for item in source_structures:
+                if isinstance(item, Structure):
+                    converted.append(copy(item))
+                else:
+                    converted.append(ase_atoms_to_structure(item))
+            return converted
 
         def _open_handoff(converted: list) -> None:
             if self._make_dataset_handoff_token is not handoff_token:
@@ -581,7 +659,7 @@ class NepTrainKitMainWindow(FluentWindow):
             self.show_nep_interface.check_nep_result(
                 structures=converted,
                 cache_outputs=False,
-                source_name=self.tr("Make Dataset output"),
+                source_name=display_name,
             )
 
         def _handoff_failed(message: str) -> None:
@@ -600,6 +678,166 @@ class NepTrainKitMainWindow(FluentWindow):
             on_finished=_open_handoff,
             on_error=_handoff_failed,
         )
+
+    def open_make_dataset_output(self, structures: list) -> None:
+        """Convert card outputs in memory and open them in Dataset Display."""
+        self.open_structures_in_show_nep(
+            structures,
+            source_name=self.tr("Make Dataset output"),
+            _empty_message=self.tr("The workflow output is empty."),
+        )
+
+    def open_seed_structures_in_make_dataset(
+        self,
+        structures: list,
+        *,
+        title: str = "",
+        workflow: dict | None = None,
+    ):
+        """Convert structures to ASE Atoms and load them as seeds in Make Dataset."""
+        if not structures:
+            MessageManager.send_info_message(
+                self.tr("No structures available to send to Make Dataset.")
+            )
+            return None
+        atoms_list = [structure_to_ase(item, copy=True) for item in structures]
+        workspace = getattr(self, "make_data_workspace", None)
+        editor = None
+        if workspace is not None and callable(getattr(workspace, "open_seed_structures", None)):
+            editor = workspace.open_seed_structures(
+                atoms_list,
+                title=title,
+                workflow=workflow,
+            )
+        else:
+            editor = getattr(self, "make_data_interface", None)
+            if editor is None and workspace is not None:
+                editor = getattr(workspace, "primary_editor", None)
+            if editor is None:
+                MessageManager.send_warning_message(
+                    self.tr("Make Dataset page is not available.")
+                )
+                return None
+            invalidate = getattr(editor, "_invalidate_workflow_results", None)
+            if callable(invalidate):
+                invalidate()
+            editor.dataset = atoms_list
+            refresh_sampling = getattr(editor, "_refresh_sampling_context", None)
+            if callable(refresh_sampling):
+                refresh_sampling()
+            refresh_previews = getattr(editor, "_refresh_input_count_previews", None)
+            if callable(refresh_previews):
+                refresh_previews()
+            info_label = getattr(editor, "dataset_info_label", None)
+            if info_label is not None and callable(getattr(info_label, "setText", None)):
+                if title:
+                    info_label.setText(
+                        self.tr("Loaded {count} seed structures ({title}).").format(
+                            count=len(atoms_list),
+                            title=title,
+                        )
+                    )
+                else:
+                    info_label.setText(
+                        self.tr("Success load {count} structures.").format(
+                            count=len(atoms_list)
+                        )
+                    )
+            if workflow is not None:
+                importer = getattr(editor, "import_ai_workflow_document", None)
+                if callable(importer):
+                    importer(workflow, replace=False)
+            if workspace is not None:
+                stack = getattr(workspace, "stack", None)
+                if stack is not None and callable(getattr(stack, "indexOf", None)):
+                    idx = stack.indexOf(editor)
+                    if idx >= 0:
+                        if callable(getattr(stack, "setCurrentIndex", None)):
+                            stack.setCurrentIndex(idx)
+                        tabs = getattr(workspace, "tabs", None)
+                        if tabs is not None and callable(getattr(tabs, "setCurrentIndex", None)):
+                            tabs.setCurrentIndex(idx)
+        target_page = workspace if workspace is not None else editor
+        if target_page is not None:
+            self.switchTo(target_page)
+        MessageManager.send_success_message(
+            self.tr("Sent {count} structure(s) to Make Dataset.").format(
+                count=len(atoms_list)
+            )
+        )
+        return editor
+
+    def import_workflow_to_make_dataset(
+        self,
+        workflow_doc: dict,
+        replace: bool = False,
+    ) -> bool:
+        """Import a validated AI workflow into Make Dataset and switch to it."""
+        workspace = getattr(self, "make_data_workspace", None)
+        editor = None
+        if workspace is not None:
+            stack = getattr(workspace, "stack", None)
+            if stack is not None and callable(getattr(stack, "currentWidget", None)):
+                editor = stack.currentWidget()
+            if editor is None:
+                editor = getattr(workspace, "primary_editor", None)
+        if editor is None:
+            editor = getattr(self, "make_data_interface", None)
+        if editor is None or not callable(getattr(editor, "import_ai_workflow_document", None)):
+            MessageManager.send_warning_message(
+                self.tr("Make Dataset page is not available.")
+            )
+            return False
+        imported = bool(editor.import_ai_workflow_document(workflow_doc, replace=replace))
+        if imported:
+            self.switchTo(workspace if workspace is not None else editor)
+        return imported
+
+    def open_model_in_show_nep(
+        self,
+        model_path: str,
+        dataset_path: str | None = None,
+    ) -> None:
+        """Switch to Show NEP and load/reload with the requested NEP model file."""
+        raw_model = str(model_path or "").strip()
+        if not raw_model:
+            MessageManager.send_warning_message(self.tr("No NEP model path was provided."))
+            return
+        resolved_model = Path(raw_model).expanduser()
+        if not resolved_model.is_file():
+            MessageManager.send_warning_message(
+                self.tr("NEP file does not exist: {model_path}").format(
+                    model_path=str(resolved_model)
+                )
+            )
+            return
+        resolved_model = resolved_model.resolve()
+        viewer = self.show_nep_interface
+        self.switchTo(viewer)
+
+        if dataset_path:
+            ds_path = Path(str(dataset_path)).expanduser()
+            if ds_path.exists():
+                viewer._next_nep_file = resolved_model
+                viewer.set_work_path(str(ds_path))
+                return
+
+        active_data = getattr(viewer, "nep_result_data", None)
+        if active_data is not None and getattr(active_data, "load_flag", True):
+            active_path = getattr(active_data, "data_xyz_path", None)
+            viewer._reload_with_nep_file(
+                str(active_path) if active_path is not None else "",
+                resolved_model,
+            )
+            return
+
+        viewer._next_nep_file = resolved_model
+        update_combo = getattr(viewer, "_update_nep_model_combo", None)
+        if callable(update_combo):
+            update_combo()
+        open_file = getattr(viewer, "open_file", None)
+        if callable(open_file):
+            open_file()
 
     def _training_set_audit_signature(self, result_data) -> tuple[object, ...]:
         """Return a cheap snapshot for safe reuse of an unchanged audit run."""
@@ -742,18 +980,59 @@ class NepTrainKitMainWindow(FluentWindow):
         self.show_nep_interface.select_structure_indices(indices)
         self.switchTo(self.show_nep_interface)
 
+    def handle_training_set_audit_send_to_make_dataset(
+        self,
+        indices,
+        title: str = "",
+    ) -> None:
+        """Send structures for an audited topic to Make Dataset when still current."""
+        current_data = getattr(self.show_nep_interface, "nep_result_data", None)
+        current_signature = (
+            None
+            if current_data is None
+            else self._training_set_audit_signature(current_data)
+        )
+        if (
+            current_data is None
+            or current_data is not self._audited_result_data
+            or current_signature != self._audited_result_signature
+        ):
+            MessageManager.send_info_message(
+                self.tr(
+                    "Training Set Audit results are stale. Please rerun the audit for the current dataset."
+                )
+            )
+            return
+        all_structures = getattr(getattr(current_data, "structure", None), "all_data", ())
+        total = len(all_structures)
+        clean = sorted({int(index) for index in indices if 0 <= int(index) < total})
+        structures = [all_structures[index] for index in clean]
+        self.open_seed_structures_in_make_dataset(structures, title=str(title or ""))
+
     def _start_training_set_phase_analysis(self, data, result) -> None:
         """Analyze every structure in the audited scope without blocking the page."""
         if getattr(result, "inventory", None) is None:
             return
-        if (
-            getattr(result, "phase_inventory", None) is not None
-            and (
-                getattr(result, "magnetic_inventory", None) is not None
-                or result.overview_metrics.get("magnetic_inventory", {}).get("status")
-                == "no-spin"
+        phase_complete = getattr(result, "phase_inventory", None) is not None
+        magnetic_meta = result.overview_metrics.get("magnetic_inventory", {})
+        magnetic_complete = getattr(result, "magnetic_inventory", None) is not None or (
+            isinstance(magnetic_meta, Mapping)
+            and magnetic_meta.get("status") == "no-spin"
+        )
+        sro_meta = result.overview_metrics.get("chemical_sro_inventory", {})
+        inventory = getattr(result, "inventory", None)
+        chemical_sro_complete = (
+            getattr(result, "chemical_sro_inventory", None) is not None
+            or (
+                isinstance(sro_meta, Mapping)
+                and sro_meta.get("status") == "single-element"
             )
-        ):
+            or (
+                inventory is not None
+                and len(getattr(inventory, "elements", ())) < 2
+            )
+        )
+        if phase_complete and magnetic_complete and chemical_sro_complete:
             return
         if self._training_set_phase_result is result:
             return

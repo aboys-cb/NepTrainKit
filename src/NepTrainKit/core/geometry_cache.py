@@ -200,10 +200,40 @@ class StructureGeometryCache:
         self._structures = tuple(structures)
         self._lock = threading.Lock()
         self._all_snapshot: GeometrySnapshot | None = None
+        self._full_geometry_fingerprint: str | None = None
         self._projected_key: tuple[int, ...] | None = None
         self._projected_snapshot: GeometrySnapshot | None = None
-        self._analysis_lock = threading.Lock()
+        self._analysis_lock = threading.RLock()
         self._analysis_results: dict[tuple[str, Hashable], Any] = {}
+        self._structure_evidence_lock = threading.RLock()
+        self._structure_evidence: dict[tuple[str, Hashable], dict[int, Any]] = {}
+
+    def full_geometry_fingerprint(self) -> str:
+        """Return a deterministic SHA-256 digest of the immutable full geometry snapshot."""
+        with self._lock:
+            cached = self._full_geometry_fingerprint
+            if cached is not None:
+                return cached
+            full = self._all_snapshot
+            if full is None:
+                full = self._build_all()
+                self._all_snapshot = full
+            digest = hashlib.sha256()
+            digest.update(b"ntk-geom-fp-v1\0")
+            for array in (
+                full.source_indices,
+                full.atom_offsets,
+                full.positions,
+                full.cells,
+                full.pbc,
+                full.atomic_numbers,
+            ):
+                digest.update(str(array.dtype).encode("ascii"))
+                digest.update(np.asarray(array.shape, dtype="<i8").tobytes())
+                digest.update(memoryview(np.ascontiguousarray(array)))
+            result = digest.hexdigest()
+            self._full_geometry_fingerprint = result
+            return result
 
     def snapshot(self, source_indices: Sequence[int] | np.ndarray | None = None) -> GeometrySnapshot:
         """Return a contiguous snapshot for all or selected source rows."""
@@ -241,6 +271,41 @@ class StructureGeometryCache:
             result = build()
             self._analysis_results[cache_key] = result
             return result, False
+
+    def get_structure_evidence(
+        self,
+        namespace: str,
+        key: Hashable,
+        source_indices: Sequence[int] | np.ndarray | None = None,
+    ) -> dict[int, Any]:
+        """Return cached per-structure evidence records indexed by ``source_index``."""
+        cache_key = (str(namespace), key)
+        with self._structure_evidence_lock:
+            bucket = self._structure_evidence.get(cache_key)
+            if not bucket:
+                return {}
+            if source_indices is None:
+                return dict(bucket)
+            return {
+                int(index): bucket[int(index)]
+                for index in source_indices
+                if int(index) in bucket
+            }
+
+    def put_structure_evidence(
+        self,
+        namespace: str,
+        key: Hashable,
+        records: Mapping[int, Any],
+    ) -> None:
+        """Store per-structure evidence records indexed by ``source_index``."""
+        if not records:
+            return
+        cache_key = (str(namespace), key)
+        with self._structure_evidence_lock:
+            bucket = self._structure_evidence.setdefault(cache_key, {})
+            for source_index, value in records.items():
+                bucket[int(source_index)] = value
 
     def _build_all(self) -> GeometrySnapshot:
         positions: list[np.ndarray] = []

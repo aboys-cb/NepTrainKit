@@ -84,6 +84,9 @@ _ELEMENT_FIELDS = {
 }
 
 _EXPRESSION_FIELD_UNITS: dict[str, str] = {
+    "index": "index",
+    "x": "plot",
+    "y": "plot",
     "natoms": "count",
     "n_atoms": "count",
     "spin_natoms": "count",
@@ -1365,11 +1368,12 @@ class StructureFilterEditorPopup(QFrame):
 
 
 class StructureFilterBar(QFrame):
-    """Single-line query summary with preview and cached-result actions."""
+    """Single-line query summary with inline quick filter, preview, and apply actions."""
 
     specChanged = Signal(object)
     previewRequested = Signal()
     applyRequested = Signal(str)
+    quickFilterSubmitted = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1407,6 +1411,27 @@ class StructureFilterBar(QFrame):
         self.chip_layout.setSpacing(5)
         layout.addWidget(self.chip_view, 1)
         self.logic_label = None
+
+        self.quick_filter_edit = _SuggestionLineEdit(self)
+        self.quick_filter_edit.setObjectName("structureQuickFilterEdit")
+        self.quick_filter_edit.setFixedHeight(32)
+        self.quick_filter_edit.setMinimumWidth(96)
+        self.quick_filter_edit.setMaximumWidth(280)
+        self.quick_filter_edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.quick_filter_edit.setClearButtonEnabled(True)
+        self.quick_filter_edit.setPlaceholderText(
+            self.tr("Ctrl+F: e.g. force > 5 or natoms > 100 (Enter to select)")
+        )
+        self.quick_filter_edit.setToolTip(
+            self.tr(
+                "Quick filter expression (press Enter to evaluate and select matches; "
+                "supports index, x, y, natoms, force, energy, etc.)"
+            )
+        )
+        self.quick_filter_edit.setAccessibleName(self.tr("Quick filter expression"))
+        install_fluent_tooltip(self.quick_filter_edit)
+        self.quick_filter_edit.returnPressed.connect(self._submit_quick_filter)
+        layout.addWidget(self.quick_filter_edit, 1)
 
         self.preview_button = PrimaryPushButton(self.tr("Preview"), self)
         self.preview_button.setFixedHeight(32)
@@ -1461,8 +1486,33 @@ class StructureFilterBar(QFrame):
         self._selection_count = max(0, int(count))
 
     def set_suggestions(self, suggestions: dict[SearchType, dict[str, int]]) -> None:
-        """Apply dataset-backed completion candidates to every editor row."""
+        """Apply dataset-backed completion candidates to every editor row and quick filter."""
         self._popup.set_suggestions(suggestions)
+        self.quick_filter_edit.set_suggestions(
+            suggestions.get(SearchType.EXPRESSION),
+            token_separators=" \t()><=!&|+-*/,",
+        )
+
+    def focus_quick_filter(self) -> None:
+        """Focus and highlight the inline quick-filter input."""
+        self.quick_filter_edit.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.quick_filter_edit.selectAll()
+
+    def _submit_quick_filter(self) -> None:
+        """Evaluate the inline expression and select matching structures in one step."""
+        text = self.quick_filter_edit.text().strip()
+        if not text:
+            return
+        condition = StructureFilterCondition(
+            condition_id="quick-filter",
+            field=FilterField.EXPRESSION,
+            text_values=(text,),
+        )
+        spec = StructureFilterSpec(conditions=(condition,), logic=FilterLogic.ALL)
+        self._popup.mark_explicit_preview()
+        self._apply_spec(spec, sync_popup=True)
+        self.quickFilterSubmitted.emit(text)
+        self.applyRequested.emit("replace")
 
     def set_running(self, running: bool) -> None:
         self.preview_button.setText(self.tr("Calculating…") if running else self.tr("Preview"))
@@ -1505,6 +1555,9 @@ class StructureFilterBar(QFrame):
         self._elapsed_ms = None
         self._result_current = False
         self.match_button.setToolTip("")
+        self.quick_filter_edit.blockSignals(True)
+        self.quick_filter_edit.clear()
+        self.quick_filter_edit.blockSignals(False)
         self._popup.set_spec(self._spec)
         self._rebuild_chips()
         self._refresh()

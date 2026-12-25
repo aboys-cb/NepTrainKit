@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from html import escape
 from typing import Any
 
+import numpy as np
 from PySide6.QtCore import QCoreApplication, Qt
 from PySide6.QtWidgets import QHeaderView, QListWidgetItem, QTableWidgetItem
 
@@ -954,8 +955,209 @@ def apply_composition_target(owner: Any) -> None:
     owner._update_summary()
 
 
-def update_model_scope_summary(owner: Any) -> None:
-    """Update the model-comparison panel text from declared/present model elements."""
+def _property_error_stats_by_sid(
+    result_data: Any,
+    prop_name: str,
+    scope_indices: np.ndarray | None,
+) -> tuple[dict[int, tuple[float, float, int]], tuple[float, float] | None]:
+    """Return ``(per_sid_abs_sq_count, overall_mae_rmse)`` in meV units."""
+    sub = None
+    if prop_name == "force":
+        candidate = getattr(result_data, "_force_vector_dataset", None)
+        if candidate is not None and int(getattr(candidate, "cols", 0) or 0) > 0:
+            sub = candidate
+    if sub is None:
+        sub = getattr(result_data, prop_name, None)
+    if sub is None:
+        return {}, None
+    cols = int(getattr(sub, "cols", 0) or 0)
+    if cols <= 0 or getattr(sub, "prediction_only", False):
+        return {}, None
+    try:
+        rows = np.asarray(sub.now_data, dtype=np.float64)
+        sids = np.asarray(sub.group_array.now_data, dtype=np.int64).reshape(-1)
+    except Exception:
+        return {}, None
+    if rows.ndim != 2 or rows.size == 0 or sids.size == 0:
+        return {}, None
+    limit = min(rows.shape[0], sids.shape[0])
+    rows = rows[:limit]
+    sids = sids[:limit]
+    if scope_indices is not None:
+        if scope_indices.size == 0:
+            return {}, None
+        in_scope = np.isin(sids, scope_indices)
+        if not np.any(in_scope):
+            return {}, None
+        rows = rows[in_scope]
+        sids = sids[in_scope]
+    try:
+        ref = np.asarray(rows[:, sub.x_cols], dtype=np.float64)
+        pred = np.asarray(rows[:, sub.y_cols], dtype=np.float64)
+    except Exception:
+        return {}, None
+    if ref.ndim == 1:
+        ref = ref.reshape(-1, 1)
+    if pred.ndim == 1:
+        pred = pred.reshape(-1, 1)
+    if ref.shape != pred.shape or ref.size == 0:
+        return {}, None
+    valid = np.isfinite(ref) & np.isfinite(pred)
+    if not np.any(valid):
+        return {}, None
+    diff = np.where(valid, pred - ref, 0.0)
+    abs_row = np.sum(np.abs(diff), axis=1)
+    sq_row = np.sum(diff * diff, axis=1)
+    cnt_row = np.sum(valid, axis=1)
+
+    total_count = int(np.sum(cnt_row))
+    if total_count <= 0:
+        return {}, None
+    scale = 1000.0
+    overall = (
+        float(np.sum(abs_row) / total_count) * scale,
+        float(np.sqrt(np.sum(sq_row) / total_count)) * scale,
+    )
+
+    unique_sids, inverse = np.unique(sids, return_inverse=True)
+    abs_by_u = np.bincount(inverse, weights=abs_row, minlength=unique_sids.size)
+    sq_by_u = np.bincount(inverse, weights=sq_row, minlength=unique_sids.size)
+    cnt_by_u = np.bincount(inverse, weights=cnt_row, minlength=unique_sids.size)
+    per_sid = {
+        int(sid): (float(a), float(q), int(c))
+        for sid, a, q, c in zip(unique_sids.tolist(), abs_by_u.tolist(), sq_by_u.tolist(), cnt_by_u.tolist())
+        if int(c) > 0
+    }
+    return per_sid, overall
+
+
+def _aggregate_group_mae_rmse(
+    per_sid: Mapping[int, tuple[float, float, int]],
+    indices: tuple[int, ...],
+    *,
+    scale: float = 1000.0,
+) -> tuple[float, float] | None:
+    total_abs = 0.0
+    total_sq = 0.0
+    total_cnt = 0
+    for idx in indices:
+        entry = per_sid.get(int(idx))
+        if entry is None:
+            continue
+        total_abs += entry[0]
+        total_sq += entry[1]
+        total_cnt += entry[2]
+    if total_cnt <= 0:
+        return None
+    return (
+        (total_abs / total_cnt) * scale,
+        float(np.sqrt(total_sq / total_cnt)) * scale,
+    )
+
+
+def compute_live_model_error_breakdown(
+    result_data: Any,
+    audit_result: Any,
+    *,
+    group_by: str = "config_type",
+) -> dict[str, Any] | None:
+    """Compute overall and per-group MAE/RMSE from live ``ResultData`` predictions."""
+    if result_data is None:
+        return None
+    scope_indices: np.ndarray | None = None
+    scope = getattr(audit_result, "scope", None) if audit_result is not None else None
+    if scope is not None and getattr(scope, "indices", None) is not None:
+        scope_indices = np.asarray(scope.indices, dtype=np.int64).reshape(-1)
+    else:
+        structure = getattr(result_data, "structure", None)
+        raw_now = getattr(structure, "now_indices", None)
+        if raw_now is not None:
+            scope_indices = np.asarray(raw_now, dtype=np.int64).reshape(-1)
+
+    per_prop_sid: dict[str, dict[int, tuple[float, float, int]]] = {}
+    overall: dict[str, tuple[float, float] | None] = {}
+    for prop in ("energy", "force", "virial"):
+        by_sid, ov = _property_error_stats_by_sid(result_data, prop, scope_indices)
+        per_prop_sid[prop] = by_sid
+        overall[prop] = ov
+
+    if not any(overall.values()):
+        return None
+
+    evaluated_sids = sorted(
+        set(per_prop_sid["energy"])
+        | set(per_prop_sid["force"])
+        | set(per_prop_sid["virial"])
+    )
+    all_structures = getattr(getattr(result_data, "structure", None), "all_data", ())
+    groups: dict[str, list[int]] = {}
+    inventory = getattr(audit_result, "inventory", None) if audit_result is not None else None
+    if group_by == "composition" and inventory is not None:
+        eval_set = set(evaluated_sids)
+        for point in inventory.composition_points:
+            matched = [int(i) for i in point.structure_indices if int(i) in eval_set]
+            if not matched:
+                continue
+            label = composition_formula(inventory.elements, point.fractions)
+            groups.setdefault(label, []).extend(matched)
+    elif group_by == "composition":
+        for sid in evaluated_sids:
+            if 0 <= sid < len(all_structures):
+                label = str(getattr(all_structures[sid], "formula", "") or "—")
+            else:
+                label = "—"
+            groups.setdefault(label, []).append(sid)
+    else:
+        for sid in evaluated_sids:
+            if 0 <= sid < len(all_structures):
+                tag = str(getattr(all_structures[sid], "tag", "") or "").strip()
+            else:
+                tag = ""
+            label = tag or _tr("Not labeled")
+            groups.setdefault(label, []).append(sid)
+
+    rows = []
+    for label, idxs in groups.items():
+        clean = tuple(sorted(set(idxs)))
+        e_metrics = _aggregate_group_mae_rmse(per_prop_sid["energy"], clean)
+        f_metrics = _aggregate_group_mae_rmse(per_prop_sid["force"], clean)
+        v_metrics = _aggregate_group_mae_rmse(per_prop_sid["virial"], clean)
+        rows.append(
+            {
+                "label": label,
+                "count": len(clean),
+                "structure_indices": clean,
+                "energy": e_metrics,
+                "force": f_metrics,
+                "virial": v_metrics,
+            }
+        )
+    rows.sort(
+        key=lambda item: (
+            -(item["force"][1] if item["force"] is not None else -1.0),
+            -(item["energy"][1] if item["energy"] is not None else -1.0),
+            -(item["virial"][1] if item["virial"] is not None else -1.0),
+            -item["count"],
+            item["label"],
+        )
+    )
+    return {
+        "evaluated_count": len(evaluated_sids),
+        "overall": overall,
+        "rows": rows,
+        "group_by": group_by,
+    }
+
+
+def _format_mae_rmse_cell(metrics: tuple[float, float] | None) -> str:
+    if metrics is None:
+        return "—"
+    return f"{metrics[0]:.2f} / {metrics[1]:.2f}"
+
+
+def update_model_scope_summary(owner: Any, _index: int = -1) -> None:
+    """Update the model-comparison panel with element scope and live error breakdown."""
+    del _index
     _tr = resolve_tr(owner)
     local_overview = (
         owner._result.overview_metrics.get("local_chemistry", {})
@@ -986,46 +1188,150 @@ def update_model_scope_summary(owner: Any) -> None:
             else ()
         )
     )
-    if not declared:
+    group_selector = getattr(owner, "model_group_selector", None)
+    error_table = getattr(owner, "model_error_table", None)
+    group_by = (
+        str(group_selector.currentData() or "config_type")
+        if group_selector is not None
+        else "config_type"
+    )
+    breakdown = compute_live_model_error_breakdown(
+        getattr(owner, "_result_data", None),
+        owner._result,
+        group_by=group_by,
+    )
+
+    if breakdown is None:
+        if group_selector is not None:
+            group_selector.hide()
+        if error_table is not None:
+            error_table.setRowCount(0)
+            error_table.hide()
+        if not declared:
+            owner.model_empty_label.setText(
+                _tr(
+                    "No independent model evidence is attached. There are no reference and prediction values "
+                    "that have passed structure mapping and unit checks. Show NEP predictions on the current "
+                    "training data may be used for error browsing, but are not automatically treated as "
+                    "independent model validation evidence."
+                )
+            )
+            owner.model_empty_label.setToolTip("")
+            return
+        present_text = " · ".join(analyzed) or "—"
+        if absent:
+            owner.model_empty_label.setText(
+                _tr(
+                    "The model declares {declared} elements; this dataset contains {present}: {elements}. "
+                    "The other {absent} model elements are absent, so their compositions and local environments "
+                    "cannot be audited here. Neighbor analysis computes only present elements. This is informational "
+                    "and may be intentional for a subsystem or universal model. Independent reference and prediction "
+                    "evidence has not been attached."
+                ).format(
+                    declared=len(declared),
+                    present=len(analyzed),
+                    elements=present_text,
+                    absent=len(absent),
+                )
+            )
+            owner.model_empty_label.setToolTip(
+                _tr("Absent model elements: {elements}").format(
+                    elements=", ".join(absent)
+                )
+            )
+            return
         owner.model_empty_label.setText(
             _tr(
-                "No independent model evidence is attached. There are no reference and prediction values "
-                "that have passed structure mapping and unit checks. Show NEP predictions on the current "
-                "training data may be used for error browsing, but are not automatically treated as "
-                "independent model validation evidence."
-            )
+                "All {count} model-declared elements occur in this dataset: {elements}. "
+                "Independent reference and prediction evidence has not been attached."
+            ).format(count=len(declared), elements=present_text)
         )
         owner.model_empty_label.setToolTip("")
         return
-    present_text = " · ".join(analyzed) or "—"
-    if absent:
-        owner.model_empty_label.setText(
-            _tr(
-                "The model declares {declared} elements; this dataset contains {present}: {elements}. "
-                "The other {absent} model elements are absent, so their compositions and local environments "
-                "cannot be audited here. Neighbor analysis computes only present elements. This is informational "
-                "and may be intentional for a subsystem or universal model. Independent reference and prediction "
-                "evidence has not been attached."
-            ).format(
-                declared=len(declared),
-                present=len(analyzed),
-                elements=present_text,
-                absent=len(absent),
+
+    overall = breakdown["overall"]
+    summary_parts: list[str] = []
+    if overall.get("energy") is not None:
+        e_mae, e_rmse = overall["energy"]
+        summary_parts.append(f"E MAE {e_mae:.2f} / RMSE {e_rmse:.2f} meV/atom")
+    if overall.get("force") is not None:
+        f_mae, f_rmse = overall["force"]
+        summary_parts.append(f"F MAE {f_mae:.2f} / RMSE {f_rmse:.2f} meV/Å")
+    if overall.get("virial") is not None:
+        v_mae, v_rmse = overall["virial"]
+        summary_parts.append(f"V MAE {v_mae:.2f} / RMSE {v_rmse:.2f} meV/atom")
+
+    translate = resolve_tr(owner)
+    lines: list[str] = []
+    if declared:
+        present_text = " · ".join(analyzed) or "—"
+        if absent:
+            lines.append(
+                translate(
+                    "Model declares {declared} elements ({present} present: {elements}; {absent} absent)."
+                ).format(
+                    declared=len(declared),
+                    present=len(analyzed),
+                    elements=present_text,
+                    absent=len(absent),
+                )
             )
-        )
-        owner.model_empty_label.setToolTip(
-            _tr("Absent model elements: {elements}").format(
-                elements=", ".join(absent)
+            owner.model_empty_label.setToolTip(
+                _tr("Absent model elements: {elements}").format(
+                    elements=", ".join(absent)
+                )
             )
+        else:
+            lines.append(
+                translate(
+                    "All {count} model-declared elements occur in this dataset: {elements}."
+                ).format(count=len(declared), elements=present_text)
+            )
+            owner.model_empty_label.setToolTip("")
+    else:
+        owner.model_empty_label.setToolTip("")
+
+    lines.append(
+        translate(
+            "Active model predictions across {count:,} structures ({metrics}). "
+            "Double-click a group row to inspect those structures in Dataset Display."
+        ).format(
+            count=breakdown["evaluated_count"],
+            metrics=" · ".join(summary_parts),
         )
-        return
-    owner.model_empty_label.setText(
-        _tr(
-            "All {count} model-declared elements occur in this dataset: {elements}. "
-            "Independent reference and prediction evidence has not been attached."
-        ).format(count=len(declared), elements=present_text)
     )
-    owner.model_empty_label.setToolTip("")
+    owner.model_empty_label.setText("\n".join(lines))
+
+    if group_selector is not None:
+        group_selector.show()
+    if error_table is not None:
+        rows = breakdown["rows"]
+        error_table.blockSignals(True)
+        error_table.setUpdatesEnabled(False)
+        try:
+            error_table.clearContents()
+            error_table.setRowCount(len(rows))
+            for row_idx, item in enumerate(rows):
+                label_item = QTableWidgetItem(item["label"])
+                label_item.setData(Qt.ItemDataRole.UserRole, item["structure_indices"])
+                label_item.setToolTip(item["label"])
+                count_item = QTableWidgetItem(f"{item['count']:,}")
+                count_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                e_item = QTableWidgetItem(_format_mae_rmse_cell(item["energy"]))
+                e_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                f_item = QTableWidgetItem(_format_mae_rmse_cell(item["force"]))
+                f_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                v_item = QTableWidgetItem(_format_mae_rmse_cell(item["virial"]))
+                v_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                error_table.setItem(row_idx, 0, label_item)
+                error_table.setItem(row_idx, 1, count_item)
+                error_table.setItem(row_idx, 2, e_item)
+                error_table.setItem(row_idx, 3, f_item)
+                error_table.setItem(row_idx, 4, v_item)
+        finally:
+            error_table.setUpdatesEnabled(True)
+            error_table.blockSignals(False)
+        error_table.show()
 
 
 def phase_evidence_status_text(owner: Any) -> str:

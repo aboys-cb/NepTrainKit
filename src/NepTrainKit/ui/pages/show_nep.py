@@ -493,6 +493,9 @@ class ShowNepWidget(QWidget):
         self.graph_toolbar = NepDisplayGraphicsToolBar(self.plot_widget)
         self.graph_widget.set_tool_bar(self.graph_toolbar)
         self.graph_toolbar.trainingSetCheckSignal.connect(self.open_training_set_audit)
+        self.graph_toolbar.sendToMakeDatasetSignal.connect(
+            self.send_selected_structures_to_make_dataset
+        )
 
         frame = QFrame(self.plot_widget)
         frame_layout = QHBoxLayout(frame)
@@ -504,6 +507,9 @@ class ShowNepWidget(QWidget):
         self.structure_filter_controller.stateChanged.connect(self._on_structure_filter_state_changed)
         self.structure_filter_controller.previewReady.connect(self._on_structure_filter_preview_ready)
         self.structure_filter_controller.previewFailed.connect(self._on_structure_filter_preview_failed)
+        self.structure_filter_controller.set_plot_context_provider(
+            self._active_plot_query_context
+        )
         frame_layout.addWidget(self.structure_filter_bar, 1)
         # Scoped to this page so the dataset page can keep its own Ctrl+F.
         self.structure_filter_shortcut = QShortcut(
@@ -1066,6 +1072,9 @@ class ShowNepWidget(QWidget):
     def _on_filter_edit_clicked(self):
         _actions.on_filter_edit_clicked(self)
 
+    def _active_plot_query_context(self):
+        return _actions.active_plot_query_context(self)
+
     def open_training_set_audit(self):
         """Open Training Set Audit for the currently loaded dataset."""
         _actions.open_training_set_audit(self)
@@ -1073,6 +1082,10 @@ class ShowNepWidget(QWidget):
     def open_training_set_distribution(self):
         """Open the unified audit page directly on numeric distributions."""
         _actions.open_training_set_distribution(self)
+
+    def send_selected_structures_to_make_dataset(self):
+        """Send currently selected structures to Make Dataset as seed structures."""
+        _actions.send_selected_structures_to_make_dataset(self)
 
     def run_distribution_analysis(self, request):
         """Run the existing distribution engine for the unified audit explorer."""

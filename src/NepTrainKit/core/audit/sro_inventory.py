@@ -8,14 +8,14 @@ their single-pass shell chemical SRO directly without repeating the C++ pass.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 import importlib
 from typing import Any
 
 from ase.data import chemical_symbols
 import numpy as np
 
-from NepTrainKit.core.geometry_cache import GeometrySnapshot
+from NepTrainKit.core.geometry_cache import GeometrySnapshot, StructureGeometryCache
 
 from .result import (
     ChemicalSroInventory,
@@ -173,6 +173,23 @@ def _reused_chemical_pairs_map(
     return reused
 
 
+def _resolve_geometry_cache(cache_owner: Any | None) -> StructureGeometryCache | None:
+    if cache_owner is None:
+        return None
+    if isinstance(cache_owner, StructureGeometryCache) or (
+        callable(getattr(cache_owner, "get_structure_evidence", None))
+        and callable(getattr(cache_owner, "put_structure_evidence", None))
+    ):
+        return cache_owner
+    geom_cache = getattr(cache_owner, "_geometry_cache", None)
+    if geom_cache is not None and (
+        callable(getattr(geom_cache, "get_structure_evidence", None))
+        and callable(getattr(geom_cache, "put_structure_evidence", None))
+    ):
+        return geom_cache
+    return None
+
+
 def _analyze_composition_point(
     native: Any | None,
     geometry: GeometrySnapshot,
@@ -180,37 +197,55 @@ def _analyze_composition_point(
     point: CompositionPoint,
     inventory_elements: tuple[str, ...],
     reused_by_source: dict[int, tuple[ChemicalSroPair, ...]],
-) -> CompositionChemicalSroEvidence:
+    *,
+    cached_by_source: Mapping[int, StructureChemicalSroEvidence] | None = None,
+    computed_out: dict[int, StructureChemicalSroEvidence] | None = None,
+) -> tuple[CompositionChemicalSroEvidence, int, int]:
     present_elements = tuple(
         element
         for element, count in zip(inventory_elements, point.reduced_counts)
         if count > 0
     )
     if len(present_elements) < 2:
-        return CompositionChemicalSroEvidence(
-            reduced_counts=point.reduced_counts,
-            source_structure_count=point.structure_count,
-            analyzed_structure_count=0,
-            skipped_single_element_count=point.structure_count,
-            shell_chemical_pairs=(),
-            structures=(),
+        return (
+            CompositionChemicalSroEvidence(
+                reduced_counts=point.reduced_counts,
+                source_structure_count=point.structure_count,
+                analyzed_structure_count=0,
+                skipped_single_element_count=point.structure_count,
+                shell_chemical_pairs=(),
+                structures=(),
+            ),
+            0,
+            0,
         )
 
     evidence: list[StructureChemicalSroEvidence] = []
     skipped = 0
+    reused_count = 0
+    computed_count = 0
     for source_index in point.structure_indices:
-        row = source_rows.get(int(source_index))
+        src = int(source_index)
+        row = source_rows.get(src)
         if row is None:
             skipped += 1
             continue
+        cached = cached_by_source.get(src) if cached_by_source is not None else None
+        if cached is not None:
+            if len(cached.elements) < 2:
+                skipped += 1
+            else:
+                evidence.append(cached)
+                reused_count += 1
+            continue
         positions, cell, pbc, atomic_numbers = _frame_geometry(geometry, row)
-        reused_pairs = reused_by_source.get(int(source_index))
+        reused_pairs = reused_by_source.get(src)
         if reused_pairs is not None:
             unique_z = sorted(
                 {int(z) for z in atomic_numbers.tolist() if 0 < int(z) < len(chemical_symbols)}
             )
             current = StructureChemicalSroEvidence(
-                source_index=int(source_index),
+                source_index=src,
                 atom_count=len(positions),
                 elements=tuple(chemical_symbols[z] for z in unique_z),
                 shell_chemical_pairs=reused_pairs,
@@ -218,26 +253,33 @@ def _analyze_composition_point(
         else:
             current = _analyze_structure_chemical_sro(
                 native,
-                int(source_index),
+                src,
                 positions,
                 cell,
                 pbc,
                 atomic_numbers,
             )
+        if computed_out is not None:
+            computed_out[src] = current
         if len(current.elements) < 2:
             skipped += 1
             continue
         evidence.append(current)
+        computed_count += 1
 
-    return CompositionChemicalSroEvidence(
-        reduced_counts=point.reduced_counts,
-        source_structure_count=point.structure_count,
-        analyzed_structure_count=len(evidence),
-        skipped_single_element_count=skipped,
-        shell_chemical_pairs=aggregate_chemical_sro_pairs(
-            item.shell_chemical_pairs for item in evidence
+    return (
+        CompositionChemicalSroEvidence(
+            reduced_counts=point.reduced_counts,
+            source_structure_count=point.structure_count,
+            analyzed_structure_count=len(evidence),
+            skipped_single_element_count=skipped,
+            shell_chemical_pairs=aggregate_chemical_sro_pairs(
+                item.shell_chemical_pairs for item in evidence
+            ),
+            structures=tuple(evidence),
         ),
-        structures=tuple(evidence),
+        reused_count,
+        computed_count,
     )
 
 
@@ -246,7 +288,10 @@ def _build_uncached(
     inventory: DatasetInventory,
     magnetic_inventory: MagneticInventory | None,
     progress: Callable[[int, int], None] | None,
-) -> ChemicalSroInventory:
+    *,
+    cached_by_source: Mapping[int, StructureChemicalSroEvidence] | None = None,
+    computed_out: dict[int, StructureChemicalSroEvidence] | None = None,
+) -> tuple[ChemicalSroInventory, int, int]:
     native = _native_module()
     source_rows = {
         int(source_index): row
@@ -255,21 +300,26 @@ def _build_uncached(
     reused_by_source = _reused_chemical_pairs_map(magnetic_inventory)
     completed = 0
     points: list[CompositionChemicalSroEvidence] = []
+    total_reused = 0
+    total_computed = 0
     for point in inventory.composition_points:
-        points.append(
-            _analyze_composition_point(
-                native,
-                geometry,
-                source_rows,
-                point,
-                inventory.elements,
-                reused_by_source,
-            )
+        point_evidence, reused, computed = _analyze_composition_point(
+            native,
+            geometry,
+            source_rows,
+            point,
+            inventory.elements,
+            reused_by_source,
+            cached_by_source=cached_by_source,
+            computed_out=computed_out,
         )
+        points.append(point_evidence)
+        total_reused += reused
+        total_computed += computed
         completed += point.structure_count
         if progress is not None:
             progress(completed, inventory.structure_count)
-    return ChemicalSroInventory(
+    result = ChemicalSroInventory(
         schema_version=CHEMICAL_SRO_SCHEMA_VERSION,
         method_id=CHEMICAL_SRO_METHOD_ID,
         analysis_strategy=CHEMICAL_SRO_ANALYSIS_STRATEGY,
@@ -280,6 +330,7 @@ def _build_uncached(
         ),
         composition_points=tuple(points),
     )
+    return result, total_reused, total_computed
 
 
 def build_chemical_sro_inventory(
@@ -289,25 +340,67 @@ def build_chemical_sro_inventory(
     magnetic_inventory: MagneticInventory | None = None,
     cache_owner: Any | None = None,
     progress: Callable[[int, int], None] | None = None,
+    cached_structures: Mapping[int, StructureChemicalSroEvidence] | None = None,
 ) -> tuple[ChemicalSroInventory, bool]:
     """Analyze shell-resolved Warren-Cowley chemical SRO for all multi-element frames."""
-    cache_key = (
+    version_key = (
         CHEMICAL_SRO_SCHEMA_VERSION,
         CHEMICAL_SRO_METHOD_ID,
         CHEMICAL_SRO_ANALYSIS_STRATEGY,
+    )
+    cache_key = (
+        *version_key,
         tuple(int(index) for index in geometry.source_indices),
     )
-    build = lambda: _build_uncached(geometry, inventory, magnetic_inventory, progress)
+    geom_cache = _resolve_geometry_cache(cache_owner)
+    reused_all_box = [False]
+
+    def build() -> ChemicalSroInventory:
+        available: dict[int, StructureChemicalSroEvidence] = {}
+        if cached_structures:
+            for source_index, item in cached_structures.items():
+                available[int(source_index)] = item
+        if geom_cache is not None:
+            available.update(
+                geom_cache.get_structure_evidence(
+                    "training-set-audit-chemical-sro",
+                    version_key,
+                    geometry.source_indices,
+                )
+            )
+        newly_computed: dict[int, StructureChemicalSroEvidence] = {}
+        built, reused_count, computed_count = _build_uncached(
+            geometry,
+            inventory,
+            magnetic_inventory,
+            progress,
+            cached_by_source=available,
+            computed_out=newly_computed,
+        )
+        if geom_cache is not None:
+            to_store: dict[int, StructureChemicalSroEvidence] = {}
+            if cached_structures:
+                to_store.update({int(k): v for k, v in cached_structures.items()})
+            to_store.update(newly_computed)
+            if to_store:
+                geom_cache.put_structure_evidence(
+                    "training-set-audit-chemical-sro",
+                    version_key,
+                    to_store,
+                )
+        reused_all_box[0] = computed_count == 0 and reused_count > 0
+        return built
+
     cached_analysis = getattr(cache_owner, "cached_geometry_analysis", None)
     if callable(cached_analysis):
-        result, cache_hit = cached_analysis(
+        result, scope_hit = cached_analysis(
             "training-set-audit-chemical-sro", cache_key, build
         )
     else:
-        result, cache_hit = build(), False
-    if cache_hit and progress is not None:
+        result, scope_hit = build(), False
+    if scope_hit and progress is not None:
         progress(result.source_structure_count, result.source_structure_count)
-    return result, cache_hit
+    return result, bool(scope_hit or reused_all_box[0])
 
 
 def summarize_chemical_sro_inventory(

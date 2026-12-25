@@ -177,3 +177,31 @@ def test_background_failure_localizes_inner_reason(chinese_app):
                            tr=lambda text: QCoreApplication.translate('BackgroundTask', text))
     BackgroundTask._BackgroundTask__failed_work(fake, 'Cannot export an empty DeepMD dataset.')
     assert contents == ['失败：无法导出空的 DeepMD 数据集。']
+
+
+def test_unrecognized_english_runtime_error_preserves_concise_detail_in_zh(chinese_app, monkeypatch):
+    from NepTrainKit.ui import messages
+
+    logged = []
+    monkeypatch.setattr(messages.logger, 'warning', lambda fmt, value: logged.append(value))
+
+    raw = 'CUDA out of memory while allocating descriptor buffer (2048 MiB)'
+    rendered = translate_runtime_error(RuntimeError(raw))
+    assert rendered.startswith('操作失败：')
+    assert 'CUDA out of memory' in rendered
+    assert logged == [raw]
+
+    # Multi-line traceback is collapsed to its final diagnostic line for readability.
+    tb = (
+        'Traceback (most recent call last):\n'
+        '  File "foo.py", line 12, in run\n'
+        '    raise RuntimeError("broken pipe on worker")\n'
+        'RuntimeError: broken pipe on worker'
+    )
+    rendered_tb = translate_runtime_error(tb)
+    assert rendered_tb == '操作失败：RuntimeError: broken pipe on worker'
+    assert '\n' not in rendered_tb
+
+    # English locale passes raw message through unchanged.
+    i18n.install_translator(chinese_app, 'en_US')
+    assert translate_runtime_error(RuntimeError(raw)) == raw

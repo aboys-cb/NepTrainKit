@@ -2152,6 +2152,246 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
         self.assertIn("Training Set Audit Report", html)
         self.assertIn("Findings describe this dataset only", html)
 
+    def test_composition_view_selector_requires_chemical_sro_for_multi_element_complete_label(self):
+        from NepTrainKit.core.audit.result import (
+            ChemicalSroInventory,
+            MagneticInventory,
+            PhaseInventory,
+        )
+
+        widget = TrainingSetAuditWidget()
+        phase = PhaseInventory(
+            schema_version="phase-inventory-v2",
+            method_id="adaptive-cna-ordering-v1",
+            reference_bank_id="aflow-l12-laves-v1",
+            analysis_strategy="all-structures-v1",
+            source_structure_count=2,
+            analyzed_structure_count=2,
+            analyzed_atom_count=32,
+            composition_points=(),
+        )
+        magnetic = MagneticInventory(
+            schema_version="magnetic-inventory-v3",
+            method_id="spin-order-layer-afm-v3",
+            analysis_strategy="all-spin-structures-v1",
+            source_structure_count=2,
+            analyzed_structure_count=0,
+            missing_spin_count=2,
+            composition_points=(),
+        )
+        chem_sro = ChemicalSroInventory(
+            schema_version="chemical-sro-inventory-v1",
+            method_id="warren-cowley-shell-sro-v1",
+            analysis_strategy="all-multi-element-structures-v1",
+            source_structure_count=2,
+            analyzed_structure_count=2,
+            skipped_single_element_count=0,
+            composition_points=(),
+        )
+        # Multi-element dataset with phase + magnetic ready, but chemical_sro_inventory still None
+        incomplete = replace(
+            self._dashboard_result(),
+            inventory=DatasetInventory(2, ("Fe", "Ni"), ()),
+            phase_inventory=phase,
+            magnetic_inventory=magnetic,
+            chemical_sro_inventory=None,
+        )
+        widget.set_result(incomplete)
+        self.assertTrue(widget.analyze_structure_evidence_button.isEnabled())
+        self.assertEqual(widget.analyze_structure_evidence_button.text(), "Analyze remaining")
+
+        # Once chemical_sro_inventory is attached, evidence is complete
+        complete = replace(incomplete, chemical_sro_inventory=chem_sro)
+        widget.set_result(complete)
+        self.assertFalse(widget.analyze_structure_evidence_button.isEnabled())
+        self.assertEqual(widget.analyze_structure_evidence_button.text(), "Evidence available")
+        widget.close()
+
+    def test_review_queue_select_excluded_and_send_topic_to_make_dataset(self):
+        widget = TrainingSetAuditWidget()
+        selected_indices = []
+        sent_to_make = []
+        widget.selectStructuresSignal.connect(selected_indices.append)
+        widget.sendToMakeDatasetSignal.connect(
+            lambda idxs, title: sent_to_make.append((list(idxs), title))
+        )
+
+        dup_slice = AuditSlice(
+            id="data_quality:exact_duplicates",
+            title="Repeated geometries",
+            dimension_id="data_quality",
+            severity=AuditSeverity.HIGH,
+            bias_type=AuditBiasType.REDUNDANCY,
+            finding_kind=AuditFindingKind.REVIEW,
+            structure_indices=(3, 4),
+            observed="Two duplicate frames.",
+            interpretation="Inspect duplicates.",
+            limit="Exact hash match.",
+        )
+        force_slice = AuditSlice(
+            id="label_ranges:force_high_tail",
+            title="High force tail",
+            dimension_id="label_ranges",
+            severity=AuditSeverity.HIGH,
+            bias_type=AuditBiasType.RISK_CONCENTRATION,
+            structure_indices=(0, 1),
+            observed="Two high-force structures.",
+            interpretation="Inspect tail.",
+            limit="Not necessarily wrong.",
+        )
+        result = AuditResult(
+            dataset_id="train.xyz",
+            generated_at="now",
+            inputs={"structure_count": 5},
+            dimensions=(
+                AuditDimension("data_quality", "Data quality", AuditStatus.AVAILABLE),
+                AuditDimension("label_ranges", "Label ranges", AuditStatus.AVAILABLE),
+            ),
+            slices=(dup_slice, force_slice),
+            overview_metrics={
+                "structures": 5,
+                "finding_count": 2,
+                "data_quality": {
+                    "duplicate_group_count": 1,
+                    "duplicate_groups": ((3, 4),),
+                },
+            },
+        )
+        widget.set_result(result)
+        self.assertEqual(widget.slice_table.rowCount(), 2)
+        self.assertFalse(widget.select_excluded_review_button.isEnabled())
+
+        # Mark duplicate topic as "isolate" and force tail topic as "exclude"
+        for row in range(widget.slice_table.rowCount()):
+            widget.slice_table.selectRow(row)
+            topic = widget._selected_topic()
+            assert topic is not None
+            states = [
+                widget.review_state_selector.itemData(i)
+                for i in range(widget.review_state_selector.count())
+            ]
+            if topic.id.startswith("data_quality:exact_duplicates:group:"):
+                self.assertEqual(states, ["pending", "keep", "isolate", "recalculate"])
+                target_state = "isolate"
+            else:
+                self.assertIn("exclude", states)
+                target_state = "exclude"
+            idx = widget.review_state_selector.findData(target_state)
+            widget.review_state_selector.setCurrentIndex(idx)
+            widget.apply_review_state_button.click()
+
+        self.assertTrue(widget.select_excluded_review_button.isEnabled())
+        self.assertIn("4", widget.select_excluded_review_button.text())
+        widget.select_excluded_review_button.click()
+        self.assertEqual(selected_indices, [[0, 1, 3, 4]])
+
+        # Clicking "Send topic structures to Make Dataset" emits topic indices and title
+        widget.slice_table.selectRow(0)
+        topic0 = widget._selected_topic()
+        self.assertTrue(widget.send_to_make_dataset_button.isEnabled())
+        widget.send_to_make_dataset_button.click()
+        self.assertEqual(sent_to_make, [(list(topic0.structure_indices), topic0.title)])
+        widget.close()
+
+    def test_target_and_model_renders_live_per_group_error_breakdown(self):
+        from types import SimpleNamespace
+        import numpy as np
+        from NepTrainKit.core.audit.result import AuditScope, AuditScopeKind
+
+        widget = TrainingSetAuditWidget()
+        emitted = []
+        widget.selectStructuresSignal.connect(emitted.append)
+
+        # Two config types: "surface" (frame 0, 1) with larger error, "bulk" (frame 2) with small error
+        s0 = SimpleNamespace(tag="surface", formula="Fe2O")
+        s1 = SimpleNamespace(tag="surface", formula="Fe2O")
+        s2 = SimpleNamespace(tag="bulk", formula="Fe")
+
+        # Paired rows: [pred..., ref...]
+        energy_rows = np.array(
+            [
+                [-4.90, -5.00],  # 0.10 eV/atom -> 100 meV/atom
+                [-4.80, -5.00],  # 0.20 eV/atom -> 200 meV/atom
+                [-6.01, -6.00],  # 0.01 eV/atom -> 10 meV/atom
+            ],
+            dtype=np.float64,
+        )
+        force_rows = np.array(
+            [
+                [0.20, 0.0, 0.0, 0.0, 0.0, 0.0],   # sid 0
+                [0.40, 0.0, 0.0, 0.0, 0.0, 0.0],   # sid 1
+                [0.01, 0.0, 0.0, 0.0, 0.0, 0.0],   # sid 2
+            ],
+            dtype=np.float64,
+        )
+        virial_rows = np.array(
+            [
+                [0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                [0.10, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                [0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ],
+            dtype=np.float64,
+        )
+
+        def _make_prop(rows, sids, cols):
+            return SimpleNamespace(
+                cols=cols,
+                x_cols=slice(cols, 2 * cols),
+                y_cols=slice(0, cols),
+                prediction_only=False,
+                now_data=rows,
+                group_array=SimpleNamespace(now_data=np.asarray(sids, dtype=np.int64)),
+            )
+
+        fake_data = SimpleNamespace(
+            structure=SimpleNamespace(
+                all_data=[s0, s1, s2],
+                now_indices=np.array([0, 1, 2], dtype=np.int64),
+            ),
+            energy=_make_prop(energy_rows, [0, 1, 2], 1),
+            force=_make_prop(force_rows, [0, 1, 2], 3),
+            virial=_make_prop(virial_rows, [0, 1, 2], 6),
+        )
+
+        inventory = DatasetInventory(
+            structure_count=3,
+            elements=("Fe", "O"),
+            composition_points=(
+                CompositionPoint((2, 1), (2 / 3, 1 / 3), 2, 2 / 3, (0, 1)),
+                CompositionPoint((1, 0), (1.0, 0.0), 1, 1 / 3, (2,)),
+            ),
+        )
+        result = replace(
+            self._dashboard_result(),
+            inventory=inventory,
+            scope=AuditScope(AuditScopeKind.ACTIVE, (0, 1, 2), 3),
+        )
+        widget.set_result(result)
+        # Before attaching ResultData, placeholder text is shown and table stays hidden.
+        self.assertTrue(widget.model_error_table.isHidden())
+        self.assertIn("No independent model evidence is attached", widget.model_empty_label.text())
+
+        # Attaching ResultData populates real per-Config_type error rows sorted worst-first.
+        widget.set_distribution_context(data=fake_data)
+        self.assertFalse(widget.model_error_table.isHidden())
+        self.assertFalse(widget.model_group_selector.isHidden())
+        self.assertNotIn("No independent model evidence is attached", widget.model_empty_label.text())
+        self.assertEqual(widget.model_error_table.rowCount(), 2)
+        self.assertEqual(widget.model_error_table.item(0, 0).text(), "surface")
+        self.assertEqual(widget.model_error_table.item(0, 1).text(), "2")
+        self.assertEqual(widget.model_error_table.item(1, 0).text(), "bulk")
+
+        # Double-clicking worst row selects its constituent structures in Show NEP
+        widget._on_model_error_row_activated(0, 0)
+        self.assertEqual(emitted, [[0, 1]])
+
+        # Switching grouping to By Composition groups into Fe2O and Fe
+        comp_idx = widget.model_group_selector.findData("composition")
+        widget.model_group_selector.setCurrentIndex(comp_idx)
+        self.assertEqual(widget.model_error_table.rowCount(), 2)
+        self.assertIn("Fe", widget.model_error_table.item(0, 0).text())
+        widget.close()
+
 
 class TestTrainingSetAuditPageExports(unittest.TestCase):
     def test_pages_module_resolves_training_set_audit_widget(self):

@@ -7,14 +7,17 @@ from __future__ import annotations
 
 import importlib
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
 
-from NepTrainKit.core.geometry_cache import GeometrySnapshot
-from NepTrainKit.core.geometry_cache import structure_cell_array
-from NepTrainKit.core.geometry_cache import structure_pbc_flags
+from NepTrainKit.core.geometry_cache import (
+    GeometrySnapshot,
+    StructureGeometryCache,
+    structure_cell_array,
+    structure_pbc_flags,
+)
 
 from .phase_refinement import refine_l12, refine_laves
 from .prototype_registry import match_common_prototype
@@ -314,42 +317,42 @@ def analyze_structure_phase(
     return evidence
 
 
-def _analyze_composition_point(
-    geometry: GeometrySnapshot,
-    source_rows: dict[int, int],
+def _resolve_geometry_cache(cache_owner: Any | None) -> StructureGeometryCache | None:
+    if cache_owner is None:
+        return None
+    if isinstance(cache_owner, StructureGeometryCache) or (
+        callable(getattr(cache_owner, "get_structure_evidence", None))
+        and callable(getattr(cache_owner, "put_structure_evidence", None))
+    ):
+        return cache_owner
+    geom_cache = getattr(cache_owner, "_geometry_cache", None)
+    if geom_cache is not None and (
+        callable(getattr(geom_cache, "get_structure_evidence", None))
+        and callable(getattr(geom_cache, "put_structure_evidence", None))
+    ):
+        return geom_cache
+    return None
+
+
+def _aggregate_composition_phase(
     point: CompositionPoint,
-    selected: tuple[int, ...],
+    structure_evidence: Sequence[StructurePhaseEvidence],
 ) -> CompositionPhaseEvidence:
-    local_counts: Counter[str] = Counter()
+    local_totals: Counter[str] = Counter()
     structure_labels: Counter[str] = Counter()
     confidence_counts: Counter[str] = Counter()
     confirmed_candidates: Counter[str] = Counter()
-    structure_evidence: list[StructurePhaseEvidence] = []
     analyzed_atoms = 0
-    for source_index in selected:
-        row = source_rows.get(int(source_index))
-        if row is None:
-            continue
-        positions, cell, pbc, atom_types = _frame_arrays(geometry, row)
-        evidence, current_local_counts, ordering = _classify_structure_arrays(
-            positions,
-            cell,
-            pbc,
-            atom_types,
-            source_index=int(source_index),
-        )
-        structure_evidence.append(evidence)
-        label = evidence.phase_label
-        confidence = evidence.confidence_state
-        atom_count = evidence.atom_count
-        local_counts.update(current_local_counts)
-        structure_labels[label] += 1
-        confidence_counts[confidence] += 1
-        if ordering is not None:
-            confirmed_candidates[ordering] += 1
+    for evidence in structure_evidence:
+        atom_count = int(evidence.atom_count)
         analyzed_atoms += atom_count
+        for phase, fraction in evidence.local_phase_fractions:
+            local_totals[phase] += atom_count * float(fraction)
+        structure_labels[evidence.phase_label] += 1
+        confidence_counts[evidence.confidence_state] += 1
+        if evidence.phase_label not in _LOCAL_PHASES:
+            confirmed_candidates[evidence.phase_label] += 1
     analyzed_structures = len(structure_evidence)
-    local_total = sum(local_counts.values())
     return CompositionPhaseEvidence(
         reduced_counts=point.reduced_counts,
         source_structure_count=point.structure_count,
@@ -358,7 +361,7 @@ def _analyze_composition_point(
         local_phase_fractions=tuple(
             (
                 phase,
-                0.0 if local_total <= 0 else local_counts[phase] / local_total,
+                0.0 if analyzed_atoms <= 0 else local_totals[phase] / analyzed_atoms,
             )
             for phase in _LOCAL_PHASES
         ),
@@ -379,11 +382,55 @@ def _analyze_composition_point(
     )
 
 
+def _analyze_composition_point(
+    geometry: GeometrySnapshot,
+    source_rows: dict[int, int],
+    point: CompositionPoint,
+    selected: tuple[int, ...],
+    *,
+    cached_by_source: Mapping[int, StructurePhaseEvidence] | None = None,
+    computed_out: dict[int, StructurePhaseEvidence] | None = None,
+) -> tuple[CompositionPhaseEvidence, int, int]:
+    structure_evidence: list[StructurePhaseEvidence] = []
+    reused_count = 0
+    computed_count = 0
+    for source_index in selected:
+        src = int(source_index)
+        row = source_rows.get(src)
+        if row is None:
+            continue
+        cached = cached_by_source.get(src) if cached_by_source is not None else None
+        if cached is not None:
+            structure_evidence.append(cached)
+            reused_count += 1
+            continue
+        positions, cell, pbc, atom_types = _frame_arrays(geometry, row)
+        evidence, _current_local_counts, _ordering = _classify_structure_arrays(
+            positions,
+            cell,
+            pbc,
+            atom_types,
+            source_index=src,
+        )
+        structure_evidence.append(evidence)
+        computed_count += 1
+        if computed_out is not None:
+            computed_out[src] = evidence
+    return (
+        _aggregate_composition_phase(point, structure_evidence),
+        reused_count,
+        computed_count,
+    )
+
+
 def _build_uncached(
     geometry: GeometrySnapshot,
     inventory: DatasetInventory,
     progress: Callable[[int, int], None] | None = None,
-) -> PhaseInventory:
+    *,
+    cached_by_source: Mapping[int, StructurePhaseEvidence] | None = None,
+    computed_out: dict[int, StructurePhaseEvidence] | None = None,
+) -> tuple[PhaseInventory, int, int]:
     source_rows = {
         int(source_index): row
         for row, source_index in enumerate(geometry.source_indices)
@@ -391,19 +438,24 @@ def _build_uncached(
     completed = 0
     total = inventory.structure_count
     points: list[CompositionPhaseEvidence] = []
+    total_reused = 0
+    total_computed = 0
     for point in inventory.composition_points:
-        points.append(
-            _analyze_composition_point(
-                geometry,
-                source_rows,
-                point,
-                point.structure_indices,
-            )
+        point_evidence, reused, computed = _analyze_composition_point(
+            geometry,
+            source_rows,
+            point,
+            point.structure_indices,
+            cached_by_source=cached_by_source,
+            computed_out=computed_out,
         )
+        points.append(point_evidence)
+        total_reused += reused
+        total_computed += computed
         completed += point.structure_count
         if progress is not None:
             progress(completed, total)
-    return PhaseInventory(
+    inventory_result = PhaseInventory(
         schema_version=PHASE_SCHEMA_VERSION,
         method_id=PHASE_METHOD_ID,
         reference_bank_id=PHASE_REFERENCE_BANK_ID,
@@ -413,6 +465,7 @@ def _build_uncached(
         analyzed_atom_count=sum(point.analyzed_atom_count for point in points),
         composition_points=tuple(points),
     )
+    return inventory_result, total_reused, total_computed
 
 
 def build_phase_inventory(
@@ -421,26 +474,67 @@ def build_phase_inventory(
     *,
     cache_owner: Any | None = None,
     progress: Callable[[int, int], None] | None = None,
+    cached_structures: Mapping[int, StructurePhaseEvidence] | None = None,
 ) -> tuple[PhaseInventory, bool]:
-    """Build or reuse complete phase evidence for an immutable geometry scope."""
-    cache_key = (
+    """Build or reuse complete phase evidence with per-structure incremental caching."""
+    version_key = (
         PHASE_SCHEMA_VERSION,
         PHASE_METHOD_ID,
         PHASE_REFERENCE_BANK_ID,
         PHASE_ANALYSIS_STRATEGY,
+    )
+    cache_key = (
+        *version_key,
         tuple(int(index) for index in geometry.source_indices),
     )
-    build = lambda: _build_uncached(geometry, inventory, progress)
+    geom_cache = _resolve_geometry_cache(cache_owner)
+    reused_all_box = [False]
+
+    def build() -> PhaseInventory:
+        available: dict[int, StructurePhaseEvidence] = {}
+        if cached_structures:
+            for source_index, item in cached_structures.items():
+                available[int(source_index)] = item
+        if geom_cache is not None:
+            available.update(
+                geom_cache.get_structure_evidence(
+                    "training-set-audit-phase",
+                    version_key,
+                    geometry.source_indices,
+                )
+            )
+        newly_computed: dict[int, StructurePhaseEvidence] = {}
+        built, reused_count, computed_count = _build_uncached(
+            geometry,
+            inventory,
+            progress,
+            cached_by_source=available,
+            computed_out=newly_computed,
+        )
+        if geom_cache is not None:
+            to_store: dict[int, StructurePhaseEvidence] = {}
+            if cached_structures:
+                to_store.update({int(k): v for k, v in cached_structures.items()})
+            to_store.update(newly_computed)
+            if to_store:
+                geom_cache.put_structure_evidence(
+                    "training-set-audit-phase",
+                    version_key,
+                    to_store,
+                )
+        reused_all_box[0] = computed_count == 0 and reused_count > 0
+        return built
+
     cached_analysis = getattr(cache_owner, "cached_geometry_analysis", None)
     if callable(cached_analysis):
-        result, cache_hit = cached_analysis(
+        result, scope_hit = cached_analysis(
             "training-set-audit-phase", cache_key, build
         )
     else:
-        result, cache_hit = build(), False
-    if cache_hit and progress is not None:
+        result, scope_hit = build(), False
+    if scope_hit and progress is not None:
         progress(result.analyzed_structure_count, result.source_structure_count)
-    return result, cache_hit
+    return result, bool(scope_hit or reused_all_box[0])
 
 
 def summarize_phase_inventory(

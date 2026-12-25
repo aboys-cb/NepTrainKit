@@ -165,18 +165,21 @@ def review_state_options(
     if topic.category == "blocker":
         return (
             (_tr("Unresolved"), "pending"),
+            (_tr("Exclude later"), "exclude"),
             (_tr("Resolved and rechecked"), "resolved"),
         )
     if topic.id == "data_quality:label_conflicts":
         return (
             (_tr("Pending"), "pending"),
             (_tr("Trusted source identified"), "trusted_source"),
+            (_tr("Exclude later"), "exclude"),
             (_tr("Recalculation needed"), "recalculate"),
         )
     return (
         (_tr("Pending"), "pending"),
         (_tr("Physically reasonable"), "keep"),
         (_tr("Inspect geometry"), "inspect_geometry"),
+        (_tr("Exclude later"), "exclude"),
     )
 
 
@@ -659,6 +662,19 @@ def update_review_summary(owner: Any) -> None:
             groups=duplicate_groups
         )
     owner.review_summary_label.setText(summary)
+    select_btn = getattr(owner, "select_excluded_review_button", None)
+    if select_btn is not None and callable(getattr(owner, "_excluded_review_indices", None)):
+        translate = resolve_tr(owner)
+        excluded_count = len(owner._excluded_review_indices())
+        select_btn.setEnabled(excluded_count > 0)
+        label = (
+            translate("Select {count:,} excluded/isolated structures in Dataset Display").format(
+                count=excluded_count
+            )
+            if excluded_count > 0
+            else translate("Select excluded/isolated structures in Dataset Display")
+        )
+        owner._set_fitted_button_text(select_btn, label)
 
 
 def update_analysis(owner: Any, dimension_id: str) -> None:

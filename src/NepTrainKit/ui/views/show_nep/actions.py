@@ -18,6 +18,7 @@ from NepTrainKit.config import Config
 from NepTrainKit.core import MessageManager
 from NepTrainKit.core.audit import analyze_structure_phase
 from NepTrainKit.core.precision import get_export_significant_digits
+from NepTrainKit.core.query_expr import PlotQueryContext
 from NepTrainKit.core.structure import write_structures_extxyz_atomic
 from NepTrainKit.core.structure_inspection import inspect_structure
 from NepTrainKit.core.types import SearchType
@@ -181,6 +182,8 @@ def refresh_export_actions(viewer: Any) -> None:
     toolbar = getattr(viewer, "graph_toolbar", None)
     if toolbar is not None:
         toolbar.set_training_set_check_enabled(ready and not busy)
+        if hasattr(toolbar, "set_send_to_make_dataset_enabled"):
+            toolbar.set_send_to_make_dataset_enabled(ready and (selected > 0) and not busy)
 
     # Keep open actions usable but avoid re-entrant loads while busy.
     viewer.open_file_action.setEnabled(not busy)
@@ -1058,7 +1061,45 @@ def update_structure_filter_suggestions(viewer: Any) -> None:
                 suggestions[search_type] = data.get_completer_cache(search_type, max_items=max_items)
         except Exception:
             logger.debug(traceback.format_exc())
+    expr_suggestions = suggestions.get(SearchType.EXPRESSION)
+    if isinstance(expr_suggestions, dict):
+        active_count = int(getattr(getattr(data, "structure", None), "num", 0) or 0)
+        enriched = dict(expr_suggestions)
+        enriched.setdefault("index", active_count)
+        if active_plot_query_context(viewer) is not None:
+            enriched.setdefault("x", active_count)
+            enriched.setdefault("y", active_count)
+        suggestions[SearchType.EXPRESSION] = enriched
     viewer.structure_filter_bar.set_suggestions(suggestions)
+
+
+def active_plot_query_context(viewer: Any) -> PlotQueryContext | None:
+    """Snapshot the currently active plot's ``(x, y, structure_index)`` coordinates."""
+    canvas = getattr(getattr(viewer, "graph_widget", None), "canvas", None)
+    if canvas is None:
+        return None
+    current_axes = getattr(canvas, "current_axes", None)
+    get_axes_dataset = getattr(canvas, "get_axes_dataset", None)
+    if current_axes is None or not callable(get_axes_dataset):
+        return None
+    try:
+        plot_ds = get_axes_dataset(current_axes)
+    except Exception:
+        return None
+    if plot_ds is None:
+        return None
+    try:
+        x_arr = np.asarray(plot_ds.x, dtype=np.float64).reshape(-1).copy()
+        y_arr = np.asarray(plot_ds.y, dtype=np.float64).reshape(-1).copy()
+        sids = np.asarray(plot_ds.structure_index, dtype=np.int64).reshape(-1).copy()
+    except Exception:
+        return None
+    plot_key = (
+        id(plot_ds),
+        getattr(plot_ds, "title", None),
+        getattr(getattr(plot_ds, "data", None), "version", None),
+    )
+    return PlotQueryContext(x=x_arr, y=y_arr, structure_index=sids, plot_key=plot_key)
 
 
 def on_structure_filter_spec_changed(viewer: Any, spec) -> None:
@@ -1155,11 +1196,27 @@ def apply_structure_filter_result(viewer: Any, mode: str) -> None:
         return
     canvas.apply_selection_result(result.indices, mode)
     viewer.structure_filter_bar.set_selection_count(len(data.select_index))
+    if mode in ("replace", "add") and result.indices:
+        spinbox = getattr(viewer, "struct_index_spinbox", None)
+        if spinbox is not None and callable(getattr(spinbox, "setValue", None)):
+            target = int(result.indices[0])
+            current_value = spinbox.value() if callable(getattr(spinbox, "value", None)) else None
+            if current_value != target:
+                spinbox.setValue(target)
 
 
 def on_filter_edit_clicked(viewer: Any) -> None:
-    """Open the composite filter editor (Ctrl+F)."""
-    viewer.structure_filter_bar.open_editor(None, add_if_empty=True)
+    """Focus the inline quick filter on Ctrl+F, or open the composite editor if already focused."""
+    bar = viewer.structure_filter_bar
+    quick_edit = getattr(bar, "quick_filter_edit", None)
+    if (
+        quick_edit is not None
+        and callable(getattr(bar, "focus_quick_filter", None))
+        and not quick_edit.hasFocus()
+    ):
+        bar.focus_quick_filter()
+        return
+    bar.open_editor(None, add_if_empty=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1211,6 +1268,50 @@ def open_training_set_distribution(viewer: Any) -> None:
     )
 
 
+def send_selected_structures_to_make_dataset(viewer: Any) -> None:
+    """Send currently selected active structures to Make Dataset as seed structures."""
+    _tr = resolve_tr(viewer)
+    msg_mgr = resolve_show_nep_symbol(
+        "MessageManager",
+        MessageManager,
+        original=_ORIG_MESSAGE_MANAGER,
+    )
+    if not viewer._dataset_ready():
+        msg_mgr.send_info_message(_tr("NEP data has not been loaded yet!"))
+        return
+    data = viewer.nep_result_data
+    selected_raw = {int(i) for i in getattr(data, "select_index", ())}
+    try:
+        active = {int(i) for i in data.structure.now_indices.tolist()}
+        selected = sorted(selected_raw.intersection(active))
+    except Exception:
+        selected = sorted(selected_raw)
+    if not selected:
+        msg_mgr.send_info_message(_tr("Please select some structures first!"))
+        return
+    all_structures = getattr(getattr(data, "structure", None), "all_data", ())
+    structures = [
+        all_structures[i] for i in selected if 0 <= i < len(all_structures)
+    ]
+    if not structures:
+        msg_mgr.send_info_message(_tr("Please select some structures first!"))
+        return
+    parent = getattr(viewer, "_parent", None)
+    translate = resolve_tr(viewer)
+    if hasattr(parent, "open_seed_structures_in_make_dataset"):
+        data_path = getattr(data, "data_xyz_path", None)
+        stem = Path(data_path).stem if data_path else translate("Show NEP selection")
+        parent.open_seed_structures_in_make_dataset(
+            structures,
+            title=translate("{name} ({count} selected)").format(
+                name=stem,
+                count=len(structures),
+            ),
+        )
+        return
+    msg_mgr.send_warning_message(translate("Make Dataset page is not available."))
+
+
 def run_distribution_analysis(viewer: Any, request):
     """Run the existing distribution engine for the unified audit explorer."""
     if viewer.nep_result_data is None:
@@ -1236,12 +1337,36 @@ def select_structure_indices(viewer: Any, indices) -> None:
     """Replace the current selection with structure indices from Training Set Audit."""
     if viewer.nep_result_data is None:
         return
-    current = list(getattr(viewer.nep_result_data, "select_index", set()))
-    if current:
-        viewer.graph_widget.canvas.select_index(current, True)
     clean = sorted({int(index) for index in indices if int(index) >= 0})
+    canvas = viewer.graph_widget.canvas
+    apply_result = getattr(canvas, "apply_selection_result", None)
+    if callable(apply_result):
+        apply_result(clean, "replace")
+    else:
+        current = list(getattr(viewer.nep_result_data, "select_index", set()))
+        if current:
+            canvas.select_index(current, True)
+        if clean:
+            canvas.select_index(clean, False)
+    filter_bar = getattr(viewer, "structure_filter_bar", None)
+    if filter_bar is not None and callable(getattr(filter_bar, "set_selection_count", None)):
+        filter_bar.set_selection_count(len(getattr(viewer.nep_result_data, "select_index", ())))
     if clean:
-        viewer.graph_widget.canvas.select_index(clean, False)
+        target = clean[0]
+        spinbox = getattr(viewer, "struct_index_spinbox", None)
+        can_show = (
+            "show_current_structure" in getattr(viewer, "__dict__", {})
+            or callable(getattr(canvas, "plot_current_point", None))
+        )
+        if spinbox is not None and callable(getattr(spinbox, "setValue", None)):
+            current_value = spinbox.value() if callable(getattr(spinbox, "value", None)) else None
+            if current_value == target:
+                if can_show:
+                    viewer.show_current_structure(target)
+            else:
+                spinbox.setValue(target)
+        elif can_show:
+            viewer.show_current_structure(target)
     viewer._refresh_export_actions()
 
 

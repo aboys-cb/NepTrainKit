@@ -198,3 +198,93 @@ def test_version_edit_selects_new_child_and_updates_project_count(toolbar, tmp_p
     assert models._view.isExpanded(selected.parent())
     assert tree.project_item_dict[project_id].model_num == before + 1
     assert page.library_widget.model_combo.findData(new_id) >= 0
+
+
+def test_validation_handoffs_generalize_across_efv_response_diagnostic_and_eos(scored, tmp_path):
+    from ase.build import bulk
+    from PySide6.QtWidgets import QWidget
+    from NepTrainKit.core.validation.protocols.diagnostic import DiagnosticSpec
+    from NepTrainKit.core.validation.protocols.response import ResponseSpec
+    from NepTrainKit.ui.pages.data_manager import ValidationPage
+
+    service = scored.service
+    response_item = _import(
+        service,
+        tmp_path,
+        efv_frames(),
+        "resp-slices",
+        protocol="response",
+        analysis=ResponseSpec(mode="slices").to_dict(),
+    )
+    service.add_to_suite(scored.suite["id"], [response_item["id"]])
+    service.evaluate(scored.new["id"], response_item["id"])
+
+    diag_suite = service.create_diagnostic_plan(
+        "diag-handoff",
+        [(bulk("PbTe", "rocksalt", a=6.46), DiagnosticSpec(kind="volume", low=-0.03, high=0.03, points=5))],
+        temporary=True,
+    )
+    diag_item = service.suite_items(diag_suite["id"])[0]
+
+    class HostWindow(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.inspected = []
+            self.seeded = []
+            self.sampling = []
+
+        def open_structures_in_show_nep(self, structures, *, source_name=""):
+            self.inspected.append((structures, source_name))
+
+        def open_seed_structures_in_make_dataset(self, structures, *, title=""):
+            self.seeded.append((structures, title))
+
+    host = HostWindow()
+    page = ValidationPage(host, service=service)
+    page.samplingWorkflowRequested.connect(host.sampling.append)
+    page.open_scorecard(scored.suite["id"], scored.new["id"], navigate=False)
+
+    # EOS keeps the specialized sampling draft workflow.
+    eos_payload = page.library_widget.open_sampling(scored.eos["id"])
+    assert eos_payload is not None and len(host.sampling) == 1
+    assert host.seeded == []
+
+    # EFV and non-mEOS response route failing/benchmark frames to Make Dataset seeds.
+    efv_payload = page.library_widget.open_sampling(scored.efv["id"])
+    assert efv_payload["kind"] == "seed_structures" and len(efv_payload["structures"]) > 0
+    resp_payload = page.library_widget.open_sampling(response_item["id"])
+    assert resp_payload["kind"] == "seed_structures" and len(resp_payload["structures"]) > 0
+    assert len(host.seeded) == 2
+
+    # Diagnostic items also extract frames and route to Show NEP / Make Dataset.
+    page.open_scorecard(diag_suite["id"], scored.new["id"], navigate=False)
+    diag_payload = page.library_widget.open_sampling(diag_item["id"])
+    assert diag_payload["kind"] == "seed_structures" and len(diag_payload["structures"]) == 1
+    assert diag_payload["structures"][0].get_chemical_formula() == "PbTe"
+    assert len(host.seeded) == 3
+
+    page.library_widget.inspect_frames(scored.efv["id"])
+    page.library_widget.inspect_frames(response_item["id"])
+    page.library_widget.inspect_frames(diag_item["id"])
+    assert len(host.inspected) == 3
+    assert all(len(atoms) > 0 and label for atoms, label in host.inspected)
+
+    # Fallback host without open_structures_in_show_nep uses open_make_dataset_output.
+    class FallbackHost(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.fallback_calls = []
+
+        def open_make_dataset_output(self, structures):
+            self.fallback_calls.append(structures)
+
+    fallback_host = FallbackHost()
+    fallback_page = ValidationPage(fallback_host, service=service)
+    fallback_page.open_scorecard(scored.suite["id"], scored.new["id"], navigate=False)
+    fallback_page.library_widget.inspect_frames(scored.efv["id"])
+    assert len(fallback_host.fallback_calls) == 1 and len(fallback_host.fallback_calls[0]) > 0
+
+    fallback_page.close()
+    fallback_host.close()
+    page.close()
+    host.close()

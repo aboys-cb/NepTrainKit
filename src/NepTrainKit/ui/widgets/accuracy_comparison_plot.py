@@ -3,6 +3,7 @@ from functools import partial
 from html import escape
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QTableWidgetItem, QVBoxLayout, QWidget
 from qfluentwidgets import BodyLabel, CaptionLabel, ComboBox, FlowLayout, FluentIcon, PushButton, SegmentedWidget, TogglePushButton, TransparentToolButton
 
@@ -60,11 +61,24 @@ def _pin_frame(panel, readout, points, unit, curve, index):
     readout.show()
 
 
-def _show_frames(panel, name, points, groups, unit, statistics=None):
+def _show_frames(
+    panel,
+    name,
+    points,
+    groups,
+    unit,
+    statistics=None,
+    *,
+    set_id=None,
+    on_inspect=None,
+    on_send_to_make_dataset=None,
+):
     dialog, layout = values_dialog(panel, name + " · " + panel.tr("Frame errors"))
     layout.addWidget(BodyLabel(panel.tr("Largest deterioration first") if any(p["baseline"] is not None for p in points)
                                else panel.tr("Largest error first"), dialog))
     table = values_table(dialog)
+    table.setSelectionBehavior(table.SelectionBehavior.SelectRows)
+    table.setSelectionMode(table.SelectionMode.ExtendedSelection)
     headers = [panel.tr("Frame (zero based)"), panel.tr("Rank"), panel.tr("Error") + f" ({unit})",
                panel.tr("Baseline") + f" ({unit})", "Δ " + f"({unit})"] + list(groups)
     table.setColumnCount(len(headers))
@@ -86,10 +100,65 @@ def _show_frames(panel, name, points, groups, unit, statistics=None):
                                              Qt.SortOrder.DescendingOrder)
     table.setSortingEnabled(True)
     layout.addWidget(table)
+
+    def _selected_frame_indices() -> list[int]:
+        selected_rows = sorted(idx.row() for idx in table.selectionModel().selectedRows())
+        target_rows = selected_rows if selected_rows else list(range(min(20, table.rowCount())))
+        indices = []
+        for row_idx in target_rows:
+            item = table.item(row_idx, 0)
+            if item is None:
+                continue
+            raw = item.data(Qt.ItemDataRole.DisplayRole)
+            try:
+                frame_idx = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if frame_idx not in indices:
+                indices.append(frame_idx)
+        return indices
+
+    has_handoff = bool(set_id is not None or on_inspect is not None or on_send_to_make_dataset is not None)
+    if has_handoff:
+        hint = CaptionLabel(
+            panel.tr("Select rows to target specific frames, or click directly to use the top worst frames."),
+            dialog,
+        )
+        hint.setStyleSheet(f"color: {palette.TEXT_SECONDARY};")
+        layout.addWidget(hint)
+
+    actions_row = QHBoxLayout()
+    actions_row.setSpacing(8)
+    statistics_button = None
     if statistics is not None:
-        button = PushButton(panel.tr("Dataset statistics and export"), dialog, icon=TABLE_ICON)
-        button.clicked.connect(lambda checked=False: statistics())
-        layout.addWidget(button, 0, Qt.AlignmentFlag.AlignRight)
+        statistics_button = PushButton(panel.tr("Dataset statistics and export"), dialog, icon=TABLE_ICON)
+        statistics_button.clicked.connect(lambda checked=False: statistics())
+    if has_handoff:
+        inspect_cb = on_inspect or (lambda indices: panel.inspectFramesRequested.emit(set_id, indices))
+        send_cb = on_send_to_make_dataset or (
+            lambda indices: panel.sendFramesToMakeDatasetRequested.emit(set_id, indices)
+        )
+        inspect_button = PushButton(FluentIcon.VIEW, panel.tr("Inspect in Dataset Display"), dialog)
+        inspect_button.setObjectName("inspectFramesButton")
+        inspect_button.setEnabled(bool(ordered))
+        inspect_button.clicked.connect(
+            lambda checked=False: (inspect_cb(_selected_frame_indices()), dialog.accept())
+        )
+        send_button = PushButton(
+            QIcon(":/images/src/images/make.svg"), panel.tr("Send to Make Dataset"), dialog
+        )
+        send_button.setObjectName("sendFramesToMakeDatasetButton")
+        send_button.setEnabled(bool(ordered))
+        send_button.clicked.connect(
+            lambda checked=False: (send_cb(_selected_frame_indices()), dialog.accept())
+        )
+        actions_row.addWidget(inspect_button)
+        actions_row.addWidget(send_button)
+    actions_row.addStretch(1)
+    if statistics_button is not None:
+        actions_row.addWidget(statistics_button)
+    if has_handoff or statistics_button is not None:
+        layout.addLayout(actions_row)
     bounds = dialog.screen().availableGeometry()
     dialog.resize(min(1000, bounds.width() - 32), min(600, bounds.height() - 64))
     dialog.exec()
@@ -161,6 +230,16 @@ def draw_accuracy_cards(panel, benchmark, entries):
         reset.setToolTip(panel.tr("Reset view"))
         reset.setAccessibleName(reset.toolTip())
         heading.addWidget(reset)
+        inspect_btn = TransparentToolButton(FluentIcon.VIEW, card)
+        inspect_btn.setObjectName("inspectAccuracyFramesButton")
+        inspect_btn.setToolTip(panel.tr("Inspect worst frames in Dataset Display"))
+        inspect_btn.setAccessibleName(inspect_btn.toolTip())
+        heading.addWidget(inspect_btn)
+        send_btn = TransparentToolButton(QIcon(":/images/src/images/make.svg"), card)
+        send_btn.setObjectName("sendAccuracyFramesButton")
+        send_btn.setToolTip(panel.tr("Send worst frames to Make Dataset"))
+        send_btn.setAccessibleName(send_btn.toolTip())
+        heading.addWidget(send_btn)
         data = TransparentToolButton(TABLE_ICON, card)
         data.setToolTip(panel.tr("Frame errors"))
         data.setAccessibleName(data.toolTip())
@@ -220,11 +299,26 @@ def draw_accuracy_cards(panel, benchmark, entries):
             empty.setWordWrap(True)
             empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
             layout.addWidget(empty, 1)
+        worst_indices = [
+            p["frame"] for p in sorted(points, key=lambda p: (-p["delta"], p["frame"]))[:20]
+        ]
+        inspect_btn.setEnabled(bool(worst_indices))
+        inspect_btn.clicked.connect(
+            lambda checked=False, sid=benchmark["id"], idxs=worst_indices:
+            panel.inspectFramesRequested.emit(sid, idxs)
+        )
+        send_btn.setEnabled(bool(worst_indices))
+        send_btn.clicked.connect(
+            lambda checked=False, sid=benchmark["id"], idxs=worst_indices:
+            panel.sendFramesToMakeDatasetRequested.emit(sid, idxs)
+        )
         data.setEnabled(bool(points))
         statistics = partial(_show_values, panel, benchmark["summary"],
                              list(range(len(benchmark["summary"]["rows"]))), entries)
-        data.clicked.connect(lambda checked=False, n=name + " · " + panel.tr(quantity_title), p=points:
-                             _show_frames(panel, n, p, groups, unit, statistics))
+        data.clicked.connect(
+            lambda checked=False, n=name + " · " + panel.tr(quantity_title), p=points, sid=benchmark["id"]:
+            _show_frames(panel, n, p, groups, unit, statistics, set_id=sid)
+        )
         panel.eos_cards.append(card)
         panel.eos_plots.append(plot)
     # Same limits across cards are essential for comparing the size of a regression.

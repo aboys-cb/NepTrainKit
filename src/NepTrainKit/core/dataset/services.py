@@ -546,7 +546,9 @@ class ModelService:
             path_value = str(kwargs.get("model_path", original.model_path))
             if original.content_hash:
                 if kwargs.get("model_type", original.model_type).upper() != original.model_type.upper():
-                    raise ValueError("已有快照的势版本不能修改模型类型，请新建模型。")
+                    raise ValueError(
+                        "Cannot change the model type of a snapshotted model version; create a new model instead."
+                    )
                 resolved_path = None
                 if path_value != original.model_path:
                     _, resolved_path = resolve_local_model_path(path_value, model_type=original.model_type)
@@ -587,7 +589,7 @@ class ModelService:
                                 kwargs.pop(key, None)
                         kwargs.pop("parent_id", None)
                         if kwargs.get("name", original.name) == original.name:
-                            kwargs["name"] = original.name[:70] + " · 新版本"
+                            kwargs["name"] = original.name[:70] + " · new version"
                     else:
                         mv.source_path = draft.source_path
             if mv is original:

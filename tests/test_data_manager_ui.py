@@ -389,3 +389,123 @@ def test_registry_metric_picker_uses_the_same_cached_metric_for_every_model(scor
         predict.assert_not_called()
     page.close()
     page.deleteLater()
+
+
+def test_projects_localization_uses_english_sources_and_services_messages(scored, tmp_path):
+    from NepTrainKit.core.dataset.services import ModelService
+    from test_validation_framework import MODEL_HEADER
+
+    widget = ModelItemWidget()
+    assert widget.validate_model_button.text() == "Open validation as current model"
+    assert widget.compare_model_button.text() == "Add to validation comparison"
+    assert widget.open_show_nep_button.text() == "Open in Dataset Display"
+    assert not widget.open_show_nep_button.isEnabled()
+
+    api = ModelService(scored.service.db)
+    import pytest
+
+    with pytest.raises(ValueError, match="Cannot change the model type of a snapshotted model version"):
+        api.modify_model(scored.old["id"], model_type="DP")
+
+    replacement = tmp_path / "updated.txt"
+    replacement.write_text(MODEL_HEADER + "brand new weights")
+    created = api.modify_model(scored.old["id"], model_path=str(replacement))
+    assert created.id != scored.old["id"]
+    assert created.name.endswith(" · new version")
+    widget.close()
+    widget.deleteLater()
+
+
+def test_projects_open_in_show_nep_and_dockable_project_sidebar(scored, monkeypatch):
+    from NepTrainKit.ui.pages.show_nep import ShowNepWidget
+
+    monkeypatch.setenv("NEPTRAINKIT_LIBRARY", str(scored.service.library.root))
+    monkeypatch.setattr(data_manager_module, "seed_nep_data_git", lambda *_: None)
+
+    class CustomHost(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.opened_models = []
+
+        def open_model_in_show_nep(self, model_path, model_obj):
+            self.opened_models.append((model_path, model_obj))
+
+    host = CustomHost()
+    host.resize(1100, 700)
+    page = data_manager_module.DataManagerWidget(host)
+    page.resize(1100, 700)
+    host.show()
+    page.show()
+    QApplication.processEvents()
+    view = page.data_item_widget
+
+    # Dockable project sidebar toggles inline without opening a floating dialog.
+    assert page.project_sidebar.isHidden()
+    assert page.project_sidebar.parentWidget() is page.content_splitter
+    view.manage_projects.click()
+    QApplication.processEvents()
+    assert not page.project_sidebar.isHidden()
+    assert not page.project_widget.all_projects_button.isHidden()
+    page.project_widget.close_sidebar_button.click()
+    QApplication.processEvents()
+    assert page.project_sidebar.isHidden()
+
+    # Selecting a registered model enables Open in Dataset Display and delegates to host.
+    matches = view._model.match(
+        view._model.index(0, 0),
+        Qt.ItemDataRole.DisplayRole,
+        scored.new["id"],
+        1,
+        Qt.MatchFlag.MatchExactly | Qt.MatchFlag.MatchRecursive,
+    )
+    assert matches
+    view._view.setCurrentIndex(matches[0].siblingAtColumn(1))
+    assert view.open_show_nep_button.isEnabled()
+    view.open_show_nep_button.trigger()
+    assert len(host.opened_models) == 1
+    opened_path, opened_model = host.opened_models[0]
+    assert Path(opened_path).is_file()
+    assert opened_model.model_id == scored.new["id"]
+
+    # Model with neither snapshot nor existing local path disables the action.
+    view.model_item_dict[9999] = ModelItem(
+        model_id=9999,
+        model_type="NEP",
+        name="missing-model",
+        data_size=None,
+        energy=None,
+        force=None,
+        virial=None,
+        parent_id=None,
+        project_id=1,
+        model_path="/nonexistent/path/nep.txt",
+        notes="",
+        created_at=None,
+        content_hash=None,
+    )
+    assert view._resolve_model_open_path(view.model_item_dict[9999]) is None
+
+    # Fallback host without open_model_in_show_nep switches to ShowNepWidget and selects the potential.
+    class FallbackHost(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.show_nep_interface = ShowNepWidget(self)
+            self.navigated = []
+
+    fallback_host = FallbackHost()
+    fallback_page = data_manager_module.DataManagerWidget(fallback_host)
+    fallback_page.navigateRequested.connect(fallback_host.navigated.append)
+    fallback_host.show()
+    fallback_page.show()
+    QApplication.processEvents()
+    with patch.object(data_manager_module.MessageManager, "send_info_message"):
+        assert fallback_page.open_model_in_show_nep(scored.new["id"])
+    assert fallback_host.navigated == [fallback_host.show_nep_interface]
+    snapshot = scored.service.library.object_path(scored.new["content_hash"]).resolve()
+    assert snapshot in fallback_host.show_nep_interface._available_nep_files
+    assert fallback_host.show_nep_interface._next_nep_file == snapshot
+
+    fallback_page.close()
+    fallback_host.close()
+    page.close()
+    host.close()

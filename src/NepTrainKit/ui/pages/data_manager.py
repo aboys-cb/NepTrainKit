@@ -2,12 +2,14 @@
 # -*- coding: utf-8 -*-
 # @Time    : 2025/8/27 17:18
 # @email    : 1747193328@qq.com
+from pathlib import Path
 import sqlite3
 
 from PySide6.QtCore import QCoreApplication, Qt, Signal
-from PySide6.QtWidgets import QDialog, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDialog, QFrame, QLabel, QSplitter, QVBoxLayout, QWidget
 from sqlalchemy.exc import SQLAlchemyError
 
+from NepTrainKit import palette
 from NepTrainKit.config import Config
 from NepTrainKit.core import MessageManager
 from NepTrainKit.core.dataset.seed import seed_nep_data_git
@@ -86,6 +88,8 @@ class ValidationPage(_ModelDropPage):
     navigateRequested = Signal(QWidget)
     scorecardChanged = Signal()
     samplingWorkflowRequested = Signal(object)
+    inspectStructuresRequested = Signal(list, str)
+    sendToMakeDatasetRequested = Signal(list, str)
 
     def __init__(self, parent=None, service: ValidationService | None = None):
         super().__init__(parent)
@@ -105,6 +109,10 @@ class ValidationPage(_ModelDropPage):
         self.library_widget.toolbarContextChanged.connect(self.toolbarActionsChanged)
         self.library_widget.scorecardChanged.connect(self.scorecardChanged)
         self.library_widget.samplingWorkflowRequested.connect(self.samplingWorkflowRequested)
+        self.library_widget.inspectStructuresRequested.connect(self.inspectStructuresRequested)
+        self.library_widget.sendToMakeDatasetRequested.connect(self.sendToMakeDatasetRequested)
+        self.inspectStructuresRequested.connect(self._handle_inspect_structures_requested)
+        self.sendToMakeDatasetRequested.connect(self._handle_send_to_make_dataset_requested)
         for action in (
             self.library_widget.accuracy_action,
             self.library_widget.import_action,
@@ -173,6 +181,67 @@ class ValidationPage(_ModelDropPage):
 
     def select_registry_model(self, suite_id, model_id=None, role="open"):
         return self.library_widget.select_registry_model(suite_id, model_id, role)
+
+    def _handle_inspect_structures_requested(self, structures: list, source_label: str) -> None:
+        if not structures or self._parent is None:
+            return
+        handler = getattr(self._parent, "open_structures_in_show_nep", None)
+        if callable(handler):
+            handler(structures, source_name=source_label)
+            return
+        fallback = getattr(self._parent, "open_make_dataset_output", None)
+        if callable(fallback):
+            fallback(structures)
+            return
+        viewer = getattr(self._parent, "show_nep_interface", None)
+        if viewer is not None and callable(getattr(viewer, "check_nep_result", None)):
+            from NepTrainKit.core.io.importers import ase_atoms_to_structure
+            from NepTrainKit.core.structure import Structure
+
+            converted = [
+                item if isinstance(item, Structure) else ase_atoms_to_structure(item)
+                for item in structures
+            ]
+            self.navigateRequested.emit(viewer)
+            viewer.check_nep_result(
+                structures=converted,
+                cache_outputs=False,
+                source_name=source_label or self.tr("Validation frames"),
+            )
+
+    def _handle_send_to_make_dataset_requested(self, structures: list, draft_title: str) -> None:
+        if not structures or self._parent is None:
+            return
+        handler = getattr(self._parent, "open_seed_structures_in_make_dataset", None)
+        if callable(handler):
+            handler(structures, title=draft_title)
+            return
+        workspace = getattr(self._parent, "make_data_workspace", None)
+        if workspace is None:
+            return
+        open_seeds = getattr(workspace, "open_seed_structures", None)
+        if callable(open_seeds):
+            open_seeds(structures, title=draft_title)
+            self.navigateRequested.emit(workspace)
+            return
+        add_editor = getattr(workspace, "_add_editor", None)
+        if callable(add_editor):
+            title = draft_title or self.tr("Validation seeds")
+            editor = add_editor(title)
+            editor.dataset = [
+                atoms.copy() if hasattr(atoms, "copy") else atoms for atoms in structures
+            ]
+            if callable(getattr(editor, "_set_active_workflow", None)):
+                editor._set_active_workflow(None, dirty=True, display_name=title)
+            if hasattr(editor, "dataset_info_label"):
+                editor.dataset_info_label.setText(
+                    editor.tr("Success load {count} structures.").format(count=len(editor.dataset))
+                )
+            if callable(getattr(editor, "_refresh_input_count_previews", None)):
+                editor._refresh_input_count_previews()
+            if hasattr(workspace, "tabs"):
+                workspace.tabs.show()
+            self.navigateRequested.emit(workspace)
 
     def toolbar_actions(self):
         """Expose validation defaults only for the validation page."""
@@ -246,6 +315,7 @@ class DataManagerWidget(_ModelDropPage):
 
     navigateRequested = Signal(QWidget)
     modelRegistryChanged = Signal(object)
+    openModelInShowNepRequested = Signal(str, object)
 
     def __init__(self, parent=None, *, validation_page: ValidationPage | None = None):
         """Initialise database services and connect child widgets.
@@ -270,6 +340,7 @@ class DataManagerWidget(_ModelDropPage):
         self._owns_validation_page = False
         # Finish the native drop before entering the modal import dialog.
         self.modelsDropped.connect(self._import_models, Qt.ConnectionType.QueuedConnection)
+        self.openModelInShowNepRequested.connect(self._handle_open_model_in_show_nep)
         self.init_ui()
         self.add_library_error_label()
         if validation_page is not None:
@@ -402,8 +473,8 @@ class DataManagerWidget(_ModelDropPage):
         except (OSError, RuntimeError, ValueError, sqlite3.Error, SQLAlchemyError) as error:
             self._projects_dirty = True
             message = _library_open_error_message(error)
-            self.project_dialog.hide()
-        self.set_library_error(message, self.data_item_widget)
+            self.project_sidebar.hide()
+        self.set_library_error(message, self.content_splitter)
         return not message
 
     def _refresh_projects(self):
@@ -516,6 +587,64 @@ class DataManagerWidget(_ModelDropPage):
     def compare_registered_model(self, model_id: int) -> None:
         self._set_registry_role(model_id, "compare")
 
+    def open_model_in_show_nep(self, model_id: int) -> bool:
+        """Emit a handoff request to open/apply a registered model in ``Show NEP``."""
+        model = self.data_item_widget.model_item_dict.get(model_id)
+        resolved = self.data_item_widget._resolve_model_open_path(model)
+        if resolved is None:
+            MessageManager.send_info_message(
+                self.tr("No readable local model file or library snapshot is available for this version.")
+            )
+            return False
+        self.openModelInShowNepRequested.emit(resolved, model)
+        return True
+
+    def _handle_open_model_in_show_nep(self, model_path: str, model_obj: object) -> None:
+        if self._parent is None:
+            return
+        handler = getattr(self._parent, "open_model_in_show_nep", None)
+        if callable(handler):
+            handler(model_path, model_obj)
+            return
+        viewer = getattr(self._parent, "show_nep_interface", None)
+        if viewer is None:
+            return
+        nep_path = Path(model_path).resolve()
+        self.navigateRequested.emit(viewer)
+        if getattr(viewer, "nep_result_data", None) is not None:
+            viewer._next_nep_file = nep_path
+            if callable(getattr(viewer, "_update_nep_model_combo", None)):
+                viewer._update_nep_model_combo()
+            available = getattr(viewer, "_available_nep_files", ())
+            if nep_path in available and hasattr(viewer, "nep_model_combo"):
+                viewer.nep_model_combo.setCurrentIndex(available.index(nep_path))
+            elif callable(getattr(viewer, "_reload_with_nep_file", None)):
+                viewer._reload_with_nep_file(str(viewer.nep_result_data.data_xyz_path), nep_path)
+            return
+        viewer._next_nep_file = nep_path
+        if callable(getattr(viewer, "_update_nep_model_combo", None)):
+            viewer._update_nep_model_combo()
+        available = getattr(viewer, "_available_nep_files", ())
+        if nep_path in available and hasattr(viewer, "nep_model_combo"):
+            viewer.nep_model_combo.setCurrentIndex(available.index(nep_path))
+        else:
+            viewer._next_nep_file = nep_path
+        label = getattr(model_obj, "name", None) or nep_path.name
+        MessageManager.send_info_message(
+            self.tr("Selected potential {name} in Dataset Display. Open a dataset to evaluate with it.").format(
+                name=label
+            )
+        )
+
+    def toggle_project_sidebar(self) -> None:
+        """Show or hide the dockable project tree sidebar beside the model registry."""
+        opening = self.project_sidebar.isHidden()
+        self.project_sidebar.setVisible(opening)
+        if opening:
+            total = max(self.width(), 780)
+            sidebar_w = min(300, max(240, total // 3))
+            self.content_splitter.setSizes([sidebar_w, max(480, total - sidebar_w)])
+
     def _on_local_registry_changed(self, model_id=None):
         """Apply edits originating from this page or its project dialog immediately."""
         self.registry_changed(model_id, force_refresh=True)
@@ -530,40 +659,59 @@ class DataManagerWidget(_ModelDropPage):
             self._refresh_projects()
 
     def init_ui(self):
-        """Keep project organization available without taking width from the registry."""
+        """Keep project organization available as a dockable inline sidebar."""
         self.gridLayout = QVBoxLayout(self)
         self.gridLayout.setObjectName("DataManagerWidget_gridLayout")
         self.gridLayout.setContentsMargins(0, 0, 0, 0)
-
-        self.project_dialog = QDialog(self)
-        self.project_dialog.setWindowTitle(self.tr("Manage projects"))
-        self.project_dialog.resize(520, 360)
 
         def running_model_ids():
             if self._validation_page is None or self._db is None:
                 return frozenset()
             return self._validation_page.running_model_ids(self._db.path.parent)
 
-        self.project_widget = ProjectWidget(self.project_dialog, running_model_ids=running_model_ids)
-        dialog_layout = QVBoxLayout(self.project_dialog)
-        dialog_layout.setContentsMargins(0, 0, 0, 0)
-        dialog_layout.addWidget(self.project_widget)
+        self.content_splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self.content_splitter.setChildrenCollapsible(False)
+        self.content_splitter.setHandleWidth(5)
+
+        self.project_sidebar = QFrame(self.content_splitter)
+        self.project_sidebar.setObjectName("projectSidebar")
+        self.project_sidebar.setStyleSheet(
+            f"#projectSidebar {{ background: {palette.SURFACE}; border-right: 1px solid {palette.BORDER}; }}"
+        )
+        self.project_sidebar.setMinimumWidth(240)
+        self.project_sidebar.setMaximumWidth(380)
+        self.project_dialog = self.project_sidebar
+
+        self.project_widget = ProjectWidget(self, running_model_ids=running_model_ids)
+        self.project_widget.set_docked_mode(True)
+        sidebar_layout = QVBoxLayout(self.project_sidebar)
+        sidebar_layout.setContentsMargins(0, 0, 0, 0)
+        sidebar_layout.addWidget(self.project_widget)
         self.project_widget.setObjectName("project_widget")
         self.project_widget.setAutoFillBackground(True)
+        self.project_sidebar.hide()
+
         self.data_item_widget = ModelItemWidget(self, running_model_ids=running_model_ids)
 
         view = self.data_item_widget
         view.project_filter.currentIndexChanged.connect(lambda _: self._select_project(
             self.project_widget.project_item_dict.get(view.project_filter.currentData())))
         view.suite_filter.currentIndexChanged.connect(self._update_suite_summary)
-        view.manageProjectsRequested.connect(self.project_dialog.show)
+        view.manageProjectsRequested.connect(self.toggle_project_sidebar)
         view.open_validation.clicked.connect(self._open_registry_suite)
         view.roleRequested.connect(self._set_registry_role)
         self.project_widget.projectChangedSignal.connect(self._select_project)
+        self.project_widget.allProjectsRequested.connect(lambda: self._select_project(None))
+        self.project_widget.closeRequested.connect(self.project_sidebar.hide)
         self.data_item_widget.importRequested.connect(self.import_model_path)
         self.data_item_widget.validateModelRequested.connect(self.validate_registered_model)
         self.data_item_widget.compareModelRequested.connect(self.compare_registered_model)
+        self.data_item_widget.openInShowNepRequested.connect(self.open_model_in_show_nep)
 
-        self.gridLayout.addWidget(view)
+        self.content_splitter.addWidget(self.project_sidebar)
+        self.content_splitter.addWidget(view)
+        self.content_splitter.setStretchFactor(0, 0)
+        self.content_splitter.setStretchFactor(1, 1)
+        self.gridLayout.addWidget(self.content_splitter)
         self.data_item_widget.modelsChanged.connect(self._on_local_registry_changed)
         self.project_widget.projectsChanged.connect(self._on_local_registry_changed)

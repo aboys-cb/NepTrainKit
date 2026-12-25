@@ -1625,3 +1625,24 @@ def test_scorecard_curve_stays_with_the_displayed_run(scored, monkeypatch):
     entry, = widget._curve_entries(scored.eos, [row])
     assert entry[2] is None
     widget.deleteLater()
+
+
+def test_show_nep_switcher_discovers_starred_and_baseline_registered_models(scored, monkeypatch):
+    from NepTrainKit.ui.pages.show_nep import ShowNepWidget
+
+    monkeypatch.setenv(library_module.ENV_VAR, str(scored.service.library.root))
+    scored.service.star_model(scored.new["id"], True)
+    viewer = ShowNepWidget()
+    try:
+        viewer._update_nep_model_combo()
+        old_snapshot = scored.service.library.object_path(scored.old["content_hash"]).resolve()
+        new_snapshot = scored.service.library.object_path(scored.new["content_hash"]).resolve()
+        fresh_snapshot = scored.service.library.object_path(scored.fresh["content_hash"]).resolve()
+        assert old_snapshot in viewer._library_nep_models
+        assert new_snapshot in viewer._library_nep_models
+        assert fresh_snapshot not in viewer._library_nep_models
+        assert "(baseline model)" in viewer._library_nep_models[old_snapshot]
+        assert viewer._library_nep_models[new_snapshot].startswith("★ ")
+    finally:
+        viewer.close()
+        viewer.deleteLater()

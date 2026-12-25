@@ -349,6 +349,9 @@ class RunDetailPanel(QWidget):
     comparisonRemoved = Signal(int)
     samplingRequested = Signal(str)
     baselineRequested = Signal(int)
+    inspectorExpandedChanged = Signal(bool)
+    inspectFramesRequested = Signal(str, object)
+    sendFramesToMakeDatasetRequested = Signal(str, object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -491,6 +494,13 @@ class RunDetailPanel(QWidget):
             f"color: {palette.ACCENT}; background: {palette.ACCENT_SOFT}; padding: 2px 8px; border-radius: 5px; font-weight: 600;"
         )
         inspector_header.addWidget(self.inspector_badge)
+        self.inspector_close_button = TransparentToolButton(FluentIcon.CLOSE, self.inspector_panel)
+        self.inspector_close_button.setFixedSize(24, 24)
+        self.inspector_close_button.setIconSize(QSize(12, 12))
+        self.inspector_close_button.setToolTip(self.tr("Hide metrics & verdict"))
+        self.inspector_close_button.setAccessibleName(self.inspector_close_button.toolTip())
+        self.inspector_close_button.clicked.connect(lambda: self.set_inspector_expanded(False))
+        inspector_header.addWidget(self.inspector_close_button)
         inspector_layout.addLayout(inspector_header)
 
         self.multi_model_table = TableWidget(self.inspector_panel)
@@ -519,15 +529,22 @@ class RunDetailPanel(QWidget):
         self.verdict_summary_label.setStyleSheet(f"color: {palette.TEXT_PRIMARY};")
         verdict_layout.addWidget(self.verdict_summary_label)
 
-        verdict_actions = QHBoxLayout()
+        verdict_actions = QVBoxLayout()
         verdict_actions.setSpacing(6)
+        self.inspector_inspect_button = PushButton(
+            FluentIcon.VIEW, self.tr("Inspect in Dataset Display"), self.verdict_card
+        )
+        self.inspector_inspect_button.setToolTip(
+            self.tr("Open failing or benchmark frames in 3D Dataset Display")
+        )
+        self.inspector_inspect_button.clicked.connect(self._emit_active_inspect)
+        verdict_actions.addWidget(self.inspector_inspect_button)
         self.inspector_sample_button = PushButton(
             QIcon(":/images/src/images/make.svg"), self.tr("Send to card workflow for sampling"), self.verdict_card
         )
         self.inspector_sample_button.setToolTip(self.tr("Create sampling workflow"))
         self.inspector_sample_button.clicked.connect(self._emit_active_sampling)
         verdict_actions.addWidget(self.inspector_sample_button)
-        verdict_actions.addStretch(1)
         verdict_layout.addLayout(verdict_actions)
         inspector_layout.addWidget(self.verdict_card)
 
@@ -552,16 +569,28 @@ class RunDetailPanel(QWidget):
         self._layout_cards()
 
     def set_inspector_expanded(self, expanded: bool) -> None:
+        expanded = bool(expanded)
+        changed = self._inspector_expanded != expanded
         self._inspector_expanded = expanded
         has_item = bool(self._groups or (self._args and self._args[0]))
         self.inspector_panel.setVisible(self._adaptive_layout and expanded and has_item)
+        if changed:
+            self.inspectorExpandedChanged.emit(expanded)
 
-    def _emit_active_sampling(self) -> None:
-        benchmark = (
+    def _active_benchmark(self):
+        return (
             self._groups[0][1]
             if self._groups
             else (self._args[0] if self._args and self._args[0] else None)
         )
+
+    def _emit_active_inspect(self) -> None:
+        benchmark = self._active_benchmark()
+        if benchmark and benchmark.get("id"):
+            self.inspectFramesRequested.emit(benchmark["id"], None)
+
+    def _emit_active_sampling(self) -> None:
+        benchmark = self._active_benchmark()
         if benchmark and benchmark.get("id"):
             self.samplingRequested.emit(benchmark["id"])
 
@@ -766,12 +795,24 @@ class RunDetailPanel(QWidget):
             self.inspector_panel.hide()
             return
         self.inspector_panel.setVisible(self._inspector_expanded)
+        from NepTrainKit.ui.widgets.reference_response_plot import is_magnetic_eos
+
         tag, benchmark, entries = groups[0]
         protocol_kind = benchmark.get("protocol", "eos")
         summary = benchmark.get("summary") or {}
         short_name = benchmark.get("name", "").rsplit(" / ", 1)[-1]
         self.inspector_badge.setText(f"{tag or protocol_kind.upper()} · {summary.get('formula') or short_name}")
-        self.inspector_sample_button.setVisible(protocol_kind == "eos")
+        is_eos_sampling = protocol_kind == "eos" or is_magnetic_eos(benchmark)
+        self.inspector_inspect_button.setVisible(True)
+        self.inspector_sample_button.setVisible(True)
+        if is_eos_sampling:
+            self.inspector_sample_button.setText(self.tr("Send to card workflow for sampling"))
+            self.inspector_sample_button.setToolTip(self.tr("Create sampling workflow"))
+        else:
+            self.inspector_sample_button.setText(self.tr("Send to Make Dataset"))
+            self.inspector_sample_button.setToolTip(
+                self.tr("Send failing or benchmark frames to Make Dataset as active-learning seeds")
+            )
 
         protocol = protocol_for_set(benchmark)
         headers = [self.tr("Metric")]
@@ -822,11 +863,11 @@ class RunDetailPanel(QWidget):
             self.multi_model_table.setItem(r_idx, 0, label_item)
             for c_idx, val_text in enumerate(values, 1):
                 item = QTableWidgetItem(str(val_text))
-                item.setTextAlignment(int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter))
+                item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 self.multi_model_table.setItem(r_idx, c_idx, item)
 
         warnings = summary.get("warnings") or []
-        self.verdict_card.setVisible(bool(warnings) or protocol_kind == "eos")
+        self.verdict_card.setVisible(bool(groups))
         self.verdict_heading.hide()
         self.verdict_summary_label.setVisible(bool(warnings))
         self.verdict_summary_label.setText("\n".join(map(translate_runtime_message, warnings)))

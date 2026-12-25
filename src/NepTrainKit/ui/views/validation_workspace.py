@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFrame,
     QGraphicsOpacityEffect,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -46,12 +47,16 @@ from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
     ComboBox,
+    DropDownPushButton,
     FluentIcon,
     ListWidget,
     MessageBox,
+    PrimaryPushButton,
     PushButton,
+    RoundMenu,
     SearchLineEdit,
     SegmentedWidget,
+    SubtitleLabel,
     TableWidget,
     TogglePushButton,
     TransparentToolButton,
@@ -314,6 +319,8 @@ class ValidationWorkspace(QWidget):
     scorecardChanged = Signal()
     toolbarContextChanged = Signal()
     samplingWorkflowRequested = Signal(object)
+    inspectStructuresRequested = Signal(list, str)
+    sendToMakeDatasetRequested = Signal(list, str)
 
     def __init__(self, parent=None, service: ValidationService | None = None):
         super().__init__(parent)
@@ -326,6 +333,8 @@ class ValidationWorkspace(QWidget):
         self._curves_suspended = False
         self._rendering = False
         self._loading_scorecard = False
+        self._inspector_user_preference: bool | None = None
+        self._syncing_auto_inspector = False
 
         self._state = ValidationWorkspaceState()
         self._controller = ValidationController(self, self._state, service=service)
@@ -341,6 +350,16 @@ class ValidationWorkspace(QWidget):
         self.detail.set_adaptive_layout(True)
         self.detail.response_view_changed = self._update_detail
         self.detail.set_inspector_expanded(False)
+        self.detail.inspectorExpandedChanged.connect(self._sync_inspector_toggle)
+        self.add_benchmark_menu = RoundMenu(parent=self)
+        self.add_benchmark_menu.addAction(self.import_action)
+        self.add_benchmark_menu.addAction(self.accuracy_action)
+        self.add_benchmark_menu.addAction(self.diagnostic_action)
+        self.add_benchmark_menu.addSeparator()
+        self.add_benchmark_menu.addAction(self.import_files_action)
+        self.add_benchmark_menu.addAction(self.import_folder_action)
+        self.add_benchmark_menu.addSeparator()
+        self.add_benchmark_menu.addAction(self.import_package_action)
         self.groups = ValidationGroupComparison(self)
         self.groups.currentRequested.connect(self._set_current_group)
         self.groups.changed.connect(self._update_detail)
@@ -453,6 +472,17 @@ class ValidationWorkspace(QWidget):
         side_title = CaptionLabel(self.tr("Validation suites"), self.sidebar)
         side_title.setStyleSheet(f"color: {palette.TEXT_SECONDARY}; font-weight: bold;")
         side_header.addWidget(side_title, 1)
+        self.sidebar_add_button = TransparentToolButton(FluentIcon.ADD, self.sidebar)
+        self.sidebar_add_button.setFixedSize(24, 24)
+        self.sidebar_add_button.setIconSize(QSize(13, 13))
+        self.sidebar_add_button.setToolTip(self.tr("Add benchmark / diagnostic"))
+        self.sidebar_add_button.setAccessibleName(self.tr("Add benchmark / diagnostic"))
+        self.sidebar_add_button.clicked.connect(
+            lambda: self.add_benchmark_menu.exec(
+                self.sidebar_add_button.mapToGlobal(self.sidebar_add_button.rect().bottomLeft())
+            )
+        )
+        side_header.addWidget(self.sidebar_add_button)
         self.new_suite_button = QPushButton(FluentIcon.ADD.icon(), self.tr("New suite"), self.sidebar)
         self.new_suite_button.clicked.connect(self.create_suite)
         side_header.addWidget(self.new_suite_button)
@@ -559,6 +589,16 @@ class ValidationWorkspace(QWidget):
         top_bar.addWidget(self.compact_view_picker)
         top_bar.addStretch()
         top_bar.addWidget(self.chart_tools)
+        self.inspector_toggle = TogglePushButton(
+            FluentIcon.INFO, self.tr("Metrics & verdict"), main
+        )
+        self.inspector_toggle.setToolTip(
+            self.tr("Show or hide the quantitative metrics & verdict inspector")
+        )
+        self.inspector_toggle.setAccessibleName(self.tr("Metrics & verdict"))
+        self.inspector_toggle.toggled.connect(self._on_inspector_toggled)
+        self.inspector_toggle.hide()
+        top_bar.addWidget(self.inspector_toggle)
         body.addLayout(top_bar)
         for button in self.view_picker.items.values():
             button.setFixedWidth(button.fontMetrics().horizontalAdvance(button.text()) + 26)
@@ -605,8 +645,77 @@ class ValidationWorkspace(QWidget):
         self.table_metric.setAccessibleName(self.tr("Comparison metric"))
         self.table_metric.currentIndexChanged.connect(self._render_workspace)
         matrix_header.addWidget(self.table_metric)
+        self.add_benchmark_button = DropDownPushButton(
+            FluentIcon.ADD, self.tr("Add benchmark / diagnostic"), matrix_card
+        )
+        self.add_benchmark_button.setMenu(self.add_benchmark_menu)
+        self.add_benchmark_button.setToolTip(
+            self.tr("Add a reference benchmark, error comparison, diagnostic, or sharing package")
+        )
+        self.add_benchmark_button.setAccessibleName(self.tr("Add benchmark / diagnostic"))
+        matrix_header.addWidget(self.add_benchmark_button)
         matrix_layout.addLayout(matrix_header)
-        matrix_layout.addWidget(self.item_table)
+        matrix_layout.addWidget(self.item_table, 1)
+
+        self.empty_suite_panel = QWidget(matrix_card)
+        self.empty_suite_panel.setObjectName("emptySuiteOnboarding")
+        empty_layout = QVBoxLayout(self.empty_suite_panel)
+        empty_layout.setContentsMargins(24, 32, 24, 32)
+        empty_layout.setSpacing(12)
+        empty_layout.addStretch(1)
+        empty_title = SubtitleLabel(
+            self.tr("No validation items in this suite yet"), self.empty_suite_panel
+        )
+        empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_layout.addWidget(empty_title)
+        empty_subtitle = CaptionLabel(
+            self.tr(
+                "Import a reference dataset, compare labelled E/F/V/MF errors, "
+                "create a reference-free diagnostic, or import a sharing package to get started."
+            ),
+            self.empty_suite_panel,
+        )
+        empty_subtitle.setWordWrap(True)
+        empty_subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_subtitle.setStyleSheet(f"color: {palette.TEXT_SECONDARY};")
+        empty_layout.addWidget(empty_subtitle)
+        empty_layout.addSpacing(6)
+        cta_box = QWidget(self.empty_suite_panel)
+        cta_grid = QGridLayout(cta_box)
+        cta_grid.setContentsMargins(0, 0, 0, 0)
+        cta_grid.setHorizontalSpacing(10)
+        cta_grid.setVerticalSpacing(10)
+        self.cta_import_reference = PrimaryPushButton(
+            FluentIcon.ADD, self.tr("Import Reference Dataset"), cta_box
+        )
+        self.cta_import_reference.clicked.connect(self.import_action.trigger)
+        self.cta_compare_efv = PushButton(
+            FluentIcon.ALIGNMENT, self.tr("Compare E/F/V/MF Errors"), cta_box
+        )
+        self.cta_compare_efv.clicked.connect(self.accuracy_action.trigger)
+        self.cta_new_diagnostic = PushButton(
+            FluentIcon.EDIT, self.tr("New Reference-Free Diagnostic"), cta_box
+        )
+        self.cta_new_diagnostic.clicked.connect(self.diagnostic_action.trigger)
+        self.cta_import_package = PushButton(
+            FluentIcon.DOWNLOAD, self.tr("Import Sharing Package"), cta_box
+        )
+        self.cta_import_package.clicked.connect(self.import_package_action.trigger)
+        cta_grid.addWidget(self.cta_import_reference, 0, 0)
+        cta_grid.addWidget(self.cta_compare_efv, 0, 1)
+        cta_grid.addWidget(self.cta_new_diagnostic, 1, 0)
+        cta_grid.addWidget(self.cta_import_package, 1, 1)
+        empty_layout.addWidget(cta_box, 0, Qt.AlignmentFlag.AlignHCenter)
+        empty_layout.addStretch(1)
+        self.empty_suite_panel.hide()
+        matrix_layout.addWidget(self.empty_suite_panel, 1)
+        for action in (
+            self.import_action,
+            self.accuracy_action,
+            self.diagnostic_action,
+            self.import_package_action,
+        ):
+            action.changed.connect(self._sync_onboarding_actions)
         self.matrix_card = matrix_card
         self.detail_scroll = QScrollArea(self)
         self.detail_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -626,6 +735,8 @@ class ValidationWorkspace(QWidget):
         self.manage_actions = {}
         for label, method in [
             ("Open details", self.open_selected_item),
+            ("Inspect in Dataset Display", self.inspect_selected_item),
+            ("Send to Make Dataset", self.send_selected_item_to_make_dataset),
             ("Rename in this suite…", self.rename_item),
             ("Move to topic…", self.move_items),
             ("Edit analysis version…", self.edit_item),
@@ -868,8 +979,14 @@ class ValidationWorkspace(QWidget):
     def save_diagnostic_plan(self) -> None:
         self._controller.save_diagnostic_plan()
 
-    def open_sampling(self, set_id: str):
-        return self._controller.open_sampling(set_id)
+    def open_sampling(self, set_id: str, frame_indices=None):
+        return self._controller.open_sampling(set_id, frame_indices=frame_indices)
+
+    def inspect_frames(self, set_id: str, frame_indices=None):
+        return self._controller.inspect_frames(set_id, frame_indices=frame_indices)
+
+    def send_frames_to_make_dataset(self, set_id: str, frame_indices=None):
+        return self._controller.send_frames_to_make_dataset(set_id, frame_indices=frame_indices)
 
     def save_current(self) -> None:
         self._controller.save_current()
@@ -1242,6 +1359,31 @@ class ValidationWorkspace(QWidget):
         self._controller.handle_event_filter(obj, event)
         return super().eventFilter(obj, event)
 
+    def _on_inspector_toggled(self, checked: bool) -> None:
+        if self._syncing_auto_inspector:
+            return
+        self._inspector_user_preference = bool(checked)
+        self.detail.set_inspector_expanded(bool(checked))
+        self._present_workspace()
+
+    def _sync_inspector_toggle(self, expanded: bool) -> None:
+        if not self._syncing_auto_inspector:
+            self._inspector_user_preference = bool(expanded)
+        if hasattr(self, "inspector_toggle"):
+            with QSignalBlocker(self.inspector_toggle):
+                self.inspector_toggle.setChecked(bool(expanded))
+
+    def _sync_onboarding_actions(self) -> None:
+        if not hasattr(self, "add_benchmark_button"):
+            return
+        can_add = self.import_action.isEnabled()
+        self.add_benchmark_button.setEnabled(can_add)
+        self.sidebar_add_button.setEnabled(can_add)
+        self.cta_import_reference.setEnabled(self.import_action.isEnabled())
+        self.cta_compare_efv.setEnabled(self.accuracy_action.isEnabled())
+        self.cta_new_diagnostic.setEnabled(self.diagnostic_action.isEnabled())
+        self.cta_import_package.setEnabled(self.import_package_action.isEnabled())
+
     def _present_workspace(self):
         if not hasattr(self, "edit_models"):
             return
@@ -1254,18 +1396,52 @@ class ValidationWorkspace(QWidget):
         has_items = self.sidebar_item_list.rowCount() > 0
         self.sidebar_item_list.setVisible(has_items)
         self.empty_items.setVisible(not has_items)
+        suite_empty = len(self._items) == 0
+        self.item_table.setVisible(not suite_empty)
+        self.empty_suite_panel.setVisible(suite_empty)
         self.edit_models.setText("+" if self.width() < 700 else "+  " + self.tr("Add models"))
         width = self.main_panel.width()
-        eos = (self.pages.currentWidget() is self.result_page and self.detail._groups
-               and uses_curve_chart(self.detail._groups[0][1]) and self.editor_scroll.isHidden())
-        self.chart_tools.setVisible(bool(eos))
+        on_result_item = bool(
+            self.pages.currentWidget() is self.result_page
+            and self.editor_scroll.isHidden()
+            and (self.detail._groups or (self.detail._args and self.detail._args[0]))
+        )
+        eos = bool(
+            on_result_item
+            and self.detail._groups
+            and uses_curve_chart(self.detail._groups[0][1])
+        )
+        self.chart_tools.setVisible(eos)
+        self.inspector_toggle.setVisible(on_result_item)
+        self.inspector_toggle.setText(self.tr("Metrics & verdict") if width >= 580 else "")
+        if on_result_item:
+            desired_inspector = (
+                self._inspector_user_preference
+                if self._inspector_user_preference is not None
+                else (len(self.comparison_curve_ids()) >= 2 and width >= 860)
+            )
+            self._syncing_auto_inspector = True
+            try:
+                self.detail.set_inspector_expanded(desired_inspector)
+                with QSignalBlocker(self.inspector_toggle):
+                    self.inspector_toggle.setChecked(bool(desired_inspector))
+            finally:
+                self._syncing_auto_inspector = False
         self.add_eos_groups.setText(self.tr("Comparison groups") if width >= 530 else "")
         candidates = [b for i, b in enumerate(self.plot_switches) if self._plot_switch_available(i)] if eos else []
         gap = self.chart_tools.layout().spacing()
-        basic = sum(w.sizeHint().width() + gap for w in (self.eos_grid_mode, self.eos_layout, self.add_eos_groups)
-                    if not w.isHidden()) if eos else 0
+        inspector_width = (self.inspector_toggle.sizeHint().width() + gap) if on_result_item else 0
+        basic = (
+            sum(
+                w.sizeHint().width() + gap
+                for w in (self.eos_grid_mode, self.eos_layout, self.add_eos_groups)
+                if not w.isHidden()
+            )
+            if eos
+            else 0
+        ) + inspector_width
         nav_width = self.view_picker.width()
-        compact = width < nav_width + basic + self.chart_options.sizeHint().width() + 32
+        compact = width < nav_width + basic + (self.chart_options.sizeHint().width() if eos else 0) + 32
         self.view_picker.setVisible(not compact)
         self.compact_view_picker.setVisible(compact)
         if eos:
@@ -1732,6 +1908,131 @@ class ValidationWorkspace(QWidget):
         self._present_workspace()
         self._show_gallery()
 
+    def _refresh_progressive_items(self, completed_set_ids: set[str]) -> None:
+        """Incrementally update completed scorecard rows, status badges, and active curves."""
+        if not self._workspace_ready or self._rendering or not completed_set_ids:
+            return
+        self._rendering = True
+        try:
+            items = self.visible_items()
+            items_by_id = {item["id"]: item for item in items}
+            models = self.comparison_curve_ids()
+            current = self._state.current_model_id
+            baseline = self._state.baseline_model_id
+            extra_models = [mid for mid in models if mid != current and mid is not None]
+            kinds = {item["protocol"] for item in items}
+            choose_metric = bool(
+                items and len(kinds) == 1 and presentation_for(items[0]["protocol"]).choose_table_metric
+            )
+            self.item_table.blockSignals(True)
+            self.sidebar_item_list.blockSignals(True)
+            for row in range(self.item_table.rowCount()):
+                name_item = self.item_table.item(row, 0)
+                if name_item is None:
+                    continue
+                set_id = name_item.data(Qt.ItemDataRole.UserRole)
+                if set_id not in completed_set_ids:
+                    continue
+                item = items_by_id.get(set_id)
+                if item is None:
+                    continue
+                protocol = protocol_for_set(item)
+                summary = item["summary"] or {}
+                metric = (
+                    protocol.metric(self.table_metric.currentData())
+                    if choose_metric and self.table_metric.currentData()
+                    else headline_metrics_for_set(item)[0]
+                )
+                display, cur_cell = self._headline_display_for_model(current, item, metric)
+                state = self._cell_status(current, set_id)
+                status_label = (
+                    self.tr("Update needed")
+                    if state.get("previous_version")
+                    else self._status_text(state["status"])
+                )
+                metric_item = self.item_table.item(row, 5)
+                if metric_item is not None:
+                    metric_item.setText(str(display))
+                    tooltip = (
+                        "\n".join(translate_runtime_message(w) for w in summary.get("warnings", [])) or str(display)
+                        if display == "—" and cur_cell and cur_cell["status"] == "succeeded"
+                        else str(display)
+                    )
+                    metric_item.setToolTip(tooltip)
+                    if cur_cell and cur_cell.get("verdict") in ("better", "worse"):
+                        metric_item.setForeground(
+                            QColor(palette.PLOT_SHOW if cur_cell["verdict"] == "better" else palette.PLOT_REJECT)
+                        )
+                    else:
+                        metric_item.setData(Qt.ItemDataRole.ForegroundRole, None)
+                status_item = self.item_table.item(row, 6)
+                if status_item is not None:
+                    status_item.setText(status_label)
+                    status_item.setToolTip(status_label)
+                for extra_idx, mid in enumerate(extra_models):
+                    col_idx = 7 + extra_idx
+                    if col_idx >= self.check_column:
+                        break
+                    extra_display, extra_cell = self._headline_display_for_model(mid, item, metric)
+                    extra_item = self.item_table.item(row, col_idx)
+                    if extra_item is not None:
+                        extra_item.setText(str(extra_display))
+                        extra_item.setToolTip(str(extra_display))
+                        if extra_cell and extra_cell.get("verdict") in ("better", "worse"):
+                            extra_item.setForeground(
+                                QColor(
+                                    palette.PLOT_SHOW
+                                    if extra_cell["verdict"] == "better"
+                                    else palette.PLOT_REJECT
+                                )
+                            )
+                        else:
+                            extra_item.setData(Qt.ItemDataRole.ForegroundRole, None)
+                nav_item = self.sidebar_item_list.item(row, 0)
+                if nav_item is not None:
+                    data = nav_item.data(Qt.ItemDataRole.UserRole + 1)
+                    if data:
+                        subtitle, badge, _, _, _ = data
+                        status = status_label if current is not None else ""
+                        ink, fill = palette.TEXT_SECONDARY, palette.SURFACE_SUBTLE
+                        if state["status"] == "succeeded":
+                            ink, fill = palette.SUCCESS, palette.SUCCESS_SOFT
+                        elif state["status"] == "failed":
+                            ink, fill = palette.DANGER, palette.DANGER_SOFT
+                        elif state["status"] == "unsupported":
+                            ink, fill = palette.WARNING_STRONG, palette.WARNING_SOFT
+                        nav_item.setData(Qt.ItemDataRole.UserRole + 1, (subtitle, badge, status, ink, fill))
+                        nav_item.setData(
+                            Qt.ItemDataRole.AccessibleDescriptionRole,
+                            f"{subtitle} · {badge} · {status}",
+                        )
+                        tip = (
+                            f"{item['name']}\n{subtitle} · {self.tr('Current model')}: {status}"
+                            if status
+                            else item["name"]
+                        )
+                        nav_item.setToolTip(
+                            tip + "\n" + self.tr("Double-click to evaluate missing or failed models for this item.")
+                        )
+            self.sidebar_item_list.viewport().update()
+            self.item_table.viewport().update()
+        finally:
+            self.sidebar_item_list.blockSignals(False)
+            self.item_table.blockSignals(False)
+            self._rendering = False
+        self._update_header(self._state.baseline_model_id)
+        self.gallery.invalidate()
+        if self.pages.currentWidget() is self.gallery:
+            self._show_gallery()
+        if self._focused_reference in completed_set_ids:
+            self._detail_dirty = True
+            if (
+                self.pages.currentWidget() is self.result_page
+                and self.editor_scroll.isHidden()
+                and self._state.curves_expanded
+            ):
+                self._update_detail()
+
     def _status_text(self, status):
         return {
             "missing": self.tr("Not run"),
@@ -1933,6 +2234,7 @@ class ValidationWorkspace(QWidget):
         if self._workspace_ready:
             if self._focused_reference and self.detail._args[0] and group_rows is None:
                 self.detail.title_label.setText(self.detail._args[0]["name"])
+            self._present_workspace()
 
     def open_scorecard(self, suite_id, model_id=None, *, draft=None, expected_hash=None):
         self._controller.open_scorecard(
@@ -1980,6 +2282,7 @@ class ValidationWorkspace(QWidget):
         self.new_suite_button.setEnabled(idle)
         for widget in (self.new_topic_button, self.existing_button, self.organize_button):
             widget.setEnabled(idle and saved)
+        self._sync_onboarding_actions()
         self._management_state()
 
     def _item_menu(self, table, pos):
@@ -2020,10 +2323,19 @@ class ValidationWorkspace(QWidget):
             action.setEnabled(
                 idle
                 and count > 0
-                and (name == "Open details" or saved)
+                and (
+                    name in ("Open details", "Inspect in Dataset Display", "Send to Make Dataset")
+                    or saved
+                )
                 and (
                     count == 1
-                    if name in ("Open details", "Rename in this suite…", "Edit analysis version…")
+                    if name in (
+                        "Open details",
+                        "Inspect in Dataset Display",
+                        "Send to Make Dataset",
+                        "Rename in this suite…",
+                        "Edit analysis version…",
+                    )
                     else True
                 )
             )
@@ -2090,6 +2402,16 @@ class ValidationWorkspace(QWidget):
         ids = self._management_ids()
         if len(ids) == 1:
             self.open_item(ids[0])
+
+    def inspect_selected_item(self):
+        ids = self._management_ids()
+        if len(ids) == 1:
+            self.inspect_frames(ids[0])
+
+    def send_selected_item_to_make_dataset(self):
+        ids = self._management_ids()
+        if len(ids) == 1:
+            self.open_sampling(ids[0])
 
     def rename_item(self):
         ids = self._management_ids()

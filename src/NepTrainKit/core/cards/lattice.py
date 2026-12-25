@@ -344,7 +344,7 @@ class CellStrainOperation(StructureOperation):
 class CellScalingParams:
     """Parameters for random lattice scaling perturbations."""
 
-    engine_type: int = 1
+    engine_type: Literal[0, 1] = 1
     max_scaling: float = 0.04
     max_num: int = 50
     perturb_angle: bool = True
@@ -633,7 +633,7 @@ class ShearAngleOperation(StructureOperation):
 class PerturbParams:
     """Parameters for random atomic perturbations."""
 
-    engine_type: int = 1
+    engine_type: Literal[0, 1] = 1
     max_distance: float = 0.25
     max_num: int = 50
     identify_organic: bool = False

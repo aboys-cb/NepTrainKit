@@ -17,6 +17,7 @@ import collections.abc
 import itertools
 import json
 import math
+import re
 import types
 import typing
 from collections.abc import Callable
@@ -30,6 +31,7 @@ __all__ = [
     "LEGACY_MIGRATION_REGISTRY",
     "LegacyMigrationSpec",
     "UnsupportedCardFormatError",
+    "extract_literal_choices",
     "get_params_bounds_metadata",
     "get_params_choices_metadata",
     "has_legacy_migration",
@@ -56,23 +58,136 @@ _LEGACY_SWEEP_ORDERS = {
     "Quaternary+Quinary": "4,5",
     "Binary+Ternary+Quaternary+Quinary": "2,3,4,5",
 }
+_SWEEP_METHODS = {
+    "grid": "Grid",
+    "sobol": "Sobol",
+}
+_SWEEP_BUDGET_MODES = {
+    "equal+reflow": "Equal+Reflow",
+    "balance component counts": "Equal+Reflow",
+    "capacity-weighted": "Capacity-weighted",
+    "favor larger composition spaces": "Capacity-weighted",
+    "equal (legacy)": "Equal (legacy)",
+    "legacy equal split": "Equal (legacy)",
+}
+_ORDERED_PROTOTYPE_CANONICAL = {
+    "A1": "A1/fcc",
+    "FCC": "A1/fcc",
+    "A1FCC": "A1/fcc",
+    "A2": "A2/bcc",
+    "BCC": "A2/bcc",
+    "A2BCC": "A2/bcc",
+    "A3": "A3/hcp",
+    "HCP": "A3/hcp",
+    "A3HCP": "A3/hcp",
+    "L12": "L12/A3B",
+    "L12A3B": "L12/A3B",
+    "A3B": "L12/A3B",
+    "B2": "B2/AB",
+    "B2AB": "B2/AB",
+    "L10": "L10/AB",
+    "L10AB": "L10/AB",
+}
 _MAGNETIC_ORDER_FORMATS = {
     "collinear": "collinear",
-    "Collinear (scalar)": "collinear",
+    "collinear (scalar)": "collinear",
     "noncollinear": "noncollinear",
-    "Non-collinear (vector)": "noncollinear",
+    "non-collinear (vector)": "noncollinear",
 }
 _MAGNETIC_ORDER_AFM_MODES = {
     "k_vector": "k_vector",
     "k-vector": "k_vector",
     "group_ab": "group_ab",
-    "group A/B": "group_ab",
+    "group a/b": "group_ab",
 }
-_MAGNETIC_ORDER_PM_DIRECTIONS = frozenset({"sphere", "cone", "plane", "axis"})
+_SET_MAGMOM_FORMATS = {
+    "collinear": "Collinear (scalar)",
+    "collinear (scalar)": "Collinear (scalar)",
+    "noncollinear": "Non-collinear (vector)",
+    "non-collinear (vector)": "Non-collinear (vector)",
+}
+_SET_MAGMOM_SOURCES = {
+    "existing initial magmoms": "Existing initial magmoms",
+    "map/default magnitude": "Map/default magnitude",
+    "constant magnitude": "Constant magnitude",
+}
+_SMALL_ANGLE_BOND_FILTER_MODES = {
+    "any": "Any",
+    "near axis": "Near axis",
+    "near plane": "Near plane",
+    "in plane (normal)": "Near plane",
+}
+_CORRELATED_SPIN_KERNELS = {
+    "exponential": "exponential",
+    "exp": "exponential",
+    "squared_exponential": "squared_exponential",
+    "squared exponential": "squared_exponential",
+    "squared-exponential": "squared_exponential",
+    "squared": "squared_exponential",
+    "gaussian": "squared_exponential",
+}
 _CELL_STRAIN_NAMED_MODES = frozenset({"isotropic", "uniaxial", "biaxial", "triaxial"})
-_FPS_BACKENDS = frozenset({"auto", "cpu", "cuda"})
-_FPS_STRATEGIES = frozenset({"global", "element_set", "physics"})
+_FPS_BACKENDS = {"auto": "auto", "cpu": "cpu", "cuda": "cuda"}
+_FPS_STRATEGIES = {
+    "global": "global",
+    "element_set": "element_set",
+    "physics": "physics",
+}
 _GRADIENT_AXES = {"x": "a", "y": "b", "z": "c", "a": "a", "b": "b", "c": "c"}
+_GRADIENT_TARGET_MODES = {"all": "all", "listed": "listed"}
+_INTERFACE_AXES = {"auto": "auto", "a": "a", "b": "b", "c": "c"}
+_INTERFACE_MODES = {"fixed": "fixed", "gradient": "gradient"}
+_INTERFACE_PAIR_SELECTIONS = {"all": "all", "selected": "selected"}
+_INTERFACE_PAIR_DISTRIBUTIONS = {"random": "random", "equal": "equal"}
+_VACANCY_COUNT_MODES = {"fixed": "fixed", "random": "random"}
+_GSFE_UNITS = {
+    "fraction_of_vector": "fraction_of_vector",
+    "angstrom": "angstrom",
+}
+_GSFE_CUT_MODES = {
+    "middle": "middle",
+    "fractional": "fractional",
+    "layer_index": "layer_index",
+}
+_LOCAL_SOLVATION_SAMPLING_MODES = {
+    "auto": "auto",
+    "general": "general",
+    "water": "water",
+    "ion-water": "ion-water",
+    "loose": "loose",
+    "dense": "dense",
+}
+_LOCAL_SOLVATION_CENTER_MODES = {
+    "all": "all",
+    "elements": "elements",
+    "indices": "indices",
+    "z_range": "z_range",
+}
+_SOLVENT_BOX_COUNT_MODES = {"fixed": "fixed", "density": "density"}
+_SOLVENT_BOX_SAMPLING_MODES = {
+    "auto": "auto",
+    "general": "general",
+    "water": "water",
+    "loose": "loose",
+    "dense": "dense",
+}
+_ORGANIC_PBC_MODES = {"auto": "auto", "yes": "yes", "no": "no"}
+_PACKING_COMPOSITION_MODES = {"input": "input", "manual": "manual"}
+_CRYSTAL_LATTICES = {"fcc": "fcc", "bcc": "bcc", "hcp": "hcp", "fcc111": "fcc111"}
+_BAIN_AXES = {"a": "a", "b": "b", "c": "c"}
+
+
+def _normalize_str_alias(
+    data: dict[str, Any],
+    key: str,
+    mapping: dict[str, str],
+) -> None:
+    raw = data.get(key)
+    if not isinstance(raw, str):
+        return
+    mapped = mapping.get(raw.strip().lower())
+    if mapped is not None:
+        data[key] = mapped
 
 
 class UnsupportedCardFormatError(CardOperationError):
@@ -332,70 +447,79 @@ def _migrate_cell_strain_flat(raw: dict[str, Any]) -> tuple[dict[str, Any], tupl
     )
 
 
+def _migrate_fps_filter_params(raw: dict[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]:
+    data = dict(raw)
+    _normalize_str_alias(data, "backend", _FPS_BACKENDS)
+    _normalize_str_alias(data, "strategy", _FPS_STRATEGIES)
+    return data, ()
+
+
 def _migrate_fps_filter_flat(raw: dict[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]:
     from NepTrainKit.paths import BUNDLED_NEP89_TOKEN
 
-    return (
-        {
-            "nep_path": raw.get("nep_path", BUNDLED_NEP89_TOKEN),
-            "n_samples": _legacy_scalar(
-                raw["n_samples"] if "n_samples" in raw else raw.get("num_condition", [100]),
-                100,
-                field_name="num_condition",
-            ),
-            "min_distance": _legacy_scalar(
-                raw["min_distance"]
-                if "min_distance" in raw
-                else raw.get("min_distance_condition", [0.01]),
-                0.01,
-                field_name="min_distance_condition",
-            ),
-            "backend": raw.get("backend", "auto"),
-            "chunk_max_atoms": _legacy_scalar(
-                raw.get("chunk_max_atoms", 100000),
-                100000,
-                field_name="chunk_max_atoms",
-            ),
-            "strategy": raw.get("strategy", "global"),
-            "existing_dataset_path": raw.get("existing_dataset_path", ""),
-        },
-        (),
-    )
+    migrated = {
+        "nep_path": raw.get("nep_path", BUNDLED_NEP89_TOKEN),
+        "n_samples": _legacy_scalar(
+            raw["n_samples"] if "n_samples" in raw else raw.get("num_condition", [100]),
+            100,
+            field_name="num_condition",
+        ),
+        "min_distance": _legacy_scalar(
+            raw["min_distance"]
+            if "min_distance" in raw
+            else raw.get("min_distance_condition", [0.01]),
+            0.01,
+            field_name="min_distance_condition",
+        ),
+        "backend": raw.get("backend", "auto"),
+        "chunk_max_atoms": _legacy_scalar(
+            raw.get("chunk_max_atoms", 100000),
+            100000,
+            field_name="chunk_max_atoms",
+        ),
+        "strategy": raw.get("strategy", "global"),
+        "existing_dataset_path": raw.get("existing_dataset_path", ""),
+    }
+    return _migrate_fps_filter_params(migrated)
+
+
+def _migrate_vacancy_defect_params(raw: dict[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]:
+    data = dict(raw)
+    _normalize_str_alias(data, "count_mode", _VACANCY_COUNT_MODES)
+    return data, ()
 
 
 def _migrate_vacancy_defect_flat(raw: dict[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]:
     if "concentration_radio_button" in raw:
         _strict_bool(raw["concentration_radio_button"], "concentration_radio_button")
-    return (
-        {
-            "engine_type": _legacy_scalar(raw.get("engine_type", 1), 1, field_name="engine_type"),
-            "num_condition": _legacy_scalar(
-                raw.get("num_condition", 1),
-                1,
-                field_name="num_condition",
-            ),
-            "use_num": _strict_bool(
-                raw["use_num"] if "use_num" in raw else raw.get("num_radio_button", True),
-                "num_radio_button",
-            ),
-            "concentration_condition": _legacy_scalar(
-                raw.get("concentration_condition", 0.01),
-                0.01,
-                field_name="concentration_condition",
-            ),
-            "count_mode": raw.get("count_mode", "random"),
-            "max_structures": _legacy_scalar(
-                raw["max_structures"]
-                if "max_structures" in raw
-                else raw.get("max_atoms_condition", 1),
-                1,
-                field_name="max_atoms_condition",
-            ),
-            "use_seed": _strict_bool(raw.get("use_seed", False), "use_seed"),
-            "seed": _legacy_scalar(raw.get("seed", 0), 0, field_name="seed"),
-        },
-        (),
-    )
+    migrated = {
+        "engine_type": _legacy_scalar(raw.get("engine_type", 1), 1, field_name="engine_type"),
+        "num_condition": _legacy_scalar(
+            raw.get("num_condition", 1),
+            1,
+            field_name="num_condition",
+        ),
+        "use_num": _strict_bool(
+            raw["use_num"] if "use_num" in raw else raw.get("num_radio_button", True),
+            "num_radio_button",
+        ),
+        "concentration_condition": _legacy_scalar(
+            raw.get("concentration_condition", 0.01),
+            0.01,
+            field_name="concentration_condition",
+        ),
+        "count_mode": raw.get("count_mode", "random"),
+        "max_structures": _legacy_scalar(
+            raw["max_structures"]
+            if "max_structures" in raw
+            else raw.get("max_atoms_condition", 1),
+            1,
+            field_name="max_atoms_condition",
+        ),
+        "use_seed": _strict_bool(raw.get("use_seed", False), "use_seed"),
+        "seed": _legacy_scalar(raw.get("seed", 0), 0, field_name="seed"),
+    }
+    return _migrate_vacancy_defect_params(migrated)
 
 
 def _migrate_random_vacancy_flat(raw: dict[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]:
@@ -463,14 +587,10 @@ def _migrate_random_slab(raw: dict[str, Any], *, flat: bool) -> tuple[dict[str, 
 
 def _migrate_magnetic_order_params(raw: dict[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]:
     data = dict(raw)
-    if "format" in data and isinstance(data["format"], str):
-        mapped = _MAGNETIC_ORDER_FORMATS.get(data["format"].strip())
-        if mapped is not None:
-            data["format"] = mapped
-    if "afm_mode" in data and isinstance(data["afm_mode"], str):
-        mapped = _MAGNETIC_ORDER_AFM_MODES.get(data["afm_mode"].strip())
-        if mapped is not None:
-            data["afm_mode"] = mapped
+    _normalize_str_alias(data, "format", _MAGNETIC_ORDER_FORMATS)
+    _normalize_str_alias(data, "afm_mode", _MAGNETIC_ORDER_AFM_MODES)
+    if "afm_kvec" in data and isinstance(data["afm_kvec"], str):
+        data["afm_kvec"] = data["afm_kvec"].strip()
     if "pm_direction" in data and isinstance(data["pm_direction"], str):
         data["pm_direction"] = data["pm_direction"].strip().lower()
     return data, ()
@@ -593,6 +713,8 @@ def _migrate_composition_sweep_params(raw: dict[str, Any]) -> tuple[dict[str, An
         mapped = _LEGACY_SWEEP_ORDERS.get(data["order"].strip())
         if mapped is not None:
             data["order"] = mapped
+    _normalize_str_alias(data, "method", _SWEEP_METHODS)
+    _normalize_str_alias(data, "budget_mode", _SWEEP_BUDGET_MODES)
     return data, ()
 
 
@@ -689,75 +811,88 @@ def _migrate_magmom_rotation_flat(raw: dict[str, Any]) -> tuple[dict[str, Any], 
     )
 
 
+def _migrate_set_magnetic_moments_params(
+    raw: dict[str, Any],
+) -> tuple[dict[str, Any], tuple[str, ...]]:
+    data = dict(raw)
+    _normalize_str_alias(data, "source", _SET_MAGMOM_SOURCES)
+    _normalize_str_alias(data, "format", _SET_MAGMOM_FORMATS)
+    return data, ()
+
+
 def _migrate_set_magnetic_moments_flat(raw: dict[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]:
-    return (
-        {
-            "source": raw.get("source", "Map/default magnitude"),
-            "format": raw.get("format", "Non-collinear (vector)"),
-            "axis": raw.get("axis", [0.0, 0.0, 1.0]),
-            "magmom_map": raw.get("magmom_map", ""),
-            "use_element_dirs": _strict_bool(raw.get("use_element_dirs", False), "use_element_dirs"),
-            "default_moment": _legacy_scalar(
-                raw.get("default_moment", [0.0]),
-                0.0,
-                field_name="default_moment",
-            ),
-            "constant_moment": _legacy_scalar(
-                raw.get("constant_moment", [2.0]),
-                2.0,
-                field_name="constant_moment",
-            ),
-            "lift_scalar": _strict_bool(raw.get("lift_scalar", True), "lift_scalar"),
-            "apply_elements": raw.get("apply_elements", ""),
-        },
-        (),
-    )
+    migrated = {
+        "source": raw.get("source", "Map/default magnitude"),
+        "format": raw.get("format", "Non-collinear (vector)"),
+        "axis": raw.get("axis", [0.0, 0.0, 1.0]),
+        "magmom_map": raw.get("magmom_map", ""),
+        "use_element_dirs": _strict_bool(raw.get("use_element_dirs", False), "use_element_dirs"),
+        "default_moment": _legacy_scalar(
+            raw.get("default_moment", [0.0]),
+            0.0,
+            field_name="default_moment",
+        ),
+        "constant_moment": _legacy_scalar(
+            raw.get("constant_moment", [2.0]),
+            2.0,
+            field_name="constant_moment",
+        ),
+        "lift_scalar": _strict_bool(raw.get("lift_scalar", True), "lift_scalar"),
+        "apply_elements": raw.get("apply_elements", ""),
+    }
+    return _migrate_set_magnetic_moments_params(migrated)
+
+
+def _migrate_small_angle_spin_tilt_params(
+    raw: dict[str, Any],
+) -> tuple[dict[str, Any], tuple[str, ...]]:
+    data = dict(raw)
+    _normalize_str_alias(data, "bond_filter_mode", _SMALL_ANGLE_BOND_FILTER_MODES)
+    return data, ()
 
 
 def _migrate_small_angle_spin_tilt_flat(raw: dict[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]:
-    return (
-        {
-            "canting_mode": raw.get("canting_mode", "Single-spin tilt"),
-            "target_mode": raw.get("target_mode", "First eligible atom"),
-            "target_indices": raw.get("target_indices", ""),
-            "pair_left_indices": raw.get("pair_left_indices", ""),
-            "pair_right_indices": raw.get("pair_right_indices", ""),
-            "pair_source": raw.get("pair_source", "Manual indices"),
-            "pair_shell": _legacy_scalar(raw.get("pair_shell", [1]), 1, field_name="pair_shell"),
-            "pair_shell_tolerance": _legacy_scalar(
-                raw.get("pair_shell_tolerance", [0.05]),
-                0.05,
-                field_name="pair_shell_tolerance",
-            ),
-            "pair_element_filter": raw.get("pair_element_filter", ""),
-            "pair_group_filter": raw.get("pair_group_filter", ""),
-            "bond_filter_mode": raw.get("bond_filter_mode", "Any"),
-            "bond_filter_axis": raw.get("bond_filter_axis", [0.0, 0.0, 1.0]),
-            "bond_filter_tolerance": _legacy_scalar(
-                raw.get("bond_filter_tolerance", [20.0]),
-                20.0,
-                field_name="bond_filter_tolerance",
-            ),
-            "group_a": raw.get("group_a", "A"),
-            "group_b": raw.get("group_b", "B"),
-            "angle_list": raw.get("angle_list", "1,2,5,10"),
-            "tilt_signs": raw.get("tilt_signs", "Positive only"),
-            "include_reference": _strict_bool(raw.get("include_reference", True), "include_reference"),
-            "magnitude_source": raw.get("magnitude_source", "Existing initial magmoms"),
-            "magmom_map": raw.get("magmom_map", ""),
-            "default_moment": _legacy_scalar(
-                raw.get("default_moment", [0.0]),
-                0.0,
-                field_name="default_moment",
-            ),
-            "lift_scalar": _strict_bool(raw.get("lift_scalar", True), "lift_scalar"),
-            "axis": raw.get("axis", [0.0, 0.0, 1.0]),
-            "reference_direction": raw.get("reference_direction", [1.0, 0.0, 0.0]),
-            "apply_elements": raw.get("apply_elements", ""),
-            "max_outputs": _legacy_scalar(raw.get("max_outputs", [100]), 100, field_name="max_outputs"),
-        },
-        (),
-    )
+    migrated = {
+        "canting_mode": raw.get("canting_mode", "Single-spin tilt"),
+        "target_mode": raw.get("target_mode", "First eligible atom"),
+        "target_indices": raw.get("target_indices", ""),
+        "pair_left_indices": raw.get("pair_left_indices", ""),
+        "pair_right_indices": raw.get("pair_right_indices", ""),
+        "pair_source": raw.get("pair_source", "Manual indices"),
+        "pair_shell": _legacy_scalar(raw.get("pair_shell", [1]), 1, field_name="pair_shell"),
+        "pair_shell_tolerance": _legacy_scalar(
+            raw.get("pair_shell_tolerance", [0.05]),
+            0.05,
+            field_name="pair_shell_tolerance",
+        ),
+        "pair_element_filter": raw.get("pair_element_filter", ""),
+        "pair_group_filter": raw.get("pair_group_filter", ""),
+        "bond_filter_mode": raw.get("bond_filter_mode", "Any"),
+        "bond_filter_axis": raw.get("bond_filter_axis", [0.0, 0.0, 1.0]),
+        "bond_filter_tolerance": _legacy_scalar(
+            raw.get("bond_filter_tolerance", [20.0]),
+            20.0,
+            field_name="bond_filter_tolerance",
+        ),
+        "group_a": raw.get("group_a", "A"),
+        "group_b": raw.get("group_b", "B"),
+        "angle_list": raw.get("angle_list", "1,2,5,10"),
+        "tilt_signs": raw.get("tilt_signs", "Positive only"),
+        "include_reference": _strict_bool(raw.get("include_reference", True), "include_reference"),
+        "magnitude_source": raw.get("magnitude_source", "Existing initial magmoms"),
+        "magmom_map": raw.get("magmom_map", ""),
+        "default_moment": _legacy_scalar(
+            raw.get("default_moment", [0.0]),
+            0.0,
+            field_name="default_moment",
+        ),
+        "lift_scalar": _strict_bool(raw.get("lift_scalar", True), "lift_scalar"),
+        "axis": raw.get("axis", [0.0, 0.0, 1.0]),
+        "reference_direction": raw.get("reference_direction", [1.0, 0.0, 0.0]),
+        "apply_elements": raw.get("apply_elements", ""),
+        "max_outputs": _legacy_scalar(raw.get("max_outputs", [100]), 100, field_name="max_outputs"),
+    }
+    return _migrate_small_angle_spin_tilt_params(migrated)
 
 
 def _migrate_spin_spiral_flat(raw: dict[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]:
@@ -858,82 +993,86 @@ def _migrate_vibration_flat(raw: dict[str, Any]) -> tuple[dict[str, Any], tuple[
     )
 
 
+def _migrate_organic_mol_params(raw: dict[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]:
+    data = dict(raw)
+    _normalize_str_alias(data, "pbc_mode", _ORGANIC_PBC_MODES)
+    return data, ()
+
+
 def _migrate_organic_mol_flat(raw: dict[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]:
-    return (
-        {
-            "perturb_per_frame": _legacy_scalar(
-                raw.get("perturb_per_frame", [20]),
-                20,
-                field_name="perturb_per_frame",
-            ),
-            "torsion_range_deg": raw.get("torsion_range_deg", [-60.0, 60.0]),
-            "max_torsions_per_conf": _legacy_scalar(
-                raw.get("max_torsions_per_conf", [1]),
-                1,
-                field_name="max_torsions_per_conf",
-            ),
-            "gaussian_sigma": _legacy_scalar(
-                raw.get("gaussian_sigma", [0.01]),
-                0.01,
-                field_name="gaussian_sigma",
-            ),
-            "pbc_mode": raw.get("pbc_mode", "auto"),
-            "local_cutoff": _legacy_scalar(
-                raw.get("local_cutoff", [200]),
-                200,
-                field_name="local_cutoff",
-            ),
-            "local_subtree": _legacy_scalar(
-                raw.get("local_subtree", [100]),
-                100,
-                field_name="local_subtree",
-            ),
-            "bond_detect_factor": _legacy_scalar(
-                raw.get("bond_detect_factor", [1.15]),
-                1.15,
-                field_name="bond_detect_factor",
-            ),
-            "bond_keep_min_factor": _legacy_scalar(
-                raw.get("bond_keep_min_factor", [0.60]),
-                0.60,
-                field_name="bond_keep_min_factor",
-            ),
-            "bond_keep_max_factor": _legacy_scalar(
-                raw.get("bond_keep_max_factor", [1.15]),
-                1.15,
-                field_name="bond_keep_max_factor",
-            ),
-            "bond_keep_max_enable": _strict_bool(
-                raw.get("bond_keep_max_enable", False),
-                "bond_keep_max_enable",
-            ),
-            "nonbond_min_factor": _legacy_scalar(
-                raw.get("nonbond_min_factor", [0.80]),
-                0.80,
-                field_name="nonbond_min_factor",
-            ),
-            "max_retries": _legacy_scalar(raw.get("max_retries", [12]), 12, field_name="max_retries"),
-            "mult_bond_factor": _legacy_scalar(
-                raw.get("mult_bond_factor", [0.87]),
-                0.87,
-                field_name="mult_bond_factor",
-            ),
-            "nonpbc_box_size": _legacy_scalar(
-                raw.get("nonpbc_box_size", [100.0]),
-                100.0,
-                field_name="nonpbc_box_size",
-            ),
-            "bo_c_const": _legacy_scalar(raw.get("bo_c_const", [0.3]), 0.3, field_name="bo_c_const"),
-            "bo_threshold": _legacy_scalar(
-                raw.get("bo_threshold", [0.2]),
-                0.2,
-                field_name="bo_threshold",
-            ),
-            "use_seed": _strict_bool(raw.get("use_seed", False), "use_seed"),
-            "seed": _legacy_scalar(raw.get("seed", [0]), 0, field_name="seed"),
-        },
-        (),
-    )
+    migrated = {
+        "perturb_per_frame": _legacy_scalar(
+            raw.get("perturb_per_frame", [20]),
+            20,
+            field_name="perturb_per_frame",
+        ),
+        "torsion_range_deg": raw.get("torsion_range_deg", [-60.0, 60.0]),
+        "max_torsions_per_conf": _legacy_scalar(
+            raw.get("max_torsions_per_conf", [1]),
+            1,
+            field_name="max_torsions_per_conf",
+        ),
+        "gaussian_sigma": _legacy_scalar(
+            raw.get("gaussian_sigma", [0.01]),
+            0.01,
+            field_name="gaussian_sigma",
+        ),
+        "pbc_mode": raw.get("pbc_mode", "auto"),
+        "local_cutoff": _legacy_scalar(
+            raw.get("local_cutoff", [200]),
+            200,
+            field_name="local_cutoff",
+        ),
+        "local_subtree": _legacy_scalar(
+            raw.get("local_subtree", [100]),
+            100,
+            field_name="local_subtree",
+        ),
+        "bond_detect_factor": _legacy_scalar(
+            raw.get("bond_detect_factor", [1.15]),
+            1.15,
+            field_name="bond_detect_factor",
+        ),
+        "bond_keep_min_factor": _legacy_scalar(
+            raw.get("bond_keep_min_factor", [0.60]),
+            0.60,
+            field_name="bond_keep_min_factor",
+        ),
+        "bond_keep_max_factor": _legacy_scalar(
+            raw.get("bond_keep_max_factor", [1.15]),
+            1.15,
+            field_name="bond_keep_max_factor",
+        ),
+        "bond_keep_max_enable": _strict_bool(
+            raw.get("bond_keep_max_enable", False),
+            "bond_keep_max_enable",
+        ),
+        "nonbond_min_factor": _legacy_scalar(
+            raw.get("nonbond_min_factor", [0.80]),
+            0.80,
+            field_name="nonbond_min_factor",
+        ),
+        "max_retries": _legacy_scalar(raw.get("max_retries", [12]), 12, field_name="max_retries"),
+        "mult_bond_factor": _legacy_scalar(
+            raw.get("mult_bond_factor", [0.87]),
+            0.87,
+            field_name="mult_bond_factor",
+        ),
+        "nonpbc_box_size": _legacy_scalar(
+            raw.get("nonpbc_box_size", [100.0]),
+            100.0,
+            field_name="nonpbc_box_size",
+        ),
+        "bo_c_const": _legacy_scalar(raw.get("bo_c_const", [0.3]), 0.3, field_name="bo_c_const"),
+        "bo_threshold": _legacy_scalar(
+            raw.get("bo_threshold", [0.2]),
+            0.2,
+            field_name="bo_threshold",
+        ),
+        "use_seed": _strict_bool(raw.get("use_seed", False), "use_seed"),
+        "seed": _legacy_scalar(raw.get("seed", [0]), 0, field_name="seed"),
+    }
+    return _migrate_organic_mol_params(migrated)
 
 
 def _migrate_crystal_prototype_params(raw: dict[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]:
@@ -947,6 +1086,7 @@ def _migrate_crystal_prototype_params(raw: dict[str, Any]) -> tuple[dict[str, An
             "CrystalPrototypeBuilderCard ignored removed expansion settings "
             "(auto_supercell/max_atoms/rep); add a SuperCellCard after it instead."
         )
+    _normalize_str_alias(data, "lattice", _CRYSTAL_LATTICES)
     return data, tuple(warnings)
 
 
@@ -957,16 +1097,15 @@ def _migrate_crystal_prototype_flat(raw: dict[str, Any]) -> tuple[dict[str, Any]
             "CrystalPrototypeBuilderCard ignored removed expansion settings "
             "(auto_supercell/max_atoms/rep); add a SuperCellCard after it instead."
         )
-    return (
-        {
-            "lattice": raw.get("lattice", "fcc"),
-            "element": raw.get("element", "Cu"),
-            "a_range": raw.get("a_range", [3.6, 3.6, 0.1]),
-            "covera": _legacy_scalar(raw.get("covera", [1.633]), 1.633, field_name="covera"),
-            "max_outputs": _legacy_scalar(raw.get("max_outputs", [200]), 200, field_name="max_outputs"),
-        },
-        tuple(warnings),
-    )
+    migrated = {
+        "lattice": raw.get("lattice", "fcc"),
+        "element": raw.get("element", "Cu"),
+        "a_range": raw.get("a_range", [3.6, 3.6, 0.1]),
+        "covera": _legacy_scalar(raw.get("covera", [1.633]), 1.633, field_name="covera"),
+        "max_outputs": _legacy_scalar(raw.get("max_outputs", [200]), 200, field_name="max_outputs"),
+    }
+    _normalize_str_alias(migrated, "lattice", _CRYSTAL_LATTICES)
+    return migrated, tuple(warnings)
 
 
 def _migrate_ordered_alloy_params(raw: dict[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]:
@@ -980,6 +1119,11 @@ def _migrate_ordered_alloy_params(raw: dict[str, Any]) -> tuple[dict[str, Any], 
             "OrderedAlloyPrototypeCard ignored removed expansion settings "
             "(auto_supercell/max_atoms/rep); add a SuperCellCard after it instead."
         )
+    if "prototype" in data and isinstance(data["prototype"], str):
+        token = re.sub(r"[^A-Za-z0-9]", "", data["prototype"]).upper()
+        mapped = _ORDERED_PROTOTYPE_CANONICAL.get(token)
+        if mapped is not None:
+            data["prototype"] = mapped
     return data, tuple(warnings)
 
 
@@ -991,6 +1135,8 @@ def _migrate_group_label_params(raw: dict[str, Any]) -> tuple[dict[str, Any], tu
     if "kvec" in data:
         kvec = data.pop("kvec")
         data.setdefault("miller_index", kvec)
+    if "miller_index" in data and isinstance(data["miller_index"], str):
+        data["miller_index"] = data["miller_index"].strip()
     if legacy:
         warnings.append("GroupLabelCard migrated legacy mode/kvec settings to miller_index.")
     return data, tuple(warnings)
@@ -1000,9 +1146,12 @@ def _migrate_group_label_flat(raw: dict[str, Any]) -> tuple[dict[str, Any], tupl
     warnings: list[str] = []
     if "mode" in raw or "kvec" in raw:
         warnings.append("GroupLabelCard migrated legacy mode/kvec settings to miller_index.")
+    miller = raw.get("miller_index", raw.get("kvec", "001"))
+    if isinstance(miller, str):
+        miller = miller.strip()
     return (
         {
-            "miller_index": raw.get("miller_index", raw.get("kvec", "001")),
+            "miller_index": miller,
             "layer_tolerance": _legacy_scalar(
                 raw.get("layer_tolerance", 0.05),
                 0.05,
@@ -1066,17 +1215,52 @@ def _migrate_bain_path_params(raw: dict[str, Any]) -> tuple[dict[str, Any], tupl
 
 def _migrate_composition_gradient_params(raw: dict[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]:
     data = dict(raw)
-    if "axis" in data and isinstance(data["axis"], str):
-        mapped = _GRADIENT_AXES.get(data["axis"].strip().lower())
-        if mapped is not None:
-            data["axis"] = mapped
+    _normalize_str_alias(data, "axis", _GRADIENT_AXES)
+    _normalize_str_alias(data, "target_mode", _GRADIENT_TARGET_MODES)
     if data and "target_mode" not in data:
         data["target_mode"] = "listed" if data.get("target_elements") else "all"
     return data, ()
 
 
+def _migrate_interface_layer_mix_params(raw: dict[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]:
+    data = dict(raw)
+    _normalize_str_alias(data, "axis", _INTERFACE_AXES)
+    _normalize_str_alias(data, "mode", _INTERFACE_MODES)
+    _normalize_str_alias(data, "pair_selection", _INTERFACE_PAIR_SELECTIONS)
+    _normalize_str_alias(data, "pair_distribution", _INTERFACE_PAIR_DISTRIBUTIONS)
+    return data, ()
+
+
+def _migrate_strict_gsfe_params(raw: dict[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]:
+    data = dict(raw)
+    _normalize_str_alias(data, "displacement_unit", _GSFE_UNITS)
+    _normalize_str_alias(data, "cut_mode", _GSFE_CUT_MODES)
+    return data, ()
+
+
+def _migrate_correlated_spin_params(raw: dict[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]:
+    data = dict(raw)
+    _normalize_str_alias(data, "correlation_kernel", _CORRELATED_SPIN_KERNELS)
+    return data, ()
+
+
+def _migrate_local_solvation_params(raw: dict[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]:
+    data = dict(raw)
+    _normalize_str_alias(data, "sampling_mode", _LOCAL_SOLVATION_SAMPLING_MODES)
+    _normalize_str_alias(data, "center_mode", _LOCAL_SOLVATION_CENTER_MODES)
+    return data, ()
+
+
+def _migrate_solvent_box_params(raw: dict[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]:
+    data = dict(raw)
+    _normalize_str_alias(data, "count_mode", _SOLVENT_BOX_COUNT_MODES)
+    _normalize_str_alias(data, "sampling_mode", _SOLVENT_BOX_SAMPLING_MODES)
+    return data, ()
+
+
 def _migrate_random_packing_params(raw: dict[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]:
     data = dict(raw)
+    _normalize_str_alias(data, "composition_mode", _PACKING_COMPOSITION_MODES)
     if data and "composition_mode" not in data:
         comp = data.get("composition", "")
         data["composition_mode"] = (
@@ -1095,6 +1279,7 @@ def _migrate_magnetoelastic_params(raw: dict[str, Any]) -> tuple[dict[str, Any],
                 data.get("strain_axis", (0.0, 0.0, 1.0))
             )
         data.setdefault("bain_axis", "c")
+        _normalize_str_alias(data, "bain_axis", _BAIN_AXES)
         if legacy:
             warnings.append(
                 "MagnetoelasticResponseCard migrated legacy workflow missing shear_direction/bain_axis."
@@ -1183,6 +1368,7 @@ LEGACY_MIGRATION_REGISTRY: dict[str, LegacyMigrationSpec] = {
             "existing_dataset_path",
         }),
         migrate_flat=_migrate_fps_filter_flat,
+        migrate_params=_migrate_fps_filter_params,
     ),
     "VacancyDefectParams": LegacyMigrationSpec(
         accepted_flat_keys=frozenset({
@@ -1199,6 +1385,7 @@ LEGACY_MIGRATION_REGISTRY: dict[str, LegacyMigrationSpec] = {
             "seed",
         }),
         migrate_flat=_migrate_vacancy_defect_flat,
+        migrate_params=_migrate_vacancy_defect_params,
     ),
     "RandomVacancyParams": LegacyMigrationSpec(
         accepted_flat_keys=frozenset({
@@ -1373,6 +1560,7 @@ LEGACY_MIGRATION_REGISTRY: dict[str, LegacyMigrationSpec] = {
             "apply_elements",
         }),
         migrate_flat=_migrate_set_magnetic_moments_flat,
+        migrate_params=_migrate_set_magnetic_moments_params,
     ),
     "SmallAngleSpinTiltParams": LegacyMigrationSpec(
         accepted_flat_keys=frozenset({
@@ -1404,6 +1592,7 @@ LEGACY_MIGRATION_REGISTRY: dict[str, LegacyMigrationSpec] = {
             "max_outputs",
         }),
         migrate_flat=_migrate_small_angle_spin_tilt_flat,
+        migrate_params=_migrate_small_angle_spin_tilt_params,
     ),
     "SpinSpiralParams": LegacyMigrationSpec(
         accepted_flat_keys=frozenset({
@@ -1482,6 +1671,7 @@ LEGACY_MIGRATION_REGISTRY: dict[str, LegacyMigrationSpec] = {
             "seed",
         }),
         migrate_flat=_migrate_organic_mol_flat,
+        migrate_params=_migrate_organic_mol_params,
     ),
     "CrystalPrototypeBuilderParams": LegacyMigrationSpec(
         accepted_flat_keys=frozenset({
@@ -1541,6 +1731,21 @@ LEGACY_MIGRATION_REGISTRY: dict[str, LegacyMigrationSpec] = {
     ),
     "CompositionGradientParams": LegacyMigrationSpec(
         migrate_params=_migrate_composition_gradient_params,
+    ),
+    "InterfaceLayerMixParams": LegacyMigrationSpec(
+        migrate_params=_migrate_interface_layer_mix_params,
+    ),
+    "StrictGSFEPathParams": LegacyMigrationSpec(
+        migrate_params=_migrate_strict_gsfe_params,
+    ),
+    "CorrelatedRandomSpinParams": LegacyMigrationSpec(
+        migrate_params=_migrate_correlated_spin_params,
+    ),
+    "LocalSolvationParams": LegacyMigrationSpec(
+        migrate_params=_migrate_local_solvation_params,
+    ),
+    "SolventBoxFillParams": LegacyMigrationSpec(
+        migrate_params=_migrate_solvent_box_params,
     ),
     "RandomPackingParams": LegacyMigrationSpec(
         migrate_params=_migrate_random_packing_params,
@@ -1824,6 +2029,32 @@ def _type_hints(params_type: type) -> dict[str, Any]:
         return {}
 
 
+def extract_literal_choices(hint: Any) -> tuple[Any, ...] | None:
+    """Extract closed-set options from ``Literal[...]`` or ``Optional[Literal[...]]``."""
+    origin = typing.get_origin(hint)
+    if origin is typing.Literal:
+        return tuple(typing.get_args(hint))
+    if origin in (typing.Union, types.UnionType):
+        collected: list[Any] = []
+        for arg in typing.get_args(hint):
+            if arg is type(None):
+                continue
+            sub = extract_literal_choices(arg)
+            if sub is None:
+                return None
+            collected.extend(sub)
+        return tuple(collected) if collected else None
+    return None
+
+
+def _allows_none(hint: Any) -> bool:
+    if hint is type(None):
+        return True
+    if _is_union(hint):
+        return type(None) in typing.get_args(hint)
+    return False
+
+
 def _coerce(value: Any, hint: Any, *, field_name: str = "") -> Any:
     """Convert and validate one JSON value against its annotated Python type."""
     prefix = f"'{field_name}': " if field_name else ""
@@ -1836,6 +2067,13 @@ def _coerce(value: Any, hint: Any, *, field_name: str = "") -> Any:
     if origin is typing.Literal:
         if any(type(value) is type(option) and value == option for option in args):
             return value
+        if (
+            isinstance(value, float)
+            and math.isfinite(value)
+            and value.is_integer()
+            and any(type(option) is int and int(value) == option for option in args)
+        ):
+            return int(value)
         expected = ", ".join(repr(option) for option in args)
         raise ValueError(f"{prefix}expected one of ({expected}), got {value!r}")
 
@@ -2020,6 +2258,23 @@ def validate_params_bounds(params_type: type, params: Any) -> list[str]:
     errors: list[str] = []
     name = params_type.__name__
 
+    hints = _type_hints(params_type)
+    for dc_field in fields(params_type):
+        hint = hints.get(dc_field.name)
+        if hint is None:
+            continue
+        allowed = extract_literal_choices(hint)
+        if allowed is None:
+            continue
+        value = getattr(params, dc_field.name)
+        if value is None and _allows_none(hint):
+            continue
+        if not any(type(value) is type(option) and value == option for option in allowed):
+            expected = ", ".join(repr(option) for option in allowed)
+            errors.append(
+                f"'{dc_field.name}' must be one of ({expected}), got {value!r}"
+            )
+
     if name == "SuperCellParams":
         for idx, factor in enumerate(params.super_scale):
             _check_positive_int(errors, f"super_scale[{idx}]", factor)
@@ -2029,16 +2284,12 @@ def validate_params_bounds(params_type: type, params: Any) -> list[str]:
             _check_positive_float(errors, f"target_cell[{idx}]", length)
         _check_positive_int(errors, "max_atoms", params.max_atoms)
     elif name == "PerturbParams":
-        if params.engine_type not in (0, 1):
-            errors.append(f"'engine_type' must be 0 or 1, got {params.engine_type}")
         _check_non_negative(errors, "max_distance", params.max_distance)
         _check_positive_int(errors, "max_num", params.max_num)
         if params.element_scalings is not None:
             for element, dist in params.element_scalings.items():
                 _check_non_negative(errors, f"element_scalings[{element!r}]", dist)
     elif name == "CellScalingParams":
-        if params.engine_type not in (0, 1):
-            errors.append(f"'engine_type' must be 0 or 1, got {params.engine_type}")
         _check_non_negative(errors, "max_scaling", params.max_scaling)
         _check_positive_int(errors, "max_num", params.max_num)
     elif name == "CellStrainParams":
@@ -2070,12 +2321,6 @@ def validate_params_bounds(params_type: type, params: Any) -> list[str]:
         _check_positive_int(errors, "n_samples", params.n_samples)
         _check_non_negative(errors, "min_distance", params.min_distance)
         _check_positive_int(errors, "chunk_max_atoms", params.chunk_max_atoms)
-        if params.backend.strip().lower() not in _FPS_BACKENDS:
-            errors.append(f"'backend' must be one of auto, cpu, cuda, got {params.backend!r}")
-        if params.strategy.strip().lower() not in _FPS_STRATEGIES:
-            errors.append(
-                f"'strategy' must be one of global, element_set, physics, got {params.strategy!r}"
-            )
     elif name == "GeometryFilterParams":
         _check_non_negative(errors, "min_pair_distance", params.min_pair_distance)
         _check_non_negative(errors, "min_volume_per_atom", params.min_volume_per_atom)
@@ -2087,12 +2332,8 @@ def validate_params_bounds(params_type: type, params: Any) -> list[str]:
         if params.max_density > 0 and params.min_density > params.max_density:
             errors.append("'min_density' must be <= 'max_density'")
     elif name == "VacancyDefectParams":
-        if params.engine_type not in (0, 1):
-            errors.append(f"'engine_type' must be 0 or 1, got {params.engine_type}")
         _check_positive_int(errors, "num_condition", params.num_condition)
         _check_unit_interval(errors, "concentration_condition", params.concentration_condition)
-        if params.count_mode not in ("fixed", "random"):
-            errors.append(f"'count_mode' must be 'fixed' or 'random', got {params.count_mode!r}")
         _check_positive_int(errors, "max_structures", params.max_structures)
     elif name in ("RandomVacancyParams", "RandomDopingParams"):
         _check_positive_int(errors, "max_structures", params.max_structures)
@@ -2114,10 +2355,6 @@ def validate_params_bounds(params_type: type, params: Any) -> list[str]:
         _check_vec3(errors, "slip_uvw", params.slip_uvw, nonzero=True)
         _check_triplet(errors, "displacement_range", params.displacement_range)
     elif name == "InsertDefectParams":
-        if params.mode not in (0, 1):
-            errors.append(f"'mode' must be 0 or 1, got {params.mode}")
-        if params.axis not in (0, 1, 2):
-            errors.append(f"'axis' must be 0, 1, or 2, got {params.axis}")
         _check_positive_int(errors, "insert_count", params.insert_count)
         _check_positive_int(errors, "structure_count", params.structure_count)
         _check_non_negative(errors, "min_distance", params.min_distance)
@@ -2146,12 +2383,6 @@ def validate_params_bounds(params_type: type, params: Any) -> list[str]:
         _check_unit_interval(errors, "concentration", params.concentration)
         _check_positive_int(errors, "num_structures", params.num_structures)
     elif name == "MagneticOrderParams":
-        if params.format.strip() not in _MAGNETIC_ORDER_FORMATS:
-            errors.append(f"'format' is not supported: {params.format!r}")
-        if params.afm_mode.strip() not in _MAGNETIC_ORDER_AFM_MODES:
-            errors.append(f"'afm_mode' is not supported: {params.afm_mode!r}")
-        if params.pm_direction.strip().lower() not in _MAGNETIC_ORDER_PM_DIRECTIONS:
-            errors.append(f"'pm_direction' is not supported: {params.pm_direction!r}")
         _check_vec3(errors, "axis", params.axis, nonzero=True)
         _check_positive_int(errors, "pm_count", params.pm_count)
         _check_positive_int(errors, "max_outputs", params.max_outputs)
@@ -2219,6 +2450,7 @@ def validate_params_bounds(params_type: type, params: Any) -> list[str]:
         _check_positive_float(errors, "layer_tolerance", params.layer_tolerance)
     elif name == "OrganicMolConfigPBCParams":
         _check_positive_int(errors, "perturb_per_frame", params.perturb_per_frame)
+        _check_pair(errors, "torsion_range_deg", params.torsion_range_deg)
         _check_positive_int(errors, "max_torsions_per_conf", params.max_torsions_per_conf)
         _check_non_negative(errors, "gaussian_sigma", params.gaussian_sigma)
         _check_positive_float(errors, "bond_detect_factor", params.bond_detect_factor)
@@ -2497,6 +2729,11 @@ _PARAMS_BOUNDS_METADATA: dict[str, dict[str, dict[str, Any]]] = {
     },
     "OrganicMolConfigPBCParams": {
         "perturb_per_frame": _POSITIVE_INT_BOUNDS,
+        "torsion_range_deg": {
+            "kind": "pair",
+            "length": 2,
+            "ordered": True,
+        },
         "max_torsions_per_conf": _POSITIVE_INT_BOUNDS,
         "gaussian_sigma": _NON_NEGATIVE_BOUNDS,
         "bond_detect_factor": _POSITIVE_FLOAT_BOUNDS,
@@ -2519,29 +2756,12 @@ _PARAMS_BOUNDS_METADATA: dict[str, dict[str, dict[str, Any]]] = {
     },
 }
 
-#: Read-only static choice constraints enforced by :func:`validate_params_bounds`.
+#: Read-only static choice hints for fields that also accept open patterns
+#: beyond a closed ``typing.Literal[...]`` set (closed sets live on the
+#: ``Params`` dataclass ``Literal`` annotations as the single source of truth).
 _PARAMS_CHOICES_METADATA: dict[str, dict[str, tuple[Any, ...]]] = {
-    "PerturbParams": {"engine_type": (0, 1)},
-    "CellScalingParams": {"engine_type": (0, 1)},
     "CellStrainParams": {
         "axes": ("isotropic", "uniaxial", "biaxial", "triaxial"),
-    },
-    "FPSFilterParams": {
-        "backend": ("auto", "cpu", "cuda"),
-        "strategy": ("global", "element_set", "physics"),
-    },
-    "VacancyDefectParams": {
-        "engine_type": (0, 1),
-        "count_mode": ("fixed", "random"),
-    },
-    "InsertDefectParams": {
-        "mode": (0, 1),
-        "axis": (0, 1, 2),
-    },
-    "MagneticOrderParams": {
-        "format": ("collinear", "noncollinear"),
-        "afm_mode": ("k_vector", "group_ab"),
-        "pm_direction": ("sphere", "cone", "plane", "axis"),
     },
 }
 
@@ -2560,9 +2780,18 @@ def get_params_bounds_metadata(params_type: type | str) -> dict[str, dict[str, A
 
 
 def get_params_choices_metadata(params_type: type | str) -> dict[str, tuple[Any, ...]]:
-    """Return read-only static choice constraints for ``params_type``."""
+    """Return static choice constraints from ``Literal`` annotations and open-mode hints."""
     name = params_type if isinstance(params_type, str) else params_type.__name__
-    return dict(_PARAMS_CHOICES_METADATA.get(name, {}))
+    choices: dict[str, tuple[Any, ...]] = {}
+    if isinstance(params_type, type) and is_dataclass(params_type):
+        hints = _type_hints(params_type)
+        for dc_field in fields(params_type):
+            extracted = extract_literal_choices(hints.get(dc_field.name, dc_field.type))
+            if extracted is not None:
+                choices[dc_field.name] = extracted
+    for field_name, options in _PARAMS_CHOICES_METADATA.get(name, {}).items():
+        choices.setdefault(field_name, options)
+    return choices
 
 
 def _is_homogeneous_sequence(hint: Any) -> bool:

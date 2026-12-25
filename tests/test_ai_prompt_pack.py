@@ -312,6 +312,40 @@ class TestCardSelection:
         assert "SolventBoxFillCard" in solv_cards
         assert "GeometryFilterCard" in solv_cards
 
+    def test_deprecated_stacking_fault_replaced_by_strict_gsfe_in_recommendations(self):
+        from NepTrainKit.core.ai_prompt_pack import CARD_FOCUS_GROUPS
+
+        assert "StackingFaultCard" not in CARD_FOCUS_GROUPS["defect"]
+        assert "StrictGSFEPathCard" in CARD_FOCUS_GROUPS["defect"]
+
+        for goal in (
+            "Generate FCC stacking fault structures along (111)",
+            "生成金属层错结构用于评估广义层错能",
+        ):
+            selected = select_relevant_cards(goal=goal, max_cards=16)
+            assert "StrictGSFEPathCard" in selected
+            assert "StackingFaultCard" not in selected
+
+        # Legacy workflows containing StackingFaultCard still validate and estimate scale.
+        legacy_doc = {
+            "workflow_schema": 2,
+            "cards": [
+                {
+                    "class": "StackingFaultCard",
+                    "check_state": True,
+                    "params": {
+                        "hkl": [1, 1, 1],
+                        "step": [0.0, 1.0, 0.25],
+                        "layers": 2,
+                    },
+                }
+            ],
+        }
+        preview = preview_ai_workflow_proposal(json.dumps(legacy_doc), input_count=1)
+        assert preview.valid is True
+        assert preview.scale_estimate is not None
+        assert preview.scale_estimate.final_max == 5
+
 
 class TestExtractionValidationAndScale:
     def test_extract_workflow_json_from_markdown_pure_json_and_prose(self):

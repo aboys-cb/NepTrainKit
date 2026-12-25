@@ -29,6 +29,8 @@ from NepTrainKit.ui.widgets import (
     SpinBoxUnitInputFrame,
 )
 
+from .i18n_utils import set_combo_value
+
 
 @CardManager.register_card
 
@@ -345,8 +347,7 @@ class FPSFilterDataCard(FilterDataCard):
         self.min_distance_condition_frame.set_input_value([float(params.min_distance)])
         self._backend = params.backend
         self._chunk_max_atoms = int(params.chunk_max_atoms)
-        strategy_index = self.strategy_combo.findData(params.strategy)
-        self.strategy_combo.setCurrentIndex(strategy_index if strategy_index >= 0 else 0)
+        set_combo_value(self.strategy_combo, params.strategy)
         self.existing_dataset_lineedit.setText(params.existing_dataset_path)
         show_advanced = bool(params.existing_dataset_path) or float(params.min_distance) != 0.0
         self.advanced_button.setChecked(show_advanced)
@@ -529,32 +530,11 @@ class FPSFilterDataCard(FilterDataCard):
 
     def from_dict(self, data_dict):
         """Restore the card configuration from serialized values.
-        
+
         Parameters
         ----------
         data_dict : dict
             Serialized configuration previously produced by ``to_dict``.
         """
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        if raw_params:
-            params = FPSFilterParams(
-                nep_path=raw_params.get("nep_path", self.nep89_path),
-                n_samples=raw_params.get("n_samples", 100),
-                min_distance=raw_params.get("min_distance", 0.0),
-                backend=raw_params.get("backend", Config.get("nep", "backend", "auto")),
-                chunk_max_atoms=raw_params.get("chunk_max_atoms", Config.getint("nep", "chunk_max_atoms", 100000)),
-                strategy=raw_params.get("strategy", "global"),
-                existing_dataset_path=raw_params.get("existing_dataset_path", ""),
-            )
-        else:
-            params = FPSFilterParams(
-                nep_path=data_dict.get("nep_path", self.nep89_path),
-                n_samples=data_dict.get("num_condition", [100])[0],
-                min_distance=data_dict.get("min_distance_condition", [0.01])[0],
-                backend=Config.get("nep", "backend", "auto"),
-                chunk_max_atoms=Config.getint("nep", "chunk_max_atoms", 100000),
-                strategy="global",
-                existing_dataset_path="",
-            )
-        self.set_params(params)
+        self.restore_params_from_dict(FPSFilterParams, data_dict)

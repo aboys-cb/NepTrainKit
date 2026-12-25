@@ -6,6 +6,7 @@ import json
 import math
 import re
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 from ase.data import atomic_numbers
@@ -211,6 +212,8 @@ def coerce_scan_triplet(values, *, default_step: float) -> list[float]:
 
 @dataclass(frozen=True)
 class MagneticMomentRotationParams:
+    """Parameters for stochastic magnetic-moment direction and magnitude perturbations."""
+
     elements: str = ""
     max_angle: float = 30.0
     num_structures: int = 5
@@ -433,8 +436,14 @@ class MagneticMomentRotationOperation(StructureOperation):
 
 @dataclass(frozen=True)
 class SetMagneticMomentsParams:
-    source: str = "Map/default magnitude"
-    format: str = "Non-collinear (vector)"
+    """Parameters for setting or converting initial magnetic moments."""
+
+    source: Literal[
+        "Existing initial magmoms",
+        "Map/default magnitude",
+        "Constant magnitude",
+    ] = "Map/default magnitude"
+    format: Literal["Collinear (scalar)", "Non-collinear (vector)"] = "Non-collinear (vector)"
     axis: list[float] | tuple[float, float, float] = (0.0, 0.0, 1.0)
     magmom_map: str = ""
     use_element_dirs: bool = False
@@ -526,7 +535,9 @@ class SetMagneticMomentsOperation(StructureOperation):
 
 @dataclass(frozen=True)
 class MagneticOrderParams:
-    format: str = "collinear"
+    """Parameters for FM, AFM, and random PM magnetic-order generation."""
+
+    format: Literal["collinear", "noncollinear"] = "collinear"
     axis: list[float] | tuple[float, float, float] = (0.0, 0.0, 1.0)
     magmom_map: str = ""
     use_element_dirs: bool = False
@@ -534,14 +545,14 @@ class MagneticOrderParams:
     apply_elements: str = ""
     gen_fm: bool = True
     gen_afm: bool = False
-    afm_mode: str = "k_vector"
-    afm_kvec: str = "111"
+    afm_mode: Literal["k_vector", "group_ab"] = "k_vector"
+    afm_kvec: Literal["100", "010", "001", "110", "111"] = "111"
     afm_group_a: str = "A"
     afm_group_b: str = "B"
     afm_zero_unknown: bool = True
     gen_pm: bool = False
     pm_count: int = 10
-    pm_direction: str = "sphere"
+    pm_direction: Literal["sphere", "cone", "plane", "axis"] = "sphere"
     pm_cone_angle: float = 30.0
     pm_balanced: bool = True
     use_seed: bool = False
@@ -886,17 +897,19 @@ class MagneticOrderOperation(StructureOperation):
 
 @dataclass(frozen=True)
 class SpinSpiralParams:
+    """Parameters for 1D helical and conical spin-spiral generation."""
+
     axis: list[float] | tuple[float, float, float] = (0.0, 0.0, 1.0)
-    spiral_parameter_mode: str = "Period (L_D)"
+    spiral_parameter_mode: Literal["Period (L_D)", "Angle gradient (deg/A)"] = "Period (L_D)"
     period_range: list[float] | tuple[float, float, float] = (20.0, 40.0, 10.0)
     angle_gradient_range: list[float] | tuple[float, float, float] = (18.0, 18.0, 1.0)
     phase_range: list[float] | tuple[float, float, float] = (0.0, 0.0, 15.0)
     mz: list[float] | tuple[float, float, float] = (0.0, 0.0, 0.1)
-    chirality: str = "Both"
-    phase_mode: str = "Continuous by position"
+    chirality: Literal["Both", "Clockwise", "Counterclockwise"] = "Both"
+    phase_mode: Literal["Continuous by position", "Layer-locked"] = "Continuous by position"
     layer_tolerance: float = 0.05
     only_commensurate_periods: bool = False
-    magnitude_source: str = "Existing initial magmoms"
+    magnitude_source: Literal["Existing initial magmoms", "Map/default magnitude"] = "Existing initial magmoms"
     magmom_map: str = ""
     default_moment: float = 0.0
     apply_elements: str = ""
@@ -1196,25 +1209,37 @@ def suggest_supercell_multipliers(
 
 @dataclass(frozen=True)
 class SmallAngleSpinTiltParams:
-    canting_mode: str = "Single-spin tilt"
-    target_mode: str = "First eligible atom"
+    """Parameters for deterministic small-angle spin-canting scans."""
+
+    canting_mode: Literal[
+        "Single-spin tilt",
+        "Global tilt",
+        "Atom pair canting",
+        "Group pair canting",
+    ] = "Single-spin tilt"
+    target_mode: Literal[
+        "First eligible atom",
+        "All eligible atoms",
+        "Explicit indices (1-based)",
+        "Explicit indices",
+    ] = "First eligible atom"
     target_indices: str = ""
     pair_left_indices: str = ""
     pair_right_indices: str = ""
-    pair_source: str = "Manual indices"
+    pair_source: Literal["Manual indices", "Auto by neighbor shell"] = "Manual indices"
     pair_shell: int = 1
     pair_shell_tolerance: float = 0.05
     pair_element_filter: str = ""
     pair_group_filter: str = ""
-    bond_filter_mode: str = "Any"
+    bond_filter_mode: Literal["Any", "Near axis", "Near plane"] = "Any"
     bond_filter_axis: list[float] | tuple[float, float, float] = (0.0, 0.0, 1.0)
     bond_filter_tolerance: float = 20.0
     group_a: str = "A"
     group_b: str = "B"
     angle_list: str = "1,2,5,10"
-    tilt_signs: str = "Positive only"
+    tilt_signs: Literal["Positive only", "Negative only", "Both (+/- pair)"] = "Positive only"
     include_reference: bool = True
-    magnitude_source: str = "Existing initial magmoms"
+    magnitude_source: Literal["Existing initial magmoms", "Map/default magnitude"] = "Existing initial magmoms"
     magmom_map: str = ""
     default_moment: float = 0.0
     lift_scalar: bool = True
@@ -1627,11 +1652,13 @@ class SmallAngleSpinTiltOperation(StructureOperation):
 
 @dataclass(frozen=True)
 class SpinDisorderParams:
-    mode: str = "Flip fraction"
+    """Parameters for controlled fractional spin-disorder generation."""
+
+    mode: Literal["Flip fraction", "Randomize fraction", "Cone disorder"] = "Flip fraction"
     fractions: str = "0.1,0.3,0.5,0.7"
     samples_per_fraction: int = 1
     cone_angle: float = 30.0
-    magnitude_source: str = "Existing initial magmoms"
+    magnitude_source: Literal["Existing initial magmoms", "Map/default magnitude"] = "Existing initial magmoms"
     magmom_map: str = ""
     default_moment: float = 0.0
     lift_scalar: bool = True
@@ -1826,12 +1853,14 @@ class SpinDisorderOperation(StructureOperation):
 
 @dataclass(frozen=True)
 class CorrelatedRandomSpinParams:
-    mode: str = "Cone around reference"
-    correlation_kernel: str = "exponential"
+    """Parameters for spatially correlated non-collinear random spin fields."""
+
+    mode: Literal["Cone around reference", "Full random directions"] = "Cone around reference"
+    correlation_kernel: Literal["exponential", "squared_exponential"] = "exponential"
     correlation_length: float = 3.0
     samples: int = 1
     cone_angle: float = 30.0
-    magnitude_source: str = "Existing initial magmoms"
+    magnitude_source: Literal["Existing initial magmoms", "Map/default magnitude"] = "Existing initial magmoms"
     magmom_map: str = ""
     default_moment: float = 0.0
     lift_scalar: bool = True
@@ -2063,15 +2092,21 @@ class CorrelatedRandomSpinOperation(StructureOperation):
 
 @dataclass(frozen=True)
 class FoldedHelixParams:
+    """Parameters for symmetric folded layered-helix magnetic moments."""
+
     layer_axis: list[float] | tuple[float, float, float] = (0.0, 0.0, 1.0)
     plane_normal: list[float] | tuple[float, float, float] = (0.0, 0.0, 1.0)
     layer_tolerance: float = 0.05
-    half_period_mode: str = "Auto from layer count"
+    half_period_mode: Literal["Auto from layer count", "Manual"] = "Auto from layer count"
     half_period_layers: list[int] | tuple[int, int, int] = (2, 4, 1)
     angle_step_range: list[float] | tuple[float, float, float] = (15.0, 45.0, 15.0)
     phase_range: list[float] | tuple[float, float, float] = (0.0, 0.0, 15.0)
-    sequence_mode: str = "Clockwise then counterclockwise"
-    magnitude_source: str = "Existing initial magmoms"
+    sequence_mode: Literal[
+        "Clockwise then counterclockwise",
+        "Counterclockwise then clockwise",
+        "Both",
+    ] = "Clockwise then counterclockwise"
+    magnitude_source: Literal["Existing initial magmoms", "Map/default magnitude"] = "Existing initial magmoms"
     magmom_map: str = ""
     default_moment: float = 0.0
     apply_elements: str = ""

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 from ase.data import atomic_masses, atomic_numbers
@@ -42,9 +43,9 @@ class FPSFilterParams:
     nep_path: str
     n_samples: int = 100
     min_distance: float = 0.0
-    backend: str = "auto"
+    backend: Literal["auto", "cpu", "cuda"] = "auto"
     chunk_max_atoms: int = 100000
-    strategy: str = "global"
+    strategy: Literal["global", "element_set", "physics"] = "global"
     existing_dataset_path: str = ""
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import warnings
 from dataclasses import dataclass, field
 from math import comb, gcd
-from typing import Any, Sequence
+from typing import Any, Literal, Sequence
 
 import numpy as np
 from ase import Atom
@@ -408,11 +408,11 @@ class RandomVacancyOperation(StructureOperation):
 class VacancyDefectParams:
     """Parameters for stochastic vacancy-defect sampling."""
 
-    engine_type: int = 1
+    engine_type: Literal[0, 1] = 1
     num_condition: int = 1
     use_num: bool = True
     concentration_condition: float = 0.01
-    count_mode: str = "fixed"
+    count_mode: Literal["fixed", "random"] = "fixed"
     max_structures: int = 1
     use_seed: bool = False
     seed: int = 0
@@ -746,8 +746,8 @@ class StrictGSFEPathParams:
     plane_hkl: Sequence[int] = (0, 0, 1)
     slip_uvw: Sequence[int] = (1, 0, 0)
     displacement_range: Sequence[float] = (0.0, 1.0, 0.1)
-    displacement_unit: str = "fraction_of_vector"
-    cut_mode: str = "middle"
+    displacement_unit: Literal["fraction_of_vector", "angstrom"] = "fraction_of_vector"
+    cut_mode: Literal["middle", "fractional", "layer_index"] = "middle"
     cut_fraction: float = 0.5
     layer_index: int = 0
     wrap: bool = True
@@ -1304,7 +1304,7 @@ class RandomSlabOperation(StructureOperation):
 class InsertDefectParams:
     """Parameters for interstitial and adsorbate insertion."""
 
-    mode: int = 0
+    mode: Literal[0, 1] = 0
     species: str = ""
     insert_count: int = 1
     structure_count: int = 10
@@ -1312,7 +1312,7 @@ class InsertDefectParams:
     max_attempts: int = 200
     use_seed: bool = False
     seed: int = 0
-    axis: int = 2
+    axis: Literal[0, 1, 2] = 2
     offset: float = 1.5
 
 

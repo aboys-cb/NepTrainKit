@@ -15,6 +15,8 @@ class ResultCanvasPlaceholder(QWidget):
     """Lightweight read-only Qt fallback when the VisPy 2D scatter canvas cannot initialize."""
 
     structureIndexChanged = Signal(int)
+    CurrentAxesChanged = Signal()
+    viewMetaChanged = Signal()
     is_placeholder = True
 
     def __init__(self, parent: QWidget | None = None, reason: str = "") -> None:
@@ -27,6 +29,9 @@ class ResultCanvasPlaceholder(QWidget):
         self.draw_mode = False
         self.tool_bar = None
         self._search_highlight_indices: set[int] = set()
+        self.range_mode = "smart"
+        self.thumbnail_dock = "bottom"
+        self.external_chrome_enabled = False
         self.reason = str(reason or "").strip()
 
         layout = QVBoxLayout(self)
@@ -68,6 +73,7 @@ class ResultCanvasPlaceholder(QWidget):
         self.nep_result_data = dataset
 
     def plot_nep_result(self, **_kwargs) -> None:
+        self.viewMetaChanged.emit()
         return None
 
     def plot_current_point(self, structure_index: int = 0) -> None:
@@ -114,6 +120,61 @@ class ResultCanvasPlaceholder(QWidget):
 
     def update_scatter_color(self, *_args, **_kwargs) -> None:
         return None
+
+    def set_external_chrome_enabled(self, enabled: bool) -> None:
+        self.external_chrome_enabled = bool(enabled)
+
+    def set_range_mode(self, mode: str, persist: bool = True) -> None:
+        del persist
+        normalized = "full" if str(mode or "").strip().lower() == "full" else "smart"
+        if normalized != self.range_mode:
+            self.range_mode = normalized
+            self.viewMetaChanged.emit()
+
+    def set_thumbnail_dock(self, dock: str, persist: bool = True) -> None:
+        del persist
+        normalized = "side" if str(dock or "").strip().lower() in {"side", "right"} else "bottom"
+        if normalized != self.thumbnail_dock:
+            self.thumbnail_dock = normalized
+            self.viewMetaChanged.emit()
+
+    def get_active_dataset_index(self) -> int | None:
+        return None
+
+    def activate_dataset_by_index(self, dataset_index: int) -> bool:
+        del dataset_index
+        return False
+
+    def get_dataset_metrics(self, dataset=None) -> dict:
+        title = str(getattr(dataset, "title", "") or "") if dataset is not None else ""
+        display_title = (
+            str(getattr(dataset, "display_title", title) or title)
+            if dataset is not None
+            else ""
+        )
+        return {
+            "title": title,
+            "display_title": display_title,
+            "unit": "",
+            "parity": False,
+            "has_metrics": False,
+            "rmse": float("nan"),
+            "rmse_text": "",
+            "mae": float("nan"),
+            "mae_text": "",
+            "r2": float("nan"),
+            "r2_text": "",
+        }
+
+    def get_active_outlier_summary(self) -> dict:
+        return {
+            "mode": self.range_mode,
+            "smart_active": False,
+            "outside_points": 0,
+            "smart_outside_points": 0,
+            "outside_structures": 0,
+            "direction": "",
+        }
 
 
 class StructurePlotPlaceholder(QWidget):

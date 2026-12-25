@@ -7,10 +7,11 @@ from typing import Any
 
 import numpy as np
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QHBoxLayout, QWidget, QProgressDialog
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QProgressDialog, QVBoxLayout, QWidget
 from loguru import logger
 from qfluentwidgets import MessageBox
 
+from NepTrainKit import palette
 from NepTrainKit.ui.threads import BackgroundTask, run_in_thread
 from NepTrainKit.ui.messages import format_sampling_coverage
 from NepTrainKit.ui.dialogs import call_path_dialog
@@ -34,6 +35,13 @@ from NepTrainKit.ui.widgets import (
     DFTD3MessageBox,
     TrainingOverlayDialog,
 )
+from NepTrainKit.ui.widgets.plot_stage_chrome import (
+    OutlierCalloutPill,
+    PlotStageHeaderBar,
+    compute_fallback_dataset_metrics,
+    normalize_range_mode,
+    normalize_thumbnail_dock,
+)
 from NepTrainKit.core.types import SearchType, CanvasMode
 from NepTrainKit.core.ward import select_ward_residuals
 from NepTrainKit.ui.views import NepDisplayGraphicsToolBar
@@ -47,6 +55,16 @@ from NepTrainKit.core.energy_shift import (
 )
 
 SPARSE_BACKGROUND_THRESHOLD = 2000
+
+
+class _CanvasStageContainer(QWidget):
+    """Canvas stage host that notifies floating overlays when resized."""
+
+    resized = Signal()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().resizeEvent(event)
+        self.resized.emit()
 
 
 class NepResultPlotWidget(QWidget):
@@ -80,8 +98,43 @@ class NepResultPlotWidget(QWidget):
         self.tool_bar: NepDisplayGraphicsToolBar
         self.draw_mode = False
         # self.setRenderHint(QPainter.Antialiasing, False)
-        self._layout = QHBoxLayout(self)
-        self.setLayout(self._layout)
+        self._outer_layout = QVBoxLayout(self)
+        self._outer_layout.setContentsMargins(0, 0, 0, 0)
+        self._outer_layout.setSpacing(0)
+
+        self.stage_frame = QFrame(self)
+        self.stage_frame.setObjectName("plotStageFrame")
+        self.stage_frame.setStyleSheet(
+            f"QFrame#plotStageFrame {{"
+            f" background-color: {palette.SURFACE};"
+            f" border: 1px solid {palette.BORDER};"
+            f" border-radius: 8px;"
+            f"}}"
+        )
+        self._stage_layout = QVBoxLayout(self.stage_frame)
+        self._stage_layout.setContentsMargins(0, 0, 0, 0)
+        self._stage_layout.setSpacing(0)
+
+        self.stage_header = PlotStageHeaderBar(self.stage_frame)
+        self.stage_header.hide()
+        self.stage_header.rangeModeRequested.connect(self._on_range_mode_requested)
+        self.stage_header.thumbnailDockRequested.connect(self._on_thumbnail_dock_requested)
+        self._stage_layout.addWidget(self.stage_header, 0)
+
+        self.canvas_stage = _CanvasStageContainer(self.stage_frame)
+        self.canvas_stage.setObjectName("plotCanvasStage")
+        self.canvas_stage.resized.connect(self._reposition_outlier_pill)
+        self._layout = QHBoxLayout(self.canvas_stage)
+        self._layout.setContentsMargins(1, 1, 1, 1)
+        self._layout.setSpacing(0)
+        self.canvas_stage.setLayout(self._layout)
+        self._stage_layout.addWidget(self.canvas_stage, 1)
+
+        self.outlier_pill = OutlierCalloutPill(self.canvas_stage)
+        self.outlier_pill.hide()
+        self.outlier_pill.rangeModeToggleRequested.connect(self._on_range_mode_requested)
+
+        self._outer_layout.addWidget(self.stage_frame, 1)
 
         self.last_figure_num = None
         self._canvas_fallback_warned = False
@@ -119,6 +172,12 @@ class NepResultPlotWidget(QWidget):
             "structure_index": int(getattr(canvas, "structure_index", 0) or 0),
             "draw_mode": bool(getattr(canvas, "draw_mode", False)),
         }
+        range_mode = getattr(canvas, "range_mode", None)
+        if range_mode is not None:
+            state["range_mode"] = str(range_mode)
+        thumbnail_dock = getattr(canvas, "thumbnail_dock", None)
+        if thumbnail_dock is not None:
+            state["thumbnail_dock"] = str(thumbnail_dock)
         current_axes = getattr(canvas, "current_axes", None)
         state["current_dataset_index"] = cls._canvas_dataset_index(canvas, current_axes, dataset)
         for axes in getattr(canvas, "axes_list", []) or []:
@@ -147,6 +206,32 @@ class NepResultPlotWidget(QWidget):
         """Restore focus, ranges, current point and overlays on a new backend."""
         canvas.structure_index = int(state.get("structure_index", 0))
         canvas.draw_mode = bool(state.get("draw_mode", False))
+        range_mode = state.get("range_mode")
+        if range_mode is not None:
+            set_range_mode = getattr(canvas, "set_range_mode", None)
+            if callable(set_range_mode):
+                try:
+                    set_range_mode(range_mode, persist=False)
+                except TypeError:
+                    set_range_mode(range_mode)
+            elif hasattr(canvas, "range_mode"):
+                try:
+                    canvas.range_mode = range_mode
+                except Exception:
+                    pass
+        thumbnail_dock = state.get("thumbnail_dock")
+        if thumbnail_dock is not None:
+            set_thumbnail_dock = getattr(canvas, "set_thumbnail_dock", None)
+            if callable(set_thumbnail_dock):
+                try:
+                    set_thumbnail_dock(thumbnail_dock, persist=False)
+                except TypeError:
+                    set_thumbnail_dock(thumbnail_dock)
+            elif hasattr(canvas, "thumbnail_dock"):
+                try:
+                    canvas.thumbnail_dock = thumbnail_dock
+                except Exception:
+                    pass
         current_dataset_index = state.get("current_dataset_index")
         axes_by_dataset = {}
         for axes in getattr(canvas, "axes_list", []) or []:
@@ -204,14 +289,182 @@ class NepResultPlotWidget(QWidget):
     def _connect_canvas_signals(self, canvas) -> None:
         try:
             canvas.structureIndexChanged.connect(self.structureIndexChanged.emit)
-        except (AttributeError, RuntimeError):
+        except (AttributeError, RuntimeError, TypeError):
             pass
+        for signal_name in ("CurrentAxesChanged", "viewMetaChanged"):
+            signal = getattr(canvas, signal_name, None)
+            if signal is not None:
+                try:
+                    signal.connect(self.refresh_stage_chrome)
+                except (AttributeError, RuntimeError, TypeError):
+                    pass
 
     def _disconnect_canvas_signals(self, canvas) -> None:
         try:
             canvas.structureIndexChanged.disconnect(self.structureIndexChanged.emit)
-        except (AttributeError, RuntimeError):
+        except (AttributeError, RuntimeError, TypeError):
             pass
+        for signal_name in ("CurrentAxesChanged", "viewMetaChanged"):
+            signal = getattr(canvas, signal_name, None)
+            if signal is not None:
+                try:
+                    signal.disconnect(self.refresh_stage_chrome)
+                except (AttributeError, RuntimeError, TypeError):
+                    pass
+
+    @staticmethod
+    def _enable_external_chrome(canvas) -> None:
+        """Ask the canvas to suppress its internal OpenGL main title/RMSE overlay."""
+        setter = getattr(canvas, "set_external_chrome_enabled", None)
+        if callable(setter):
+            try:
+                setter(True)
+            except Exception:
+                pass
+
+    def _reposition_outlier_pill(self) -> None:
+        """Keep the floating outlier callout anchored cleanly inside the stage."""
+        pill = getattr(self, "outlier_pill", None)
+        if pill is None:
+            return
+        try:
+            if not pill.isHidden():
+                pill.position_in_parent()
+        except RuntimeError:
+            pass
+
+    def _active_canvas_dataset(self, canvas):
+        """Return the dataset currently displayed in the canvas's main plot."""
+        if canvas is None:
+            return None
+        current_axes = getattr(canvas, "current_axes", None)
+        get_axes_dataset = getattr(canvas, "get_axes_dataset", None)
+        if current_axes is not None and callable(get_axes_dataset):
+            try:
+                dataset = get_axes_dataset(current_axes)
+                if dataset is not None:
+                    return dataset
+            except Exception:
+                pass
+        result_data = getattr(canvas, "nep_result_data", None)
+        datasets = getattr(result_data, "datasets", None) or []
+        if not datasets:
+            return None
+        get_active_idx = getattr(canvas, "get_active_dataset_index", None)
+        if callable(get_active_idx):
+            try:
+                idx = get_active_idx()
+                if idx is not None and 0 <= int(idx) < len(datasets):
+                    return datasets[int(idx)]
+            except Exception:
+                pass
+        return datasets[0]
+
+    def refresh_stage_chrome(self) -> None:
+        """Synchronize the Qt plot stage header and floating outlier pill with the canvas."""
+        header = getattr(self, "stage_header", None)
+        pill = getattr(self, "outlier_pill", None)
+        if header is None and pill is None:
+            return
+
+        canvas = getattr(self, "canvas", None)
+        result_data = getattr(canvas, "nep_result_data", None) if canvas is not None else None
+        datasets = list(getattr(result_data, "datasets", None) or [])
+        if not datasets:
+            if header is not None:
+                header.clear()
+                header.hide()
+            if pill is not None:
+                pill.update_summary(None, has_dataset=False)
+            return
+
+        active_dataset = self._active_canvas_dataset(canvas)
+
+        metrics = None
+        get_metrics = getattr(canvas, "get_dataset_metrics", None)
+        if callable(get_metrics):
+            try:
+                metrics = get_metrics(active_dataset)
+            except TypeError:
+                try:
+                    metrics = get_metrics()
+                except Exception:
+                    metrics = None
+            except Exception:
+                metrics = None
+
+        if not isinstance(metrics, dict) or (
+            not getattr(canvas, "is_placeholder", False)
+            and not metrics.get("title")
+            and not metrics.get("display_title")
+            and active_dataset is not None
+        ):
+            metrics = compute_fallback_dataset_metrics(active_dataset)
+
+        range_mode = getattr(canvas, "range_mode", None)
+        thumbnail_dock = getattr(canvas, "thumbnail_dock", None)
+
+        if header is not None:
+            header.update_metrics(
+                metrics,
+                range_mode=str(range_mode) if range_mode is not None else None,
+                thumbnail_dock=str(thumbnail_dock) if thumbnail_dock is not None else None,
+            )
+            header.show()
+
+        if pill is not None:
+            summary = None
+            get_outliers = getattr(canvas, "get_active_outlier_summary", None)
+            if callable(get_outliers):
+                try:
+                    summary = get_outliers()
+                except Exception:
+                    summary = None
+            pill.update_summary(summary, has_dataset=True)
+            if not pill.isHidden():
+                pill.position_in_parent()
+
+    def _on_range_mode_requested(self, mode: str) -> None:
+        """Apply a Smart Focus / Full Range request from the header or outlier pill."""
+        normalized = normalize_range_mode(mode)
+        canvas = getattr(self, "canvas", None)
+        if canvas is not None:
+            setter = getattr(canvas, "set_range_mode", None)
+            if callable(setter):
+                try:
+                    setter(normalized, persist=True)
+                except TypeError:
+                    setter(normalized)
+            elif hasattr(canvas, "range_mode"):
+                try:
+                    canvas.range_mode = normalized
+                except Exception:
+                    pass
+        header = getattr(self, "stage_header", None)
+        if header is not None:
+            header.set_range_mode(normalized)
+        self.refresh_stage_chrome()
+
+    def _on_thumbnail_dock_requested(self, dock: str) -> None:
+        """Apply a Bottom / Right thumbnail dock request from the header."""
+        normalized = normalize_thumbnail_dock(dock)
+        canvas = getattr(self, "canvas", None)
+        if canvas is not None:
+            setter = getattr(canvas, "set_thumbnail_dock", None)
+            if callable(setter):
+                try:
+                    setter(normalized, persist=True)
+                except TypeError:
+                    setter(normalized)
+            elif hasattr(canvas, "thumbnail_dock"):
+                try:
+                    canvas.thumbnail_dock = normalized
+                except Exception:
+                    pass
+        header = getattr(self, "stage_header", None)
+        if header is not None:
+            header.set_thumbnail_dock(normalized)
+        self.refresh_stage_chrome()
 
     def swith_canvas(self, canvas_type: CanvasMode = CanvasMode.VISPY, dataset=None, preserve_state=False) -> bool:
         """Instantiate the unified VisPy plotting canvas and attach it to the layout.
@@ -230,6 +483,7 @@ class NepResultPlotWidget(QWidget):
         try:
             candidate, fallback = create_result_canvas(requested_mode, self)
             candidate_host = resolve_canvas_host_widget(candidate)
+            self._enable_external_chrome(candidate)
             if dataset is not None:
                 candidate.init_axes(len(dataset.datasets))
                 candidate.set_nep_result_data(dataset)
@@ -275,6 +529,8 @@ class NepResultPlotWidget(QWidget):
             self._dispose_canvas(old_canvas, old_host)
         if dataset is not None:
             self.last_figure_num = len(dataset.datasets)
+        self.refresh_stage_chrome()
+        self._reposition_outlier_pill()
         return True
 
     def _connect_canvas_toolbar(self, canvas):
@@ -284,8 +540,11 @@ class NepResultPlotWidget(QWidget):
             return
         tool_bar.panSignal.connect(canvas.pan)
         tool_bar.resetSignal.connect(canvas.auto_range)
+        tool_bar.resetSignal.connect(self.refresh_stage_chrome)
         tool_bar.deleteSignal.connect(canvas.delete)
+        tool_bar.deleteSignal.connect(self.refresh_stage_chrome)
         tool_bar.revokeSignal.connect(canvas.revoke)
+        tool_bar.revokeSignal.connect(self.refresh_stage_chrome)
         tool_bar.undoSelectionSignal.connect(canvas.undo_selection)
         tool_bar.penSignal.connect(canvas.pen)
         canvas.tool_bar = tool_bar
@@ -298,8 +557,11 @@ class NepResultPlotWidget(QWidget):
         for signal, slot in (
             (tool_bar.panSignal, canvas.pan),
             (tool_bar.resetSignal, canvas.auto_range),
+            (tool_bar.resetSignal, self.refresh_stage_chrome),
             (tool_bar.deleteSignal, canvas.delete),
+            (tool_bar.deleteSignal, self.refresh_stage_chrome),
             (tool_bar.revokeSignal, canvas.revoke),
+            (tool_bar.revokeSignal, self.refresh_stage_chrome),
             (tool_bar.undoSelectionSignal, canvas.undo_selection),
             (tool_bar.penSignal, canvas.pen),
         ):
@@ -920,6 +1182,7 @@ class NepResultPlotWidget(QWidget):
         self._post_shift_energy_messages(data, selected_preset, baseline_store, values)
         # Energies change, the structure set does not: keep the selection.
         self.canvas.plot_nep_result(preserve_selection=True)
+        self.refresh_stage_chrome()
 
     def _is_dft_d3_running(self) -> bool:
         """Return whether a DFT-D3 background calculation is currently running."""
@@ -948,6 +1211,7 @@ class NepResultPlotWidget(QWidget):
         source_indices, potentials, forces, virials = result
         data.apply_dft_d3_results(mode, source_indices, potentials, forces, virials)
         self.canvas.plot_nep_result(preserve_selection=True)
+        self.refresh_stage_chrome()
 
     def _on_dft_d3_failed(self, message: str) -> None:
         """Surface DFT-D3 worker failures cleanly on the GUI thread."""
@@ -1321,9 +1585,11 @@ class NepResultPlotWidget(QWidget):
         dataset : Any
             Loaded NEP result container exposing descriptors and structures.
         """
+        self._enable_external_chrome(self.canvas)
         if self.last_figure_num != len(dataset.datasets):
             self.canvas.init_axes(len(dataset.datasets))
             self.last_figure_num = len(dataset.datasets)
 
         self.canvas.set_nep_result_data(dataset)
         self.canvas.plot_nep_result()
+        self.refresh_stage_chrome()

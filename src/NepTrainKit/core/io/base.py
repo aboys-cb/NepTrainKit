@@ -138,6 +138,9 @@ class StructureSyncRule:
             return False
         target = self._resolve_target(dataset)
         dataset.all_data[row_idx, target] = values
+        data_container = getattr(dataset, "data", None)
+        if data_container is not None and hasattr(data_container, "touch"):
+            data_container.touch()
         dataset._plot_coord_version = int(getattr(dataset, "_plot_coord_version", 0) or 0) + 1
         return True
 
@@ -286,6 +289,28 @@ class ResultData(DistributionAnalysisMixin, QObject):
         self._load_origin_thread: QThread | None = None
         self._content_revision = 0
         self._modified_reference_fields: set[str] = set()
+        self._dirty_revision = 0
+        self._clean_revision = 0
+        self._is_unsaved_in_memory = False
+
+    @property
+    def is_dirty(self) -> bool:
+        """Return whether the dataset has unexported edits or unsaved in-memory data."""
+        return bool(
+            self._is_unsaved_in_memory
+            or self._dirty_revision != self._clean_revision
+        )
+
+    def mark_dirty(self) -> None:
+        """Mark the dataset as having unexported changes."""
+        self._dirty_revision += 1
+
+    def mark_clean(self, *, revision: int | None = None) -> None:
+        """Mark the dataset as clean unless newer edits occurred after ``revision``."""
+        if revision is not None and int(revision) != int(self._dirty_revision):
+            return
+        self._clean_revision = int(self._dirty_revision)
+        self._is_unsaved_in_memory = False
 
     def move_to_load_thread(self, thread: QThread) -> None:
         """Move this long-lived result object to a loader and remember its owner."""
@@ -605,19 +630,28 @@ class ResultData(DistributionAnalysisMixin, QObject):
         if "force" in field_iter and "force_vector" not in field_iter:
             field_iter.append("force_vector")
         changed = False
+        applied_targets: set[tuple[int, Any]] = set()
         for name in field_iter:
             rule = self._structure_sync_rules.get(name)
             if rule is None:
                 continue
+            target_dataset = getattr(self, rule.dataset_attr, None)
+            dedup_key = (id(target_dataset), rule.collector) if target_dataset is not None else None
+            if dedup_key is not None and dedup_key in applied_targets:
+                self._modified_reference_fields.add(name)
+                continue
             if rule.apply(self, indices):
                 changed = True
                 self._modified_reference_fields.add(name)
+                if dedup_key is not None:
+                    applied_targets.add(dedup_key)
         if changed:
             self._structure_content_changed()
 
     def _structure_content_changed(self) -> None:
         self.structure.data.touch()
         self._content_revision += 1
+        self.mark_dirty()
         self.updateInfoSignal.emit()
     def write_prediction(self):
         """Create a ``nep.in`` stub when large datasets require prediction mode.
@@ -1078,6 +1112,8 @@ class ResultData(DistributionAnalysisMixin, QObject):
         """Write active (non-removed) structures to ``save_file_path``."""
         active = self.structure.now_data if _structures is None else _structures
         _export_active_xyz(active, save_file_path, extxyz_writer=write_structures_extxyz_atomic)
+        if _structures is None and len(active) > 0:
+            self.mark_clean()
 
     def export_active_npy(
         self,
@@ -1101,6 +1137,8 @@ class ResultData(DistributionAnalysisMixin, QObject):
             mixed_atom_numb_pad=mixed_atom_numb_pad,
             npy_writer=save_npy_structure,
         )
+        if _structures is None and len(active) > 0:
+            self.mark_clean()
 
     def export_removed_xyz(self, save_file_path: str | Path, *, _structures=None) -> None:
         """Write removed structures (if any) to ``save_file_path``."""
@@ -1159,6 +1197,8 @@ class ResultData(DistributionAnalysisMixin, QObject):
         """Export active and removed structures into ``save_path`` folder as extxyz."""
         active, removed = (self.structure.now_data, self.structure.remove_data) if _groups is None else _groups
         _export_model_extxyz(active, removed, save_path, extxyz_writer=write_structures_extxyz_atomic)
+        if _groups is None:
+            self.mark_clean()
 
     def export_model_npy(
         self,
@@ -1190,6 +1230,8 @@ class ResultData(DistributionAnalysisMixin, QObject):
                 ).format(path=export_target)
             ),
         )
+        if _groups is None and (active_structures or removed_structures):
+            self.mark_clean()
 
     def export_model_xyz(self, save_path: str | Path) -> None:
         """Export active and removed structures into ``save_path`` folder."""
@@ -1200,9 +1242,44 @@ class ResultData(DistributionAnalysisMixin, QObject):
         mapped = self.structure.convert_index(index)
         return self.structure.all_data[mapped][0]
 
+    def _all_sync_datasets(self) -> list[Any]:
+        """Return deduplicated visible and auxiliary datasets for mask sync."""
+        datasets: list[Any] = []
+        seen: set[int] = set()
+        for dataset in self.datasets:
+            if dataset is not None and id(dataset) not in seen:
+                seen.add(id(dataset))
+                datasets.append(dataset)
+        for attr in (
+            "_force_vector_dataset",
+            "_spin_force_vector_dataset",
+            "_mforce_vector_dataset",
+            "_stress_dataset",
+        ):
+            dataset = getattr(self, attr, None)
+            if dataset is not None and id(dataset) not in seen:
+                seen.add(id(dataset))
+                datasets.append(dataset)
+        return datasets
+
     def remove(self, i: int) -> None:
         """Remove the structure ``i`` across all datasets."""
-        remove_across_datasets(self.structure, self.datasets, i)
+        if isinstance(i, (int, np.integer)):
+            target: int | list[int] = int(i)
+            removed_indices = [target]
+        elif isinstance(i, np.ndarray):
+            removed_indices = [int(idx) for idx in i.ravel().tolist()]
+            target = removed_indices
+        else:
+            removed_indices = [int(idx) for idx in i]
+            target = removed_indices
+        before_version = getattr(getattr(self.structure, "data", None), "version", None)
+        remove_across_datasets(self.structure, self._all_sync_datasets(), target)
+        if removed_indices and getattr(self, "select_index", None):
+            self.select_index.difference_update(removed_indices)
+        after_version = getattr(getattr(self.structure, "data", None), "version", None)
+        if before_version != after_version:
+            self.mark_dirty()
         self.updateInfoSignal.emit()
 
     @property
@@ -1212,7 +1289,11 @@ class ResultData(DistributionAnalysisMixin, QObject):
 
     def revoke(self) -> None:
         """Undo the most recent removal across structures and datasets."""
-        revoke_across_datasets(self.structure, self.datasets)
+        before_version = getattr(getattr(self.structure, "data", None), "version", None)
+        revoke_across_datasets(self.structure, self._all_sync_datasets())
+        after_version = getattr(getattr(self.structure, "data", None), "version", None)
+        if before_version != after_version:
+            self.mark_dirty()
         self.updateInfoSignal.emit()
 
     @timeit
@@ -1472,7 +1553,122 @@ class ResultData(DistributionAnalysisMixin, QObject):
         ):
             yield progress
 
+        revision = self._content_revision
         self.sync_structures(["energy"])
+        if self.structure.now_data.size > 0 and self._content_revision == revision:
+            self.mark_dirty()
+
+    def snapshot_dft_d3_targets(self) -> tuple[npt.NDArray[np.int64], list[Structure]]:
+        """Capture active ``(source_indices, structure_copies)`` for thread-safe DFT-D3."""
+        indices = np.asarray(self.structure.now_indices, dtype=np.int64).copy()
+        structures = [self.structure.all_data[int(idx)].copy() for idx in indices]
+        return indices, structures
+
+    def compute_dft_d3_correction(
+        self,
+        functional: str,
+        cutoff: float,
+        cutoff_cn: float,
+        *,
+        source_indices: Sequence[int] | npt.NDArray[np.int64] | None = None,
+        structures: Sequence[Structure] | None = None,
+    ) -> tuple[
+        npt.NDArray[np.int64],
+        npt.NDArray[np.float64],
+        list[npt.NDArray[np.float64]],
+        npt.NDArray[np.float64],
+    ]:
+        """Compute pure numeric DFT-D3 outputs without mutating ``self``."""
+        if source_indices is None or structures is None:
+            captured_indices, captured_structures = self.snapshot_dft_d3_targets()
+        else:
+            captured_indices = np.asarray(source_indices, dtype=np.int64).copy()
+            captured_structures = list(structures)
+        if captured_indices.size == 0 or not captured_structures:
+            return (
+                np.empty(0, dtype=np.int64),
+                np.empty(0, dtype=np.float64),
+                [],
+                np.empty((0, 9), dtype=np.float64),
+            )
+        if self.nep_txt_path is None:
+            raise RuntimeError("NEP model path is required for DFT-D3 calculation.")
+        nep_calc = NepCalculator(
+            model_file=self.nep_txt_path.as_posix(),
+            backend=NepBackend.CPU,
+            chunk_max_atoms=Config.getint("nep", "chunk_max_atoms", 100000),
+        )
+        try:
+            prediction = nep_calc.predict_dftd3(
+                captured_structures,
+                functional=functional,
+                cutoff=cutoff,
+                cutoff_cn=cutoff_cn,
+            )
+        finally:
+            close_calc = getattr(nep_calc, "close", None)
+            if callable(close_calc):
+                try:
+                    close_calc()
+                except Exception:
+                    pass
+        potentials = np.asarray(prediction.energy, dtype=np.float64).copy()
+        forces = [np.asarray(block, dtype=np.float64).copy() for block in prediction.force_blocks()]
+        virials = np.asarray(prediction.structure_virials, dtype=np.float64).copy()
+        return captured_indices, potentials, forces, virials
+
+    def apply_dft_d3_results(
+        self,
+        mode: int,
+        source_indices: Sequence[int] | npt.NDArray[np.int64],
+        potentials: npt.NDArray[np.floating],
+        forces: Sequence[npt.NDArray[np.floating]],
+        virials: npt.NDArray[np.floating],
+    ) -> npt.NDArray[np.int64]:
+        """Apply precomputed DFT-D3 corrections to the captured active ``source_indices``."""
+        captured = np.asarray(source_indices, dtype=np.int64).ravel()
+        if captured.size == 0:
+            return np.empty(0, dtype=np.int64)
+        total = len(self.structure.all_data)
+        active_mask = self.structure.data.mask_array
+        factor = 1 if int(mode) == 0 else -1
+        applied_indices: list[int] = []
+        for pos, raw_idx in enumerate(captured.tolist()):
+            if raw_idx < 0 or raw_idx >= total or not bool(active_mask[raw_idx]):
+                continue
+            structure = self.structure.all_data[raw_idx]
+            if getattr(structure, "has_energy", True):
+                try:
+                    structure.energy = float(
+                        np.float64(structure.energy) + np.float64(potentials[pos]) * factor
+                    )
+                except Exception:
+                    pass
+            if getattr(structure, "has_forces", True):
+                try:
+                    structure.forces = (
+                        np.asarray(structure.forces, dtype=np.float64)
+                        + np.asarray(forces[pos], dtype=np.float64) * factor
+                    )
+                except Exception:
+                    pass
+            if getattr(structure, "has_virial", False):
+                try:
+                    structure.virial = (
+                        np.asarray(structure.virial, dtype=np.float64)
+                        + np.asarray(virials[pos], dtype=np.float64) * len(structure) * factor
+                    )
+                except Exception:
+                    pass
+            applied_indices.append(raw_idx)
+
+        applied = np.asarray(applied_indices, dtype=np.int64)
+        if applied.size > 0:
+            revision = self._content_revision
+            self.sync_structures(["energy", "force", "virial", "stress"], applied)
+            if self._content_revision == revision:
+                self._structure_content_changed()
+        return applied
 
     def apply_dft_d3_correction(
         self,
@@ -1486,41 +1682,17 @@ class ResultData(DistributionAnalysisMixin, QObject):
             "DFT-D3 calculations are CPU-only; NepTrainKit will use CPU "
             "regardless of the selected NEP backend."
         )
-        nep_calc = NepCalculator(
-            model_file=self.nep_txt_path.as_posix(),
-            backend=NepBackend.CPU,
-            chunk_max_atoms=Config.getint("nep", "chunk_max_atoms", 100000),
-        )
-
-        prediction = nep_calc.predict_dftd3(
-            self.structure.now_data.tolist(),
+        source_indices, structures = self.snapshot_dft_d3_targets()
+        if source_indices.size == 0:
+            return
+        captured_indices, potentials, forces, virials = self.compute_dft_d3_correction(
             functional=functional,
             cutoff=cutoff,
             cutoff_cn=cutoff_cn,
+            source_indices=source_indices,
+            structures=structures,
         )
-        potentials = prediction.energy
-        forces = prediction.force_blocks()
-        virials = prediction.structure_virials
-
-        if self.structure.now_data.size == 0:
-            return
-        factor = 1 if mode == 0 else -1
-        for idx, structure in enumerate(self.structure.now_data):
-            try:
-                structure.energy += potentials[idx] * factor
-            except Exception:
-                pass
-            try:
-                structure.forces += forces[idx] * factor
-            except Exception:
-                pass
-            if getattr(structure, "has_virial", False):
-                try:
-                    structure.virial += virials[idx]*len(structure) * factor
-                except Exception:
-                    pass
-
-        self.sync_structures(["energy", "force", "virial", "stress"])
+        self.apply_dft_d3_results(mode, captured_indices, potentials, forces, virials)
 
     def _load_descriptors(self):
         """Load cached descriptors or generate them with the calculator."""

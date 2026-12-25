@@ -3,6 +3,7 @@
 import json
 import traceback
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from PySide6.QtCore import Qt, Signal
@@ -86,6 +87,9 @@ class NepResultPlotWidget(QWidget):
         self._canvas_fallback_warned = False
         self._vispy_unavailable = False
         self._overlay_dialog_refs: list[TrainingOverlayDialog] = []
+        self._dft_d3_task: BackgroundTask | None = None
+        self._dft_d3_job: tuple[int, Any, Any, int] | None = None
+        self._dft_d3_token = 0
         self.swith_canvas(CanvasMode.VISPY)
 
     @staticmethod
@@ -834,10 +838,71 @@ class NepResultPlotWidget(QWidget):
         # Energies change, the structure set does not: keep the selection.
         self.canvas.plot_nep_result(preserve_selection=True)
 
+    def _is_dft_d3_running(self) -> bool:
+        """Return whether a DFT-D3 background calculation is currently running."""
+        task = getattr(self, "_dft_d3_task", None)
+        if task is None:
+            return False
+        try:
+            return bool(task.isRunning())
+        except RuntimeError:
+            self._dft_d3_task = None
+            return False
+
+    def _on_dft_d3_succeeded(self, result) -> None:
+        """Apply pure numeric DFT-D3 results on the GUI thread if still current."""
+        job = getattr(self, "_dft_d3_job", None)
+        if job is None:
+            return
+        token, _task, data, mode = job
+        if token != getattr(self, "_dft_d3_token", None):
+            return
+        self._dft_d3_job = None
+        if getattr(self.canvas, "nep_result_data", None) is not data:
+            return
+        if result is None:
+            return
+        source_indices, potentials, forces, virials = result
+        data.apply_dft_d3_results(mode, source_indices, potentials, forces, virials)
+        self.canvas.plot_nep_result(preserve_selection=True)
+
+    def _on_dft_d3_failed(self, message: str) -> None:
+        """Surface DFT-D3 worker failures cleanly on the GUI thread."""
+        MessageManager.send_warning_message(
+            self.tr("DFT-D3 calculation failed: {message}").format(message=message)
+        )
+
+    def _on_dft_d3_finished(self) -> None:
+        """Release active DFT-D3 worker tracking once the thread finishes."""
+        task = getattr(self, "_dft_d3_task", None)
+        try:
+            sender = self.sender()
+        except RuntimeError:
+            sender = None
+        if sender is not None and sender is not task:
+            return
+        if task is not None and getattr(task, "outcome", None) != "succeeded":
+            job = getattr(self, "_dft_d3_job", None)
+            if job is not None and job[1] is task:
+                self._dft_d3_job = None
+        self._dft_d3_task = None
+
     def calc_dft_d3(self):
         """Collect DFT-D3 parameters from the user and start the calculation asynchronously."""
         data = self.canvas.nep_result_data
         if data is None:
+            return
+        if self._is_dft_d3_running():
+            MessageManager.send_info_message(
+                self.tr("A DFT-D3 calculation is already running.")
+            )
+            return
+        owner = self._parent.parentWidget() if isinstance(self._parent, QWidget) else None
+        if owner is not None and callable(getattr(owner, "_is_busy", None)) and owner._is_busy():
+            MessageManager.send_info_message(self.tr("Dataset is currently loading."))
+            return
+        if getattr(getattr(data, "structure", None), "num", 0) == 0:
+            MessageManager.send_info_message(self.tr("No active structures to calculate."))
             return
         function = Config.get("widget", "functional", "scan")
         cutoff = Config.getfloat("widget", "cutoff", 12)
@@ -852,6 +917,14 @@ class NepResultPlotWidget(QWidget):
         if not box.exec():
             return
 
+        if self.canvas.nep_result_data is not data:
+            return
+        if self._is_dft_d3_running():
+            MessageManager.send_info_message(
+                self.tr("A DFT-D3 calculation is already running.")
+            )
+            return
+
         mode = box.modeCombo.currentIndex()
         d3_cutoff = box.d1SpinBox.value()
         d3_cutoff_cn = box.d1cnSpinBox.value()
@@ -861,9 +934,31 @@ class NepResultPlotWidget(QWidget):
         Config.set("widget", "functional", functional)
         Config.set("widget", "d3_mode", mode)
 
+        source_indices, structures = data.snapshot_dft_d3_targets()
+        if source_indices.size == 0:
+            return
+
+        MessageManager.send_info_message(
+            "DFT-D3 calculations are CPU-only; NepTrainKit will use CPU "
+            "regardless of the selected NEP backend."
+        )
+
         thread = BackgroundTask(self._parent, show_tip=True, title=self.tr("Calculating DFT-D3"))
-        thread.start_work(data.apply_dft_d3_correction, mode, functional, d3_cutoff, d3_cutoff_cn)
-        thread.succeeded.connect(lambda _result: self.canvas.plot_nep_result(preserve_selection=True))
+        token = int(getattr(self, "_dft_d3_token", 0) or 0) + 1
+        self._dft_d3_token = token
+        self._dft_d3_task = thread
+        self._dft_d3_job = (token, thread, data, mode)
+        thread.succeeded.connect(self._on_dft_d3_succeeded)
+        thread.failed.connect(self._on_dft_d3_failed)
+        thread.finished.connect(self._on_dft_d3_finished)
+        thread.start_work(
+            data.compute_dft_d3_correction,
+            functional,
+            d3_cutoff,
+            d3_cutoff_cn,
+            source_indices=source_indices,
+            structures=structures,
+        )
 
     def _run_distribution_analysis_task(self, data, request) -> dict:
         """Run distribution analysis in a worker thread and return the payload."""

@@ -643,15 +643,25 @@ class NepTrainResultData(ResultData):
             else None
         )
         if force_array.size != 0 and default_forces == ForcesMode.Norm:
-            force_array = aggregate_per_atom_to_structure(force_array, self.atoms_num_list, map_func=np.linalg.norm, axis=0)
-            self._force_dataset = NepPlotData(force_array, title="force")
+            norm_force_array = aggregate_per_atom_to_structure(
+                force_array,
+                self.atoms_num_list,
+                map_func=np.linalg.norm,
+                axis=0,
+            )
+            self._force_dataset = NepPlotData(norm_force_array, title="force")
+        elif self._force_vector_dataset is not None:
+            self._force_dataset = self._force_vector_dataset
         else:
-            groups = self.atoms_num_list if force_array.size else 1
-            self._force_dataset = NepPlotData(force_array, group_list=groups, title="force")
+            self._force_dataset = NepPlotData(force_array, group_list=1, title="force")
         # Spin force (magnetic force) dataset, display only
         if spin_force_array.size != 0:
-            self._spin_force_vector_dataset = NepPlotData(spin_force_array, group_list=self.atoms_num_list, title="mforce")
-            self._spin_force_dataset = NepPlotData(spin_force_array, group_list=self.atoms_num_list, title="mforce")
+            self._spin_force_vector_dataset = NepPlotData(
+                spin_force_array,
+                group_list=self.atoms_num_list,
+                title="mforce",
+            )
+            self._spin_force_dataset = self._spin_force_vector_dataset
         else:
             self._spin_force_vector_dataset = None
             self._spin_force_dataset = None
@@ -754,7 +764,8 @@ class NepTrainResultData(ResultData):
         ref_energies = np.array([s.energy if s.has_energy else np.nan for s in self.structure.now_data], dtype=np.float64)
         energy_array = concat_nep_dft_array(np.asarray(potentials, dtype=np.float64), ref_energies)
 
-        energy_array=energy_array/ self.atoms_num_list.reshape(-1, 1)
+        active_atoms_num = self.atoms_num_list[self.structure.now_indices]
+        energy_array = energy_array / active_atoms_num.reshape(-1, 1)
         energy_array = np.asarray(energy_array, dtype=get_storage_float_dtype())
         if energy_array.size != 0 and self.cache_outputs_enabled():
             np.savetxt(self.energy_out_path, energy_array, fmt='%.17g')
@@ -796,7 +807,8 @@ class NepTrainResultData(ResultData):
         tuple[numpy.ndarray, numpy.ndarray]
             Tuple of (virial_array, stress_array) stored for later plotting.
         """
-        coefficient = (self.atoms_num_list / np.array([s.volume for s in self.structure.now_data ]))[:, np.newaxis]
+        active_atoms_num = self.atoms_num_list[self.structure.now_indices]
+        coefficient = (active_atoms_num / np.array([s.volume for s in self.structure.now_data]))[:, np.newaxis]
 
         ref_virials = np.vstack([
             s.nep_virial if s.has_virial else np.full(6, np.nan, dtype=np.float64)
@@ -1030,7 +1042,8 @@ class _NepResponseResultData(ResultData):
         return result
 
     def _response_references(self) -> np.ndarray:
-        references = np.full((len(self.atoms_num_list), self._width), np.nan)
+        active_atoms_num = self.atoms_num_list[self.structure.now_indices]
+        references = np.full((len(active_atoms_num), self._width), np.nan)
         for row, structure in zip(references, self.structure.now_data):
             try:
                 values = getattr(structure, f"nep_{self._quantity}")
@@ -1089,7 +1102,8 @@ class _NepResponseResultData(ResultData):
             raise ValueError(
                 f"{self._response_path.name} has shape {predictions.shape}; expected {references.shape}."
             )
-        predictions = predictions / self.atoms_num_list[:, None]
+        active_atoms_num = self.atoms_num_list[self.structure.now_indices]
+        predictions = predictions / active_atoms_num[:, None]
         response = np.column_stack([predictions, references]).astype(get_storage_float_dtype())
         if self.cache_outputs_enabled():
             with atomic_text_output(self._response_path) as file:

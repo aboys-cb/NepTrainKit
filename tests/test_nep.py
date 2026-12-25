@@ -1844,5 +1844,257 @@ def test_parallel_dataset_result_inverse_select(tmp_path, result_cls, fixture, d
     assert 3 not in result.select_index
 
 
+def test_nep_raw_shares_force_dataset_and_norm_syncs_aux_and_hidden_stress(tmp_path):
+    data_dir = tmp_path / "nep"
+    shutil.copytree(Path(__file__).parent / "data/nep", data_dir)
+    prev_mode = Config.get("widget", "forces_data", ForcesMode.Raw)
+    try:
+        Config.set("widget", "forces_data", ForcesMode.Raw)
+        raw_res = NepTrainResultData.from_path(data_dir / "train.xyz")
+        raw_res.load()
+        assert raw_res.force is raw_res._force_vector_dataset
+        raw_res.remove(0)
+        raw_res.remove(1)
+        raw_res.revoke()
+        assert raw_res.structure.now_indices.tolist()[0] == 1
+        assert raw_res.energy.num == 24
+        assert raw_res.force.num == int(np.sum(raw_res.atoms_num_list[1:]))
+
+        Config.set("widget", "forces_data", ForcesMode.Norm)
+        norm_res = NepTrainResultData.from_path(data_dir / "train.xyz")
+        norm_res.load()
+        assert norm_res.force is not norm_res._force_vector_dataset
+        # Simulate spin model hiding _stress_dataset from datasets property
+        norm_res.is_spin_model = True
+        assert norm_res.stress not in norm_res.datasets
+
+        orig_atoms = norm_res._force_vector_dataset.num
+        atoms0 = int(norm_res.atoms_num_list[0])
+        norm_res.remove(0)
+        assert norm_res.force.num == 24
+        assert norm_res._force_vector_dataset.num == orig_atoms - atoms0
+        assert norm_res.stress.num == 24
+
+        norm_res.revoke()
+        assert norm_res.force.num == 25
+        assert norm_res._force_vector_dataset.num == orig_atoms
+        assert norm_res.stress.num == 25
+    finally:
+        Config.set("widget", "forces_data", prev_mode if prev_mode is not None else ForcesMode.Raw)
+
+
+def test_remove_discards_stale_select_index_and_keeps_repr_and_export_consistent(tmp_path):
+    data_dir = tmp_path / "nep"
+    shutil.copytree(Path(__file__).parent / "data/nep", data_dir)
+    result = NepTrainResultData.from_path(data_dir / "train.xyz")
+    result.load()
+
+    result.select([0, 1, 2])
+    result.remove(1)
+    assert result.select_index == {0, 2}
+    assert len(result.get_selected_structures()) == 2
+    assert "Sel: 2 Unsel: 22" in repr(result)
+
+    out_xyz = tmp_path / "selected_after_remove.xyz"
+    result.export_selected_xyz(out_xyz)
+    assert len(Structure.read_multiple(str(out_xyz))) == 2
+
+    # Set input works cleanly too
+    result.remove({0, 2})
+    assert result.select_index == set()
+    assert "Sel: 0 Unsel: 22" in repr(result)
+
+
+def test_save_helpers_and_response_use_active_atoms_num_after_deletion(tmp_path):
+    data_dir = tmp_path / "nep"
+    shutil.copytree(Path(__file__).parent / "data/nep", data_dir)
+    result = NepTrainResultData.from_path(data_dir / "train.xyz")
+    result.load()
+    result.set_cache_outputs_override(False)
+    # Give distinct atom counts so slicing bugs show up numerically as well as by shape
+    result.atoms_num_list = np.arange(1, len(result.atoms_num_list) + 1, dtype=np.int64)
+    result.remove([0, 2])
+
+    active_count = len(result.structure.now_indices)
+    potentials = np.arange(active_count, dtype=np.float64) * 10.0
+    saved_e = result._save_energy_data(potentials)
+    assert saved_e.shape == (active_count, 2)
+    expected_atoms = result.atoms_num_list[result.structure.now_indices]
+    assert_allclose(saved_e[:, 0], potentials / expected_atoms, rtol=1e-5)
+
+    virials = np.ones((active_count, 6), dtype=np.float64)
+    saved_v, saved_s = result._save_virial_and_stress_data(virials)
+    assert saved_v.shape == (active_count, 12)
+    assert saved_s.shape == (active_count, 12)
+
+    # _NepResponseResultData._load_response after deletion
+    dipole_dir = tmp_path / "dipole"
+    shutil.copytree(Path(__file__).parent / "data/dipole", dipole_dir)
+    dipole = NepDipoleResultData.from_path(dipole_dir / "train.xyz")
+    dipole.set_cache_outputs_override(False)
+    dipole.load_structures()
+    dipole._dipole_dataset = NepPlotData(np.zeros((dipole.structure.num, 6)), title="dipole")
+    dipole._descriptor_dataset = NepPlotData(np.zeros((dipole.structure.num, 2)), title="descriptor")
+    dipole.remove([0, 1])
+    dipole._force_recalculate_outputs = True
+    n_active = len(dipole.structure.now_indices)
+    dipole.nep_calc = SimpleNamespace(
+        dipoles=lambda frames: np.ones((len(frames), 3), dtype=np.float64) * 6.0
+    )
+    response = dipole._load_response()
+    assert response.shape == (n_active, 6)
+    assert_allclose(
+        response[:, :3],
+        (np.ones((n_active, 3)) * 6.0) / dipole.atoms_num_list[dipole.structure.now_indices, None],
+        rtol=1e-5,
+    )
+
+
+def test_dft_d3_live_race_applies_to_captured_indices_and_guards_replacement(tmp_path):
+    data_dir = tmp_path / "nep"
+    shutil.copytree(Path(__file__).parent / "data/nep", data_dir)
+    result = NepTrainResultData.from_path(data_dir / "train.xyz")
+    result.load()
+    result.remove(list(range(3, result.structure.num)))  # Keep structures [0, 1, 2]
+
+    orig_energies = [float(result.structure.all_data[i].energy) for i in (0, 1, 2)]
+    orig_energy_ver = result.energy.data.version
+
+    captured_indices, captured_structures = result.snapshot_dft_d3_targets()
+    assert captured_indices.tolist() == [0, 1, 2]
+
+    fake_pred = SimpleNamespace(
+        energy=np.array([10.0, 20.0, 30.0], dtype=np.float64),
+        force_blocks=lambda: [np.zeros_like(s.forces, dtype=np.float64) for s in captured_structures],
+        structure_virials=np.zeros((3, 9), dtype=np.float64),
+    )
+    with patch("NepTrainKit.core.io.base.NepCalculator") as calc_cls:
+        calc_cls.return_value.predict_dftd3.return_value = fake_pred
+        computed = result.compute_dft_d3_correction(
+            functional="pbe",
+            cutoff=12.0,
+            cutoff_cn=6.0,
+            source_indices=captured_indices,
+            structures=captured_structures,
+        )
+
+    # Worker compute must not mutate ResultData before GUI completion
+    assert [float(result.structure.all_data[i].energy) for i in (0, 1, 2)] == orig_energies
+    assert result.energy.data.version == orig_energy_ver
+
+    # Simulate user deleting structure 0 while worker was running!
+    result.remove(0)
+
+    # Now apply computed results on GUI thread
+    applied = result.apply_dft_d3_results(0, *computed)
+    assert applied.tolist() == [1, 2]
+    # Structure 0 was deleted: untouched; 1 gets +20 (NOT +10!), 2 gets +30 (NOT +20!)
+    assert result.structure.all_data[0].energy == pytest.approx(orig_energies[0])
+    assert result.structure.all_data[1].energy == pytest.approx(orig_energies[1] + 20.0)
+    assert result.structure.all_data[2].energy == pytest.approx(orig_energies[2] + 30.0)
+    assert result.energy.data.version > orig_energy_ver
+    assert result.is_dirty is True
+
+
+def test_calc_dft_d3_connects_before_start_blocks_reentry_and_discards_replaced_dataset(tmp_path):
+    data_dir = tmp_path / "nep"
+    shutil.copytree(Path(__file__).parent / "data/nep", data_dir)
+    data_a = NepTrainResultData.from_path(data_dir / "train.xyz")
+    data_a.load()
+    data_b = NepTrainResultData.from_path(data_dir / "train.xyz")
+    data_b.load()
+
+    widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
+    widget._parent = None
+    widget._dft_d3_task = None
+    widget._dft_d3_job = None
+    widget._dft_d3_token = 0
+    widget.canvas = SimpleNamespace(nep_result_data=data_a, plot_nep_result=MagicMock())
+
+    events: list[str] = []
+
+    class FakeSignal:
+        def __init__(self, name):
+            self.name = name
+            self.slots = []
+
+        def connect(self, slot):
+            events.append(f"connect:{self.name}")
+            self.slots.append(slot)
+
+        def emit(self, *args):
+            for slot in list(self.slots):
+                slot(*args)
+
+    class FakeTask:
+        def __init__(self, *_a, **_kw):
+            self.succeeded = FakeSignal("succeeded")
+            self.failed = FakeSignal("failed")
+            self.finished = FakeSignal("finished")
+            self.running = False
+            self.outcome = "idle"
+            self.start_args = None
+
+        def isRunning(self):
+            return self.running
+
+        def start_work(self, func, *args, **kwargs):
+            events.append("start_work")
+            self.running = True
+            self.start_args = (func, args, kwargs)
+
+    fake_box = SimpleNamespace(
+        functionEdit=SimpleNamespace(setText=lambda _v: None, text=lambda: "pbe"),
+        d1SpinBox=SimpleNamespace(setValue=lambda _v: None, value=lambda: 12.0),
+        d1cnSpinBox=SimpleNamespace(setValue=lambda _v: None, value=lambda: 6.0),
+        modeCombo=SimpleNamespace(setCurrentIndex=lambda _v: None, currentIndex=lambda: 0),
+        exec=lambda: True,
+    )
+    created_tasks: list[FakeTask] = []
+
+    def make_task(*args, **kwargs):
+        task = FakeTask(*args, **kwargs)
+        created_tasks.append(task)
+        return task
+
+    with (
+        patch.object(nep_view_module, "DFTD3MessageBox", return_value=fake_box),
+        patch.object(nep_view_module, "BackgroundTask", side_effect=make_task),
+        patch.object(nep_view_module.MessageManager, "send_info_message") as info_mock,
+    ):
+        widget.calc_dft_d3()
+        # Signals must be connected strictly before start_work
+        assert events.index("connect:succeeded") < events.index("start_work")
+        assert events.index("connect:failed") < events.index("start_work")
+        assert events.index("connect:finished") < events.index("start_work")
+        assert len(created_tasks) == 1
+        assert created_tasks[0].start_args[0] == data_a.compute_dft_d3_correction
+
+        # Second concurrent invocation while running must be ignored
+        widget.calc_dft_d3()
+        assert len(created_tasks) == 1
+        assert any("already running" in call.args[0] for call in info_mock.call_args_list)
+
+    # Replace active dataset before D3 completes -> stale result must be discarded!
+    widget.canvas.nep_result_data = data_b
+    orig_a0 = float(data_a.structure.all_data[0].energy)
+    orig_b0 = float(data_b.structure.all_data[0].energy)
+    created_tasks[0].outcome = "succeeded"
+    created_tasks[0].running = False
+    created_tasks[0].succeeded.emit(
+        (
+            np.array([0], dtype=np.int64),
+            np.array([999.0], dtype=np.float64),
+            [np.zeros_like(data_a.structure.all_data[0].forces)],
+            np.zeros((1, 9), dtype=np.float64),
+        )
+    )
+    created_tasks[0].finished.emit()
+    assert float(data_a.structure.all_data[0].energy) == pytest.approx(orig_a0)
+    assert float(data_b.structure.all_data[0].energy) == pytest.approx(orig_b0)
+    widget.canvas.plot_nep_result.assert_not_called()
+    assert widget._dft_d3_task is None
+
+
 if __name__ == "__main__":
     unittest.main()

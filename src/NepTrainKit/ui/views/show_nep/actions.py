@@ -203,6 +203,17 @@ def refresh_export_actions(viewer: Any) -> None:
         viewer._stop_playback()
 
 
+def _is_interactive_viewer(viewer: Any) -> bool:
+    """Return True when ``viewer`` is a currently visible Qt widget."""
+    is_visible = getattr(viewer, "isVisible", None)
+    if callable(is_visible):
+        try:
+            return bool(is_visible())
+        except RuntimeError:
+            return False
+    return False
+
+
 def export_structures(viewer: Any, scope: str) -> None:
     """Export structures for ``scope`` ('all', 'active', 'selected', or 'removed')."""
     _tr = resolve_tr(viewer)
@@ -259,7 +270,54 @@ def export_structures(viewer: Any, scope: str) -> None:
         )
     if not path:
         return
+    if scope == "all" and not npy:
+        target_dir = Path(path)
+        existing_files = [
+            name
+            for name in ("export_good_model.xyz", "export_remove_model.xyz")
+            if (target_dir / name).exists()
+        ]
+        if existing_files:
+            message_box_cls = resolve_show_nep_symbol(
+                "MessageBox",
+                MessageBox,
+                original=_ORIG_MESSAGE_BOX,
+            )
+            confirm = getattr(viewer, "_confirm_overwrite_export_files", None)
+            interactive = _is_interactive_viewer(viewer)
+            patched_box = message_box_cls is not _ORIG_MESSAGE_BOX
+            if callable(confirm):
+                if not confirm(existing_files):
+                    return
+            elif interactive or patched_box:
+                tr = resolve_tr(viewer)
+                file_list = ", ".join(existing_files)
+                box = message_box_cls(
+                    _tr("Confirm"),
+                    tr(
+                        "The selected folder already contains existing export files ({files}).\n"
+                        "Do you want to overwrite them?"
+                    ).format(files=file_list),
+                    viewer,
+                )
+                box.exec_()
+                if box.result() == 0:
+                    return
+    exported_revision = (
+        getattr(data, "_dirty_revision", None)
+        if scope in ("all", "active")
+        else None
+    )
     thread = task_cls(viewer, show_tip=True, title="Exporting data")
+    if exported_revision is not None and callable(getattr(data, "mark_clean", None)):
+        succeeded_sig = getattr(thread, "succeeded", None)
+        connect_fn = getattr(succeeded_sig, "connect", None)
+        if callable(connect_fn):
+            connect_fn(
+                lambda _res, _data=data, _rev=exported_revision: _data.mark_clean(
+                    revision=_rev
+                )
+            )
     if npy:
         thread.start_work(
             data.prepare_export(scope, npy=True),

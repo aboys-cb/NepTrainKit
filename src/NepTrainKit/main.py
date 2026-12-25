@@ -44,6 +44,7 @@ from qfluentwidgets import (
     FluentIcon,
     InfoBadge,
     InfoBadgePosition,
+    MessageBox,
 )
 from loguru import logger
 
@@ -351,8 +352,107 @@ class NepTrainKitMainWindow(FluentWindow):
             desktop.y() + (desktop.height() - self.height()) // 2,
         )
 
+    def _is_interactive_window(self) -> bool:
+        """Return True when this window is currently visible to the user."""
+        try:
+            return bool(self.isVisible())
+        except RuntimeError:
+            return False
+
+    def _has_unsaved_show_nep_changes(self) -> bool:
+        """Return True when Dataset Display holds unexported edits or in-memory output."""
+        viewer = getattr(self, "show_nep_interface", None)
+        data = getattr(viewer, "nep_result_data", None)
+        return bool(data is not None and getattr(data, "is_dirty", False))
+
+    def _has_unsaved_make_dataset_changes(self) -> bool:
+        """Return True when any Make Dataset tab has unsaved workflow changes."""
+        editors = []
+        workspace = getattr(self, "make_data_workspace", None)
+        stack = getattr(workspace, "stack", None)
+        if stack is not None and callable(getattr(stack, "count", None)):
+            for index in range(stack.count()):
+                editor = stack.widget(index)
+                if editor is not None:
+                    editors.append(editor)
+        elif workspace is not None:
+            primary = getattr(workspace, "primary_editor", None)
+            if primary is not None:
+                editors.append(primary)
+        else:
+            primary = getattr(self, "make_data_interface", None)
+            if primary is not None:
+                editors.append(primary)
+        for editor in editors:
+            if not bool(getattr(editor, "_workflow_dirty", False)):
+                continue
+            card_widget = getattr(editor, "workspace_card_widget", None)
+            if card_widget is not None:
+                cards = getattr(card_widget, "cards", None)
+                if cards is not None and len(cards) == 0:
+                    continue
+            return True
+        return False
+
+    def _unsaved_close_reasons(self) -> list[str]:
+        """Collect human-readable unsaved-change reasons before closing."""
+        reasons: list[str] = []
+        if self._has_unsaved_show_nep_changes():
+            data = getattr(
+                getattr(self, "show_nep_interface", None),
+                "nep_result_data",
+                None,
+            )
+            if getattr(data, "_is_unsaved_in_memory", False):
+                reasons.append(
+                    self.tr("Dataset Display contains an unsaved in-memory dataset.")
+                )
+            else:
+                reasons.append(
+                    self.tr("Dataset Display has unexported dataset edits.")
+                )
+        if self._has_unsaved_make_dataset_changes():
+            reasons.append(
+                self.tr("Make Dataset has unsaved workflow changes.")
+            )
+        return reasons
+
+    def _confirm_close_with_unsaved_changes(self, reasons: list[str]) -> bool:
+        """Ask the user to confirm closing when unsaved changes exist."""
+        details = "\n".join(f"- {reason}" for reason in reasons)
+        box = MessageBox(
+            self.tr("Unsaved changes"),
+            self.tr(
+                "There are unsaved changes that will be lost if you close:\n{details}\n\n"
+                "Do you want to close anyway?"
+            ).format(details=details),
+            self,
+        )
+        return bool(box.exec())
+
+    def _confirm_replace_dirty_dataset(self) -> bool:
+        """Ask the user before overwriting dirty Dataset Display data with workflow output."""
+        box = MessageBox(
+            self.tr("Unsaved changes"),
+            self.tr(
+                "Dataset Display currently has unexported changes. "
+                "Opening Make Dataset output will replace it.\n"
+                "Do you want to continue?"
+            ),
+            self,
+        )
+        return bool(box.exec())
+
     def closeEvent(self, event) -> None:
         """Drain workers before destroying their Qt owners."""
+        if (
+            not getattr(self._thread_shutdown, "closing", False)
+            and self._is_interactive_window()
+        ):
+            reasons = self._unsaved_close_reasons()
+            if reasons and not self._confirm_close_with_unsaved_changes(reasons):
+                event.ignore()
+                return
         if not self._thread_shutdown.request_close():
             event.ignore()
             return
@@ -453,6 +553,10 @@ class NepTrainKitMainWindow(FluentWindow):
                 self.tr("Dataset handoff is already in progress.")
             )
             return
+
+        if self._has_unsaved_show_nep_changes() and self._is_interactive_window():
+            if not self._confirm_replace_dirty_dataset():
+                return
 
         handoff_token = object()
         self._make_dataset_handoff_token = handoff_token

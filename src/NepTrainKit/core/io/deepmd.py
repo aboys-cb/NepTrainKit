@@ -14,9 +14,9 @@ from .base import (
     StructureSyncRule,
     collect_energy_sync,
     collect_force_sync,
-    collect_stress_sync,
     collect_virial_sync,
 )
+from .exporter import export_model_npy as _export_model_npy
 from NepTrainKit.core.structure import Structure, load_npy_structure,save_npy_structure
 from NepTrainKit.core.precision import get_storage_float_dtype
 from NepTrainKit.paths import PathLike, as_path, get_bundled_nep89_path
@@ -93,8 +93,8 @@ class DeepmdResultData(ResultData):
     STRUCTURE_SYNC_RULES = {
         'energy': StructureSyncRule('energy', 'x_cols', collect_energy_sync),
         'force': StructureSyncRule('force', 'x_cols', collect_force_sync),
+        'force_vector': StructureSyncRule('_force_vector_dataset', 'x_cols', collect_force_sync),
         'virial': StructureSyncRule('virial', 'x_cols', collect_virial_sync),
-        'stress': StructureSyncRule('stress', 'x_cols', collect_stress_sync),
     }
 
     @classmethod
@@ -466,10 +466,17 @@ class DeepmdResultData(ResultData):
             else None
         )
         if force_array.size != 0 and default_forces == ForcesMode.Norm:
-            force_array = aggregate_per_atom_to_structure(force_array, self.atoms_num_list, map_func=np.linalg.norm, axis=0)
-            self._force_dataset = DPPlotData(force_array, title="force")
+            norm_force_array = aggregate_per_atom_to_structure(
+                force_array,
+                self.atoms_num_list,
+                map_func=np.linalg.norm,
+                axis=0,
+            )
+            self._force_dataset = DPPlotData(norm_force_array, title="force")
+        elif self._force_vector_dataset is not None:
+            self._force_dataset = self._force_vector_dataset
         else:
-            self._force_dataset = DPPlotData(force_array, group_list=self.atoms_num_list, title="force")
+            self._force_dataset = DPPlotData(force_array, group_list=1, title="force")
         self._mforce_vector_dataset = self._mforce_dataset = self._spin_dataset = None
         if self.spin_out_path is not None and not recalculate:
             spin_array = read_nep_out_file(self.spin_out_path, dtype=get_storage_float_dtype(), ndmin=2)
@@ -477,10 +484,15 @@ class DeepmdResultData(ResultData):
             if spin_array.size != 0 and group_list is not None:
                 self._mforce_vector_dataset = DPPlotData(spin_array, group_list=group_list, title="mforce")
                 if default_forces == ForcesMode.Norm:
-                    mforce_array = aggregate_per_atom_to_structure(spin_array, group_list, map_func=np.linalg.norm, axis=0)
+                    mforce_array = aggregate_per_atom_to_structure(
+                        spin_array,
+                        group_list,
+                        map_func=np.linalg.norm,
+                        axis=0,
+                    )
                     self._mforce_dataset = DPPlotData(mforce_array, title="mforce")
                 else:
-                    self._mforce_dataset = DPPlotData(spin_array, group_list=group_list, title="mforce")
+                    self._mforce_dataset = self._mforce_vector_dataset
                 self._spin_dataset = self._mforce_dataset
         self._virial_dataset = DPPlotData(virial_array, title="virial")
     def _mforce_group_list(self, row_count: int) -> npt.NDArray[np.int64] | None:
@@ -491,7 +503,10 @@ class DeepmdResultData(ResultData):
         )
         if mforce_counts.size != 0 and int(np.sum(mforce_counts)) == int(row_count):
             return mforce_counts
-        atom_counts = np.asarray(self.atoms_num_list, dtype=np.int64)
+        atom_counts = np.asarray(
+            self.atoms_num_list[self.structure.now_indices],
+            dtype=np.int64,
+        )
         if atom_counts.size != 0 and int(np.sum(atom_counts)) == int(row_count):
             return atom_counts
         if atom_counts.size != 0 and int(atom_counts.size) == int(row_count):
@@ -533,7 +548,8 @@ class DeepmdResultData(ResultData):
         energy_array = concat_nep_dft_array(np.asarray(potentials, dtype=np.float64), ref_energies, deepmd=True)
 
 
-        energy_array=energy_array/ self.atoms_num_list.reshape(-1, 1)
+        active_atoms_num = self.atoms_num_list[self.structure.now_indices]
+        energy_array = energy_array / active_atoms_num.reshape(-1, 1)
         energy_array = np.asarray(energy_array, dtype=get_storage_float_dtype())
         if energy_array.size != 0 and self.cache_outputs_enabled():
             np.savetxt(self.energy_out_path, energy_array, fmt='%.17g')
@@ -609,6 +625,19 @@ class DeepmdResultData(ResultData):
             ``export_remove_model`` folders.
         """
         target = as_path(save_path)
-        save_npy_structure(str(target / 'export_good_model'), self.structure.now_data)
-        save_npy_structure(str(target / 'export_remove_model'), self.structure.remove_data)
-        MessageManager.send_info_message(f'File exported to: {target}')
+        active = self.structure.now_data.tolist()
+        removed = self.structure.remove_data.tolist()
+        _export_model_npy(
+            active,
+            removed,
+            target,
+            type_map=self._export_type_map(),
+            npy_writer=save_npy_structure,
+            on_skipped_existing=lambda export_target: MessageManager.send_warning_message(
+                self.tr(
+                    "Skipped empty DeepMD export group. Existing files were kept: {path}"
+                ).format(path=export_target)
+            ),
+        )
+        if active or removed:
+            self.mark_clean()

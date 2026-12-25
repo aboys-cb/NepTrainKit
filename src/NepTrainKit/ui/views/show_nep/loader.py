@@ -293,6 +293,17 @@ def open_folder(viewer: Any) -> None:
         viewer.set_work_path(path)
 
 
+def _is_interactive_viewer(viewer: Any) -> bool:
+    """Return True when ``viewer`` is a currently visible Qt widget."""
+    is_visible = getattr(viewer, "isVisible", None)
+    if callable(is_visible):
+        try:
+            return bool(is_visible())
+        except RuntimeError:
+            return False
+    return False
+
+
 def set_work_path(viewer: Any, path: str, *, ward_virial_order: str | None = None) -> None:
     """Validate and load a NEP dataset from the specified path."""
     _tr = resolve_tr(viewer)
@@ -325,23 +336,61 @@ def set_work_path(viewer: Any, path: str, *, ward_virial_order: str | None = Non
     old_path = url.replace("file://", "")
     if sys.platform == "win32":
         old_path = old_path[1:]
-    if os.path.exists(old_path):
-        confirm = getattr(viewer, "_confirm_replace_work_path", None)
-        if callable(confirm):
-            if not confirm():
-                return
-        else:
-            box = message_box_cls(
-                _tr("Confirm"),
-                _tr(
-                    "A working directory already exists. Loading a new directory will erase the previous results.\n"
-                    "Do you want to load the new working path?"
-                ),
-                viewer,
-            )
-            box.exec_()
-            if box.result() == 0:
-                return
+    data = getattr(viewer, "nep_result_data", None)
+    has_loaded_data = bool(data is not None and getattr(data, "load_flag", True))
+    has_unsaved_in_memory = bool(
+        has_loaded_data and getattr(data, "_is_unsaved_in_memory", False)
+    )
+    has_dirty_dataset = bool(has_loaded_data and getattr(data, "is_dirty", False))
+    has_existing_path = bool(old_path and os.path.exists(old_path))
+
+    if has_existing_path or has_unsaved_in_memory or has_dirty_dataset:
+        viewer_dict = getattr(viewer, "__dict__", {})
+        has_custom_confirm = callable(viewer_dict.get("_confirm_replace_work_path"))
+        interactive = _is_interactive_viewer(viewer)
+        patched_box = message_box_cls is not _ORIG_MESSAGE_BOX
+        if interactive or has_custom_confirm or patched_box:
+            confirm = getattr(viewer, "_confirm_replace_work_path", None)
+            if has_custom_confirm:
+                if not confirm():
+                    return
+            elif has_unsaved_in_memory or has_dirty_dataset:
+                tr = resolve_tr(viewer)
+                if has_unsaved_in_memory:
+                    prompt = tr(
+                        "The current dataset is an unsaved in-memory dataset. "
+                        "Loading a new dataset will discard it.\n"
+                        "Do you want to load the new working path?"
+                    )
+                else:
+                    prompt = tr(
+                        "The current dataset has unexported changes. "
+                        "Loading a new dataset will discard them.\n"
+                        "Do you want to load the new working path?"
+                    )
+                box = message_box_cls(
+                    _tr("Confirm"),
+                    prompt,
+                    viewer,
+                )
+                box.exec_()
+                if box.result() == 0:
+                    return
+            elif callable(confirm):
+                if not confirm():
+                    return
+            else:
+                box = message_box_cls(
+                    _tr("Confirm"),
+                    _tr(
+                        "A working directory already exists. Loading a new directory will erase the previous results.\n"
+                        "Do you want to load the new working path?"
+                    ),
+                    viewer,
+                )
+                box.exec_()
+                if box.result() == 0:
+                    return
 
     if ward_virial_order is None:
         viewer.check_nep_result(path)
@@ -463,6 +512,8 @@ def reload_with_nep_file(viewer: Any, xyz_path, nep_file) -> None:
     reject_indices = list(getattr(viewer.nep_result_data, "reject_index", set()))
     modified_fields = tuple(getattr(viewer.nep_result_data, "_modified_reference_fields", ()))
     removed = viewer.nep_result_data.structure.data.remove_indices.tolist()
+    previous_dirty = bool(getattr(viewer.nep_result_data, "is_dirty", False))
+    previous_in_memory = bool(getattr(viewer.nep_result_data, "_is_unsaved_in_memory", False))
     frame_index = viewer.struct_index_spinbox.value()
 
     descriptor_only = bool(getattr(viewer.nep_result_data, "nep_switch_updates_descriptors_only", False))
@@ -544,12 +595,21 @@ def reload_with_nep_file(viewer: Any, xyz_path, nep_file) -> None:
                     logger.info(note)
                     active_msg_mgr.send_info_message(note)
 
+        def restore_dirty_state():
+            if previous_dirty or previous_in_memory:
+                result_data._is_unsaved_in_memory = previous_in_memory
+                if previous_dirty and not result_data.is_dirty:
+                    result_data.mark_dirty()
+            else:
+                result_data.mark_clean()
+
         viewer._start_result_load(
             result_data,
             tip,
             (
                 lambda: result_data.sync_structures(modified_fields),
                 lambda: result_data.remove(removed) if removed else None,
+                restore_dirty_state,
                 lambda: viewer.set_dataset(frame_index=frame_index),
                 lambda: viewer._restore_reject(reject_indices),
                 lambda: viewer._restore_selection(selected_indices),
@@ -670,6 +730,8 @@ def check_nep_result(
             msg_mgr.send_warning_message(_tr("unsupported file format"))
         return
     result_data.set_cache_outputs_override(cache_outputs)
+    if in_memory:
+        result_data._is_unsaved_in_memory = True
     result_data._loaded_model_hash = _model_file_digest(
         getattr(result_data, "nep_txt_path", None)
     )

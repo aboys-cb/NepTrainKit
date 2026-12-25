@@ -364,3 +364,118 @@ def test_deepmd_explicit_model_uses_its_predictions_and_preserves_imported_evalu
         np.testing.assert_allclose(result.descriptor.all_data, [[1, 1]])
     assert called == list(models)
     assert {name: (tmp_path / name).read_bytes() for name in outputs} == outputs
+
+
+def test_deepmd_raw_shares_vectors_and_norm_syncs_aux_datasets(tmp_path: Path):
+    from NepTrainKit.config import Config
+    from NepTrainKit.core.types import ForcesMode
+
+    for name, text in {
+        "test_result.e_peratom.out": "1.0 1.1\n2.0 2.1\n",
+        "test_result.fr.out": "1 2 3 1 2 3\n4 5 6 4 5 6\n7 8 9 7 8 9\n",
+        "test_result.v_peratom.out": "0 0 0 0 0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 0 0 0 0 0\n",
+        "test_result.fm.out": "1 0 0 1 0 0\n0 1 0 0 1 0\n0 0 1 0 0 1\n",
+    }.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+
+    def _make_result():
+        res = DeepmdResultData(
+            tmp_path / "nep.txt",
+            tmp_path,
+            tmp_path / "test_result.e_peratom.out",
+            tmp_path / "test_result.fr.out",
+            tmp_path / "test_result.v_peratom.out",
+            tmp_path / "descriptor.out",
+            spin_out_path=tmp_path / "test_result.fm.out",
+            cached_outputs_only=True,
+        )
+        res._atoms_dataset = StructureData([_structure(1), _structure(2)])
+        res.atoms_num_list = np.array([1, 2], dtype=np.int64)
+        res._descriptor_dataset = res._energy_dataset = None
+        res._descriptor_dataset = res._result_plot_data_class()(np.zeros((2, 2)), title="descriptor")
+        res._load_dataset()
+        return res
+
+    prev_mode = Config.get("widget", "forces_data", ForcesMode.Raw)
+    try:
+        Config.set("widget", "forces_data", ForcesMode.Raw)
+        raw_res = _make_result()
+        assert raw_res.force is raw_res._force_vector_dataset
+        assert raw_res.mforce is raw_res._mforce_vector_dataset
+        raw_res.remove(0)
+        raw_res.remove(1)
+        raw_res.revoke()
+        assert raw_res.structure.now_indices.tolist() == [1]
+        assert raw_res.force.num == 2
+        assert raw_res.mforce.num == 2
+
+        Config.set("widget", "forces_data", ForcesMode.Norm)
+        norm_res = _make_result()
+        assert norm_res.force is not norm_res._force_vector_dataset
+        assert norm_res.mforce is not norm_res._mforce_vector_dataset
+        assert "force_vector" in norm_res.STRUCTURE_SYNC_RULES
+        assert "stress" not in norm_res.STRUCTURE_SYNC_RULES
+
+        norm_res.remove(0)
+        assert norm_res.force.num == 1
+        assert norm_res._force_vector_dataset.num == 2
+        assert norm_res._mforce_vector_dataset.num == 2
+        norm_res.revoke()
+        assert norm_res.force.num == 2
+        assert norm_res._force_vector_dataset.num == 3
+        assert norm_res._mforce_vector_dataset.num == 3
+
+        # Syncing force updates both norm force dataset and raw _force_vector_dataset
+        norm_res.structure.all_data[0].forces = np.array([[3.0, 4.0, 0.0]], dtype=np.float32)
+        norm_res.sync_structures("force", [0])
+        np.testing.assert_allclose(
+            norm_res._force_vector_dataset.all_data[0, norm_res._force_vector_dataset.x_cols],
+            [3.0, 4.0, 0.0],
+        )
+    finally:
+        Config.set("widget", "forces_data", prev_mode if prev_mode is not None else ForcesMode.Raw)
+
+
+def test_deepmd_save_energy_active_atoms_and_export_empty_removed_and_dp_descriptor_export(tmp_path: Path):
+    from NepTrainKit.core.io.exporter import export_descriptor_data
+
+    s0 = _labeled_structure(2.0, [[1.0, 0.0, 0.0]])
+    s1 = _labeled_structure(8.0, [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    s0.additional_fields["pbc"] = "T T T"
+    s1.additional_fields["pbc"] = "T T T"
+    res = DeepmdResultData(
+        tmp_path / "nep.txt",
+        tmp_path,
+        tmp_path / "e.out",
+        tmp_path / "f.out",
+        tmp_path / "v.out",
+        tmp_path / "descriptor.out",
+        cached_outputs_only=True,
+    )
+    res._atoms_dataset = StructureData([s0, s1])
+    res.atoms_num_list = np.array([1, 2], dtype=np.int64)
+    res._energy_dataset = res._result_plot_data_class()(np.array([[2.0, 20.0], [4.0, 40.0]]), title="energy")
+    res._force_dataset = res._result_plot_data_class()(np.zeros((3, 6)), group_list=res.atoms_num_list, title="force")
+    res._virial_dataset = res._result_plot_data_class()(np.zeros((2, 12)), title="virial")
+    res._descriptor_dataset = res._result_plot_data_class()(np.array([[1.0, 2.0], [3.0, 4.0]]), title="descriptor")
+
+    # Export descriptor data must read DPPlotData reference energy (x_cols = col 0), NOT predicted col 1
+    desc_out = tmp_path / "dp_desc.out"
+    export_descriptor_data({0, 1}, res.descriptor, desc_out, energy=res.energy)
+    loaded_desc = np.loadtxt(desc_out, delimiter="\t")
+    np.testing.assert_allclose(loaded_desc, [[1.0, 2.0, 2.0], [3.0, 4.0, 4.0]])
+
+    # Exporting with empty remove_data must succeed without ValueError
+    export_dir = tmp_path / "exported_empty_removed"
+    export_dir.mkdir()
+    res.mark_dirty()
+    res.export_model_xyz(export_dir)
+    assert (export_dir / "export_good_model").is_dir()
+    assert not (export_dir / "export_remove_model").exists()
+    assert res.is_dirty is False
+
+    # Removing structure 0 then calling _save_energy_data must slice atoms_num_list by now_indices
+    res.remove(0)
+    saved = res._save_energy_data(np.array([10.0], dtype=np.float64))
+    assert saved.shape == (1, 2)
+    np.testing.assert_allclose(saved, [[4.0, 5.0]])

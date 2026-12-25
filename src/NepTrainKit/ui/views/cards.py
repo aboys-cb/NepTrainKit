@@ -2,7 +2,7 @@
 
 from PySide6.QtCore import QPoint, QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QAction
-from PySide6.QtWidgets import QGridLayout, QSizePolicy, QWidget
+from PySide6.QtWidgets import QApplication, QGridLayout, QSizePolicy, QWidget
 from qfluentwidgets import (
     PrimaryPushButton,
     PushButton,
@@ -49,6 +49,8 @@ class ConsoleWidget(QWidget):
     viewAllOutputsSignal = Signal()
     stopSignal = Signal()
     runSignal = Signal()
+    forceRunSignal = Signal()
+    runFromSelectedSignal = Signal()
 
     def __init__(self, parent=None):
         """Initialize the widget and populate the initial actions."""
@@ -141,12 +143,54 @@ class ConsoleWidget(QWidget):
             self.tr("Run"),
             self,
         )
-        self.run_button.setToolTip(self.tr("Run selected cards"))
+        self.run_button.setToolTip(
+            self.tr("Run selected cards (Shift+Click to force rerun all)")
+        )
         self.run_button.setAccessibleName(self.tr("Run selected cards"))
         self.run_button.installEventFilter(
             ToolTipFilter(self.run_button, 300, ToolTipPosition.TOP)
         )
         self.run_button.clicked.connect(self.run)
+
+        self.run_cached_action = QAction(
+            QIcon(r":/images/src/images/run.svg"),
+            self.tr("Run (reuse cached prefix)"),
+            self,
+        )
+        self.run_cached_action.triggered.connect(self.runSignal.emit)
+        self.force_run_action = QAction(
+            FluentIcon.SYNC.icon(),
+            self.tr("Force rerun all"),
+            self,
+        )
+        self.force_run_action.triggered.connect(self.forceRunSignal.emit)
+        self.run_from_selected_action = QAction(
+            FluentIcon.PLAY.icon(),
+            self.tr("Run from selected card"),
+            self,
+        )
+        self.run_from_selected_action.triggered.connect(
+            self.runFromSelectedSignal.emit
+        )
+
+        self.run_menu = RoundMenu(parent=self)
+        self.run_menu.addAction(self.run_cached_action)
+        self.run_menu.addAction(self.run_from_selected_action)
+        self.run_menu.addSeparator()
+        self.run_menu.addAction(self.force_run_action)
+
+        self.run_menu_button = TransparentToolButton(
+            FluentIcon.CHEVRON_DOWN_MED,
+            self,
+        )
+        self.run_menu_button.setFixedSize(24, 32)
+        self.run_menu_button.setIconSize(QSize(11, 11))
+        self.run_menu_button.setToolTip(self.tr("More run options"))
+        self.run_menu_button.setAccessibleName(self.tr("More run options"))
+        self.run_menu_button.installEventFilter(
+            ToolTipFilter(self.run_menu_button, 300, ToolTipPosition.TOP)
+        )
+        self.run_menu_button.clicked.connect(self._show_run_menu)
 
         self.stop_button = PushButton(
             QIcon(r":/images/src/images/stop.svg"),
@@ -164,7 +208,8 @@ class ConsoleWidget(QWidget):
         self.gridLayout.addWidget(self.new_card_button, 0, 0, 1, 1)
         self.gridLayout.addWidget(self.setting_command, 0, 1, 1, 1)
         self.gridLayout.addWidget(self.run_button, 0, 2, 1, 1)
-        self.gridLayout.addWidget(self.stop_button, 0, 3, 1, 1)
+        self.gridLayout.addWidget(self.run_menu_button, 0, 3, 1, 1)
+        self.gridLayout.addWidget(self.stop_button, 0, 4, 1, 1)
         self.gridLayout.setColumnStretch(1, 1)
 
     def show_card_library(self):
@@ -175,8 +220,18 @@ class ConsoleWidget(QWidget):
         self.card_popup.show_for(self.new_card_button)
 
     def run(self, *args, **kwargs):
-        """Emit the run signal to start card execution."""
-        self.runSignal.emit()
+        """Emit the run signal (or force-rerun when Shift is held)."""
+        if QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier:
+            self.forceRunSignal.emit()
+        else:
+            self.runSignal.emit()
+
+    def _show_run_menu(self) -> None:
+        """Show cached-run, run-from-selected, and force-rerun options."""
+        pos = self.run_menu_button.mapToGlobal(
+            QPoint(0, self.run_menu_button.height())
+        )
+        self.run_menu.exec(pos)
 
     def view_output(self, *args, **kwargs):
         """Request opening the final workflow output."""

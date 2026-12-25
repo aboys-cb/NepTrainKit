@@ -1,0 +1,159 @@
+{
+  "library_schema": 1,
+  "id": "builtin-alloy-solid-solution-fps",
+  "name": "Alloy solid solution + FPS",
+  "kind": "template",
+  "template_version": 1,
+  "category": "Alloy",
+  "description": "Expand a host cell, sweep binary/ternary alloy compositions, realize random solid-solution occupancies, apply atomic perturbations, filter close contacts, and select a diverse subset via FPS.",
+  "input_requirement": "Load a periodic host crystal structure. Review the supercell atom budget, alloy elements, and FPS sample count before running.",
+  "created_at": "2026-12-25T00:00:00+00:00",
+  "updated_at": "2026-12-25T00:00:00+00:00",
+  "workflow": {
+    "software_version": "3.0.1.dev29",
+    "workflow_schema": 2,
+    "cards": [
+      {
+        "class": "SuperCellCard",
+        "check_state": true,
+        "metadata": {
+          "card_name": "Super Cell",
+          "card_version": "",
+          "contributors": [
+            "NepTrainKit"
+          ]
+        },
+        "params": {
+          "mode": "max_atoms",
+          "output_mode": "single",
+          "target_policy": "at_least",
+          "super_scale": [
+            2,
+            2,
+            2
+          ],
+          "target_cell": [
+            10.0,
+            10.0,
+            10.0
+          ],
+          "max_atoms": 32,
+          "fixed_axis_flags": [
+            false,
+            false,
+            false
+          ],
+          "fixed_axis_scale": [
+            1,
+            1,
+            1
+          ]
+        }
+      },
+      {
+        "class": "CompositionSweepCard",
+        "check_state": true,
+        "metadata": {
+          "card_name": "Composition Space Sampling",
+          "card_version": "",
+          "contributors": [
+            "NepTrainKit"
+          ]
+        },
+        "params": {
+          "elements": "Fe,Ni,Cr",
+          "order": "2,3",
+          "method": "Grid",
+          "step": 0.25,
+          "n_points": 12,
+          "min_fraction": 0.0,
+          "include_endpoints": true,
+          "use_seed": true,
+          "seed": 42,
+          "max_outputs": 16,
+          "budget_mode": "Equal+Reflow"
+        }
+      },
+      {
+        "class": "RandomOccupancyCard",
+        "check_state": true,
+        "metadata": {
+          "card_name": "Random Occupancy",
+          "card_version": "",
+          "contributors": [
+            "NepTrainKit"
+          ]
+        },
+        "params": {
+          "source": "Auto (Comp tag)",
+          "manual": "",
+          "mode": "Exact",
+          "samples": 2,
+          "group_filter": "",
+          "use_seed": true,
+          "seed": 42
+        }
+      },
+      {
+        "class": "PerturbCard",
+        "check_state": true,
+        "metadata": {
+          "card_name": "Atomic Perturb",
+          "card_version": "",
+          "contributors": [
+            "NepTrainKit"
+          ]
+        },
+        "params": {
+          "engine_type": 0,
+          "max_distance": 0.15,
+          "max_num": 4,
+          "identify_organic": false,
+          "use_element_scaling": false,
+          "element_scalings": {},
+          "use_seed": true,
+          "seed": 42
+        }
+      },
+      {
+        "class": "GeometryFilterCard",
+        "check_state": true,
+        "metadata": {
+          "card_name": "Geometry Filter",
+          "card_version": "",
+          "contributors": [
+            "NepTrainKit"
+          ]
+        },
+        "params": {
+          "min_pair_distance": 1.5,
+          "min_volume_per_atom": 0.0,
+          "max_volume_per_atom": 0.0,
+          "min_density": 0.0,
+          "max_density": 0.0,
+          "require_finite_cell": true
+        }
+      },
+      {
+        "class": "FPSFilterDataCard",
+        "check_state": true,
+        "metadata": {
+          "card_name": "FPS Filter",
+          "card_version": "",
+          "contributors": [
+            "NepTrainKit"
+          ]
+        },
+        "params": {
+          "nep_path": "bundled:nep89",
+          "n_samples": 60,
+          "min_distance": 0.01,
+          "backend": "auto",
+          "chunk_max_atoms": 100000,
+          "strategy": "global",
+          "existing_dataset_path": ""
+        }
+      }
+    ]
+  }
+}

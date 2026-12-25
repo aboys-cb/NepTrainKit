@@ -82,6 +82,12 @@ def test_builtin_templates_are_packaged_read_only_recipes(tmp_path):
 
     assert [entry.workflow_id for entry in builtins] == [
         "builtin-structure-perturbation",
+        "builtin-alloy-solid-solution-fps",
+        "builtin-surface-slab-adsorbate",
+        "builtin-magnetic-orders-spin-perturb",
+        "builtin-point-defects-vacancy",
+        "builtin-bain-eos-phase-path",
+        "builtin-electrolyte-local-solvation",
     ]
     assert all(entry.read_only for entry in builtins)
     assert all(entry.description and entry.input_requirement for entry in builtins)
@@ -138,7 +144,7 @@ def test_make_data_workbench_opens_template_as_pristine_preview(tmp_path):
     widget._refresh_workflow_library()
 
     assert widget.workspace_card_widget.library_panel.workflow_list.count() == 1
-    assert widget.workspace_card_widget.library_panel.builtin_template_list.count() == 1
+    assert widget.workspace_card_widget.library_panel.builtin_template_list.count() == 7
     assert widget.workspace_card_widget.library_panel.template_list.count() == 1
 
     widget._load_library_entry(saved)
@@ -290,5 +296,159 @@ def test_make_data_status_bar_spans_the_full_workbench(tmp_path):
 
     widget.close()
     widget.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
+
+
+def test_curated_builtin_templates_validate_zero_warnings_and_bounded_scale(tmp_path):
+    from NepTrainKit.core import CardManager
+    from NepTrainKit.core.ai_prompt_pack import estimate_workflow_output_scale
+    from NepTrainKit.core.workflow import validate_workflow
+
+    app = QApplication.instance() or QApplication([])
+    library = WorkflowLibrary(tmp_path / "library")
+    widget = MakeDataWidget(workflow_library=library)
+
+    curated_ids = {
+        "builtin-alloy-solid-solution-fps",
+        "builtin-surface-slab-adsorbate",
+        "builtin-magnetic-orders-spin-perturb",
+        "builtin-point-defects-vacancy",
+        "builtin-bain-eos-phase-path",
+        "builtin-electrolyte-local-solvation",
+    }
+
+    def _collect_classes(cards):
+        names = []
+        for card in cards:
+            names.append(card["class"])
+            if card["class"] == "CardGroup":
+                names.extend(_collect_classes(card.get("card_list", [])))
+                if card.get("filter_card"):
+                    names.extend(_collect_classes([card["filter_card"]]))
+            elif card["class"] == "WorkflowFork":
+                for branch in card.get("branches", []):
+                    names.extend(_collect_classes(branch.get("cards", [])))
+        return names
+
+    builtins = {
+        entry.workflow_id: entry
+        for entry in library.list("template")
+        if entry.origin == "builtin"
+    }
+    assert curated_ids.issubset(builtins)
+
+    for template_id in sorted(curated_ids):
+        entry = builtins[template_id]
+        assert entry.workflow["workflow_schema"] == 2
+        report = validate_workflow(entry.workflow)
+        assert report.valid, (template_id, report.errors)
+        assert report.errors == (), (template_id, report.errors)
+        assert report.warnings == (), (template_id, report.warnings)
+        assert report.plan is not None
+
+        scale = estimate_workflow_output_scale(report.plan, input_count=1)
+        assert scale.peak_max < 500, (template_id, scale.peak_max)
+        assert scale.final_max < 500, (template_id, scale.final_max)
+
+        for cls_name in _collect_classes(entry.workflow["cards"]):
+            assert getattr(CardManager.card_info_dict[cls_name], "discoverable", True), (
+                template_id,
+                cls_name,
+            )
+
+        widget._load_library_entry(entry)
+        reexported = widget._current_card_config_payload()
+        recheck = validate_workflow(reexported)
+        assert recheck.valid and not recheck.errors and not recheck.warnings, (
+            template_id,
+            recheck,
+        )
+
+    widget.close()
+    widget.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
+
+
+def test_make_data_workspace_open_seed_structures_non_destructive_handoff():
+    import numpy as np
+    from ase import Atoms
+
+    from NepTrainKit.core.io.importers import ase_atoms_to_structure
+    from NepTrainKit.core.magnetism import set_initial_magmoms_safe
+    from NepTrainKit.ui.pages.makedata_workspace import MakeDataWorkspace
+
+    app = QApplication.instance() or QApplication([])
+    workspace = MakeDataWorkspace()
+
+    # Build a NepTrainKit Structure carrying canonical 3D spin and Config_type.
+    seed_atoms = Atoms(
+        "Fe2",
+        positions=[[0.0, 0.0, 0.0], [1.43, 1.43, 1.43]],
+        cell=[2.86, 2.86, 2.86],
+        pbc=[True, True, False],
+    )
+    seed_atoms.info["Config_type"] = "audit_gap"
+    set_initial_magmoms_safe(seed_atoms, np.array([[0.0, 0.0, 2.2], [0.0, 0.0, -2.2]]))
+    seed_structure = ase_atoms_to_structure(seed_atoms)
+
+    # 1. Pristine primary editor receives seeds in-place without exposing extra tabs.
+    first_editor = workspace.open_seed_structures([seed_structure], title="Audit gap")
+    assert first_editor is workspace.primary_editor
+    assert workspace.stack.count() == 1
+    assert workspace.tabs.isHidden()
+    assert len(first_editor.dataset) == 1
+    assert isinstance(first_editor.dataset[0], Atoms)
+    assert first_editor.dataset[0].get_chemical_formula() == "Fe2"
+    assert tuple(first_editor.dataset[0].pbc) == (True, True, False)
+    assert "audit_gap" in first_editor.dataset[0].info["Config_type"]
+    np.testing.assert_allclose(
+        first_editor.dataset[0].arrays["spin"],
+        [[0.0, 0.0, 2.2], [0.0, 0.0, -2.2]],
+    )
+
+    # 2. Once primary_editor has data/cards, handoff opens a new closable tab non-destructively.
+    workflow_doc = {
+        "workflow_schema": 2,
+        "cards": [
+            {
+                "class": "PerturbCard",
+                "check_state": True,
+                "params": {"max_distance": 0.12, "max_num": 3},
+            }
+        ],
+    }
+    second_atoms = Atoms("Cu", positions=[[0.0, 0.0, 0.0]], cell=[3.6, 3.6, 3.6], pbc=True)
+    second_editor = workspace.open_seed_structures(
+        [second_atoms],
+        title="Active learning batch",
+        workflow=workflow_doc,
+    )
+    assert second_editor is not workspace.primary_editor
+    assert workspace.stack.count() == 2
+    assert not workspace.tabs.isHidden()
+    assert workspace.stack.currentWidget() is second_editor
+    assert [c.__class__.__name__ for c in second_editor.workspace_card_widget.cards] == [
+        "PerturbCard"
+    ]
+    assert second_editor.dataset[0].get_chemical_formula() == "Cu"
+    # Mutating original input Atoms must not mutate stored dataset.
+    second_atoms.positions[0, 0] = 9.0
+    assert second_editor.dataset[0].positions[0, 0] == pytest.approx(0.0)
+    # Primary editor remains completely untouched.
+    assert workspace.primary_editor.dataset[0].get_chemical_formula() == "Fe2"
+
+    # 3. Invalid workflow rolls back the newly added tab cleanly.
+    with pytest.raises(ValueError):
+        workspace.open_seed_structures(
+            [second_atoms],
+            title="Bad workflow",
+            workflow={"workflow_schema": 2, "cards": [{"class": "NoSuchCard"}]},
+        )
+    assert workspace.stack.count() == 2
+
+    workspace.close()
+    workspace.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     app.processEvents()

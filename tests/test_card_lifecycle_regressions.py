@@ -361,3 +361,337 @@ def test_shared_card_deserialization_handles_empty_payloads_and_rejects_unknown_
         assert layer.legacy_notice.isHidden()
     finally:
         _dispose(layer)
+
+
+def test_downstream_parameter_edit_preserves_upstream_cache_and_reuses_it_on_rerun(page, monkeypatch):
+    first = add_scale(page, 2)
+    second = add_scale(page, 2)
+    third = add_scale(page, 2)
+
+    counts = {"first": 0, "second": 0, "third": 0}
+
+    def _counting_op(name):
+        class CountingSuperCell(SuperCellOperation):
+            def run_structure(self, atoms, params):
+                counts[name] += 1
+                return super().run_structure(atoms, params)
+
+        return CountingSuperCell()
+
+    monkeypatch.setattr(first, "create_operation", lambda: _counting_op("first"))
+    monkeypatch.setattr(second, "create_operation", lambda: _counting_op("second"))
+    monkeypatch.setattr(third, "create_operation", lambda: _counting_op("third"))
+
+    page.dataset = [Atoms("H", cell=[3, 3, 3], pbc=True)]
+    run_page(page, third)
+    assert counts == {"first": 1, "second": 1, "third": 1}
+    assert len(third.result_dataset[0]) == 8
+
+    # Editing card #3 must keep cards #1 and #2 cached & valid!
+    third.super_scale_condition_frame.set_input_value([3, 1, 1])
+    assert first.run_outcome == "succeeded" and len(first.result_dataset[0]) == 2
+    assert second.run_outcome == "succeeded" and len(second.result_dataset[0]) == 4
+    assert third.run_outcome == "idle" and third.result_dataset == []
+    assert not page._cards_for_export(include_all=False)
+    assert page._cards_for_export(include_all=True) == [first, second]
+
+    # Running again reuses card #2's cached output without recomputing cards #1 or #2.
+    run_page(page, third)
+    assert counts == {"first": 1, "second": 1, "third": 2}
+    assert len(third.result_dataset[0]) == 12
+
+
+def test_run_from_card_reuses_upstream_and_force_rerun_recomputes_all(page, monkeypatch):
+    first = add_scale(page, 2)
+    second = add_scale(page, 2)
+    third = add_scale(page, 2)
+
+    counts = {"first": 0, "second": 0, "third": 0}
+
+    def _counting_op(name):
+        class CountingSuperCell(SuperCellOperation):
+            def run_structure(self, atoms, params):
+                counts[name] += 1
+                return super().run_structure(atoms, params)
+
+        return CountingSuperCell()
+
+    monkeypatch.setattr(first, "create_operation", lambda: _counting_op("first"))
+    monkeypatch.setattr(second, "create_operation", lambda: _counting_op("second"))
+    monkeypatch.setattr(third, "create_operation", lambda: _counting_op("third"))
+
+    page.dataset = [Atoms("H", cell=[3, 3, 3], pbc=True)]
+    run_page(page, third)
+    assert counts == {"first": 1, "second": 1, "third": 1}
+
+    # Explicit "Run from this card" on card #2 reuses card #1 and reruns #2 -> #3.
+    page.run_from_card(second)
+    assert _wait_until(lambda: third.run_outcome == "succeeded" and not page._has_running_card())
+    assert counts == {"first": 1, "second": 2, "third": 2}
+
+    # Explicit "Force rerun all" recomputes every enabled stage from scratch.
+    page.force_run_card()
+    assert _wait_until(lambda: third.run_outcome == "succeeded" and not page._has_running_card())
+    assert counts == {"first": 2, "second": 3, "third": 3}
+
+
+def test_editing_downstream_container_preserves_upstream_root_cache(page):
+    upstream = add_scale(page, 2)
+    group = page.add_card("CardGroup", at_workflow_root=True)
+    child = add_scale(page, 2)
+    page.workspace_card_widget.remove_card(child, close=False)
+    group.add_card(child)
+    page.dataset = [Atoms("H", cell=[3, 3, 3], pbc=True)]
+
+    run_page(page, group)
+    assert len(upstream.result_dataset[0]) == 2
+    assert len(group.result_dataset[0]) == 4
+
+    child.super_scale_condition_frame.set_input_value([3, 1, 1])
+    assert upstream.run_outcome == "succeeded" and len(upstream.result_dataset[0]) == 2
+    assert group.run_outcome == "idle" and group.result_dataset == []
+    assert child.run_outcome == "idle" and child.result_dataset == []
+
+
+def test_preflight_scale_propagates_to_downstream_cards_and_guards_high_risk(page):
+    from PySide6.QtWidgets import QApplication
+
+    from NepTrainKit.core.cards.lattice import CellStrainParams
+
+    app = QApplication.instance() or QApplication([])
+    strain = page.add_card("CellStrainCard", at_workflow_root=True)
+    perturb = page.add_card("PerturbCard", at_workflow_root=True)
+    strain.set_params(CellStrainParams(axes="x", x_range=(-5.0, 5.0, 5.0)))
+    perturb.num_condition_frame.set_input_value([4])
+    page.dataset = [
+        Atoms("Fe", cell=[3, 3, 3], pbc=True),
+        Atoms("Fe", cell=[3, 3, 3], pbc=True),
+    ]
+    page._refresh_input_count_previews()
+    app.processEvents()
+
+    # 2 seeds * 3 triaxial strains = 6 inputs propagated into Card #2 before execution!
+    assert getattr(perturb, "_preview_input_count", None) == 6
+    assert "6 × 4 = 24 outputs" in perturb.get_guidance_text()
+
+    # Live parameter update on Card #1 immediately propagates to Card #2.
+    strain.strain_x_frame.set_input_value([-5.0, 5.0, 1.0])  # 11 strain points -> 22
+    app.processEvents()
+    assert getattr(perturb, "_preview_input_count", None) == 22
+    assert "22 × 4 = 88 outputs" in perturb.get_guidance_text()
+
+    # Build a high-risk chain (>5,000 estimated outputs) and verify visible MessageBox guard.
+    perturb2 = page.add_card("PerturbCard", at_workflow_root=True)
+    perturb.num_condition_frame.set_input_value([50])
+    perturb2.num_condition_frame.set_input_value([20])
+    page.show()
+    app.processEvents()
+
+    fake_box = Mock()
+    fake_box.yesButton = Mock()
+    fake_box.cancelButton = Mock()
+    fake_box.exec.return_value = False
+    with patch.object(makedata, "MessageBox", return_value=fake_box) as msg_cls:
+        page.run_card()
+    msg_cls.assert_called_once()
+    dialog_body = msg_cls.call_args.args[1]
+    assert "PerturbCard" in dialog_body
+    assert not page._has_running_card()
+    assert strain.run_outcome == "idle"
+
+
+def test_canvas_undo_redo_shortcuts_focus_guard_and_bound(page):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QLineEdit
+
+    app = QApplication.instance() or QApplication([])
+    page.show()
+    app.processEvents()
+
+    first = page.add_card("PerturbCard", at_workflow_root=True)
+    first.num_condition_frame.set_input_value([7])
+    second = page.add_card("CellStrainCard", at_workflow_root=True)
+    assert [c.__class__.__name__ for c in page.workspace_card_widget.cards] == [
+        "PerturbCard",
+        "CellStrainCard",
+    ]
+
+    # Reorder cards
+    page.workspace_card_widget.move_card(first, 1)
+    assert [c.__class__.__name__ for c in page.workspace_card_widget.cards] == [
+        "CellStrainCard",
+        "PerturbCard",
+    ]
+
+    # Clear all via new_workflow (confirm discard)
+    with patch.object(
+        makedata.QMessageBox,
+        "question",
+        return_value=makedata.QMessageBox.StandardButton.Discard,
+    ):
+        page.new_workflow()
+    assert page.workspace_card_widget.cards == []
+
+    # Ctrl+Z restores cleared workflow with edited parameter intact!
+    QTest.keyClick(page, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    app.processEvents()
+    assert [c.__class__.__name__ for c in page.workspace_card_widget.cards] == [
+        "CellStrainCard",
+        "PerturbCard",
+    ]
+    assert page.workspace_card_widget.cards[1].get_params().max_num == 7
+
+    # Second Ctrl+Z undoes reorder.
+    QTest.keyClick(page, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    app.processEvents()
+    assert [c.__class__.__name__ for c in page.workspace_card_widget.cards] == [
+        "PerturbCard",
+        "CellStrainCard",
+    ]
+
+    # Third Ctrl+Z undoes adding CellStrainCard while preserving PerturbCard's edit.
+    QTest.keyClick(page, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    app.processEvents()
+    assert [c.__class__.__name__ for c in page.workspace_card_widget.cards] == [
+        "PerturbCard"
+    ]
+    assert page.workspace_card_widget.cards[0].get_params().max_num == 7
+
+    # Ctrl+Y redoes adding CellStrainCard.
+    QTest.keyClick(page, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
+    app.processEvents()
+    assert [c.__class__.__name__ for c in page.workspace_card_widget.cards] == [
+        "PerturbCard",
+        "CellStrainCard",
+    ]
+
+    # When focus is inside a QLineEdit, Ctrl+Z must NOT trigger canvas undo.
+    editor = QLineEdit("hello", page)
+    editor.show()
+    editor.setFocus()
+    app.processEvents()
+    assert not page._focus_allows_card_json_paste()
+    QTest.keyClick(editor, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    app.processEvents()
+    assert len(page.workspace_card_widget.cards) == 2
+
+    # Undo limit is bounded at 30 snapshots.
+    assert page.undo_stack.undoLimit() == 30
+    for _ in range(35):
+        page.add_card("SuperCellCard", at_workflow_root=True)
+    assert page.undo_stack.count() <= 30
+
+
+@pytest.mark.parametrize("container", ["CardGroup", "WorkflowFork"])
+def test_closing_visible_non_empty_container_requires_confirmation_and_supports_undo(page, container):
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    root, child = setup_container(page, container)
+    page.show()
+    app.processEvents()
+    root.set_workflow_selected(True)
+
+    module_name = (
+        "NepTrainKit.ui.views._card.card_group"
+        if container == "CardGroup"
+        else "NepTrainKit.ui.views._card.workflow_fork"
+    )
+    fake_box = Mock()
+    fake_box.yesButton = Mock()
+    fake_box.cancelButton = Mock()
+    fake_box.exec.return_value = False
+
+    # Cancelling confirmation preserves container and child cards.
+    with patch(f"{module_name}.MessageBox", return_value=fake_box) as msg_cls:
+        root.close_button.click()
+        app.processEvents()
+    msg_cls.assert_called_once()
+    assert root in page.workspace_card_widget.cards
+    assert root.isVisible()
+
+    # Accepting confirmation removes container, and undo restores it with child intact.
+    fake_box.exec.return_value = True
+    with patch(f"{module_name}.MessageBox", return_value=fake_box) as msg_cls:
+        root.close_button.click()
+        app.processEvents()
+    msg_cls.assert_called_once()
+    assert page.workspace_card_widget.cards == []
+
+    assert page.undo_workflow()
+    app.processEvents()
+    assert len(page.workspace_card_widget.cards) == 1
+    restored = page.workspace_card_widget.cards[0]
+    assert restored.__class__.__name__ == container
+    if container == "CardGroup":
+        assert len(restored.card_list) == 1
+    else:
+        assert len(restored.branches[0].cards) == 1
+
+
+@pytest.mark.parametrize("container", ["CardGroup", "WorkflowFork"])
+def test_closing_empty_visible_container_does_not_prompt(page, container):
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    root = page.add_card(container, at_workflow_root=True)
+    page.show()
+    app.processEvents()
+    root.set_workflow_selected(True)
+
+    module_name = (
+        "NepTrainKit.ui.views._card.card_group"
+        if container == "CardGroup"
+        else "NepTrainKit.ui.views._card.workflow_fork"
+    )
+    with patch(f"{module_name}.MessageBox") as msg_cls:
+        root.close_button.click()
+        app.processEvents()
+    msg_cls.assert_not_called()
+    assert page.workspace_card_widget.cards == []
+
+
+def test_inline_3d_structure_preview_stepper_source_toggle_and_headless_guard(page):
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    card = add_scale(page, 2)
+    page.resize(1100, 720)
+    page.show()
+    app.processEvents()
+
+    panel = page.workspace_card_widget.guidance_panel
+    assert panel.preview_body.isHidden()
+    assert panel.structure_preview_plot is None
+
+    page.dataset = [
+        Atoms("Fe", positions=[[0, 0, 0]], cell=[3, 3, 3], pbc=True),
+        Atoms("Si", positions=[[0, 0, 0]], cell=[4, 4, 4], pbc=True),
+    ]
+    page._refresh_structure_preview()
+    panel.set_preview_expanded(True)
+    app.processEvents()
+
+    assert not panel.preview_body.isHidden()
+    assert panel.structure_preview_plot is not None
+    assert panel.preview_index_label.text() == "1 / 2"
+    assert panel.structure_preview_plot.structure.formula == "Fe"
+
+    panel.preview_next_button.click()
+    app.processEvents()
+    assert panel.preview_index_label.text() == "2 / 2"
+    assert panel.structure_preview_plot.structure.formula == "Si"
+
+    panel.preview_prev_button.click()
+    app.processEvents()
+    assert panel.preview_index_label.text() == "1 / 2"
+
+    # Run card and toggle preview to Selected Card Output.
+    run_page(page, card)
+    page.workspace_card_widget.select_card(card)
+    panel.preview_source_output_button.click()
+    app.processEvents()
+    assert panel.preview_index_label.text() == "1 / 2"
+    assert panel.structure_preview_plot.structure.formula == "Fe2"
+    assert panel.parameter_scroll.horizontalScrollBar().maximum() == 0

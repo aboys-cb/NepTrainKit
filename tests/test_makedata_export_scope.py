@@ -314,6 +314,184 @@ class TestMakeDataExportScope(unittest.TestCase):
             "The final enabled card has no output. Run the workflow first."
         )
 
+    def test_dft_batch_export_module_has_no_qt_imports(self):
+        import ast
+
+        module_path = (
+            Path(__file__).resolve().parents[1]
+            / "src"
+            / "NepTrainKit"
+            / "core"
+            / "io"
+            / "dft_batch_export.py"
+        )
+        tree = ast.parse(module_path.read_text(encoding="utf-8"))
+        forbidden = {"PySide6", "qfluentwidgets"}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.assertNotIn(alias.name.split(".", 1)[0], forbidden)
+            elif isinstance(node, ast.ImportFrom):
+                self.assertNotIn((node.module or "").split(".", 1)[0], forbidden)
+
+    def test_export_dft_poscar_batch_writes_poscars_magmom_and_manifest(self):
+        import json
+        import numpy as np
+
+        from NepTrainKit.core.io.dft_batch_export import export_dft_poscar_batch
+        from NepTrainKit.core.io.importers import ase_atoms_to_structure
+        from NepTrainKit.core.magnetism import set_initial_magmoms_safe
+
+        # 0: non-magnetic Si2 (passed as NepTrainKit Structure!)
+        nonmag_atoms = Atoms(
+            "Si2",
+            positions=[[0.0, 0.0, 0.0], [1.35, 1.35, 1.35]],
+            cell=[5.4, 5.4, 5.4],
+            pbc=True,
+        )
+        nonmag_atoms.info["Config_type"] = "bulk_si"
+        nonmag_struct = ase_atoms_to_structure(nonmag_atoms)
+
+        # 1: interleaved FeCoFeCo with collinear moments (species must group & MAGMOM align!)
+        collinear = Atoms(
+            "FeCoFeCo",
+            positions=[[0, 0, 0], [1.4, 0, 0], [2.8, 0, 0], [4.2, 0, 0]],
+            cell=[6.0, 4.0, 4.0],
+            pbc=True,
+        )
+        collinear.info["Config_type"] = "alloy_afm"
+        collinear.set_initial_magnetic_moments([2.2, 0.5, -2.2, -0.5])
+
+        # 2: noncollinear spin vectors
+        noncollinear = Atoms(
+            "Fe2",
+            positions=[[0.0, 0.0, 0.0], [1.43, 1.43, 1.43]],
+            cell=[2.86, 2.86, 2.86],
+            pbc=True,
+        )
+        noncollinear.info["Config_type"] = "canted_spin"
+        set_initial_magmoms_safe(
+            noncollinear,
+            np.array([[1.5, 0.0, 1.5], [0.0, -1.5, 1.5]]),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            out_dir = Path(tmp_dir) / "dft_batch"
+            summary = export_dft_poscar_batch(
+                out_dir,
+                [nonmag_struct, collinear, noncollinear],
+                prefix="al_seed",
+            )
+            self.assertEqual(summary["count"], 3)
+            self.assertTrue((out_dir / "0000" / "POSCAR").is_file())
+            self.assertFalse((out_dir / "0000" / "MAGMOM.txt").exists())
+
+            # Interleaved alloy species grouped in POSCAR and MAGMOM aligned!
+            poscar_1 = read(out_dir / "0001" / "POSCAR", format="vasp")
+            self.assertEqual(poscar_1.get_chemical_symbols(), ["Fe", "Fe", "Co", "Co"])
+            magmom_1 = (out_dir / "0001" / "MAGMOM.txt").read_text(encoding="utf-8")
+            self.assertIn("ISPIN = 2", magmom_1)
+            self.assertIn("MAGMOM = 2.2 -2.2 0.5 -0.5", magmom_1)
+
+            # Noncollinear 3*N MAGMOM values!
+            magmom_2 = (out_dir / "0002" / "MAGMOM.txt").read_text(encoding="utf-8")
+            self.assertIn("LNONCOLLINEAR = .TRUE.", magmom_2)
+            self.assertIn("MAGMOM = 1.5 0 1.5 0 -1.5 1.5", magmom_2)
+
+            # Atomic manifest.json contains required metadata fields
+            manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["count"], 3)
+            self.assertEqual(
+                [entry["magnetic_state"] for entry in manifest["entries"]],
+                ["none", "collinear", "noncollinear"],
+            )
+            self.assertEqual(
+                [entry["natoms"] for entry in manifest["entries"]],
+                [2, 4, 2],
+            )
+            self.assertEqual(
+                [entry["Config_type"] for entry in manifest["entries"]],
+                ["bulk_si", "alloy_afm", "canted_spin"],
+            )
+            self.assertEqual(list(out_dir.rglob("*.tmp")), [])
+
+    def test_export_cif_and_vasp_multi_file_batches(self):
+        import json
+
+        from NepTrainKit.core.io.dft_batch_export import (
+            export_cif_batch,
+            export_vasp_batch,
+        )
+
+        frames = [
+            Atoms("Cu", positions=[[0, 0, 0]], cell=[3.6, 3.6, 3.6], pbc=True),
+            Atoms("Ni", positions=[[0, 0, 0]], cell=[3.5, 3.5, 3.5], pbc=True),
+        ]
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cif_dir = Path(tmp_dir) / "cifs"
+            export_cif_batch(cif_dir, frames, prefix="mol")
+            self.assertEqual(
+                sorted(p.name for p in cif_dir.iterdir()),
+                ["manifest.json", "mol_0000.cif", "mol_0001.cif"],
+            )
+            self.assertEqual(read(cif_dir / "mol_0000.cif").get_chemical_formula(), "Cu")
+
+            vasp_dir = Path(tmp_dir) / "vasps"
+            export_vasp_batch(vasp_dir, frames, prefix="cell")
+            self.assertEqual(
+                sorted(p.name for p in vasp_dir.iterdir()),
+                ["cell_0000.vasp", "cell_0001.vasp", "manifest.json"],
+            )
+            self.assertEqual(
+                read(vasp_dir / "cell_0001.vasp", format="vasp").get_chemical_formula(),
+                "Ni",
+            )
+            manifest = json.loads((vasp_dir / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["format"], "vasp_batch")
+            self.assertEqual(manifest["count"], 2)
+
+    def test_makedata_exposes_and_executes_dft_poscar_batch_export_action(self):
+        from PySide6.QtWidgets import QMenu, QWidget
+
+        parent = QWidget()
+        parent.load_menu = QMenu(parent)
+        parent.save_menu = QMenu(parent)
+        widget = MakeDataWidget(parent)
+        parent.show()
+        widget.show()
+        self._app.processEvents()
+        self.assertIn(widget.export_dft_poscar_batch_action, parent.save_menu.actions())
+        self.assertEqual(
+            widget.export_dft_poscar_batch_action.text(),
+            "Export DFT POSCAR batch folder...",
+        )
+
+        card = MakeDataCard(widget)
+        card.result_dataset = [
+            Atoms("Fe", positions=[[0, 0, 0]], cell=[2.86, 2.86, 2.86], pbc=True)
+        ]
+        card.run_outcome = "succeeded"
+        widget.workspace_card_widget._cards = [card]
+        widget._last_completed_card_index = 0
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            worker = MagicMock()
+            with (
+                patch("NepTrainKit.ui.pages.makedata.BackgroundTask", return_value=worker),
+                patch("NepTrainKit.ui.pages.makedata.call_path_dialog", return_value=tmp_dir),
+            ):
+                widget.export_dft_poscar_batch_action.trigger()
+            fn, *args = worker.start_work.call_args.args
+            fn(*args)
+            out_dir = Path(tmp_dir)
+            self.assertTrue((out_dir / "0000" / "POSCAR").is_file())
+            self.assertTrue((out_dir / "manifest.json").is_file())
+
+        widget.hide()
+        self.assertNotIn(widget.export_dft_poscar_batch_action, parent.save_menu.actions())
+        widget.close()
+        parent.close()
+
 
 if __name__ == "__main__":
     unittest.main()

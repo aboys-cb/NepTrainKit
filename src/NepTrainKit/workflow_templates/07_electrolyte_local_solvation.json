@@ -1,0 +1,114 @@
+{
+  "library_schema": 1,
+  "id": "builtin-electrolyte-local-solvation",
+  "name": "Electrolyte local solvation",
+  "kind": "template",
+  "template_version": 1,
+  "category": "Structure",
+  "description": "Standalone aqueous electrolyte starter: generate a solute box, pack water solvent molecules, apply rigid-molecule atomic perturbations, and filter short contacts.",
+  "input_requirement": "Ready to run without an external seed file. Customize the solute element/box size or solvent XYZ block before running.",
+  "created_at": "2026-12-25T00:00:00+00:00",
+  "updated_at": "2026-12-25T00:00:00+00:00",
+  "workflow": {
+    "software_version": "3.0.1.dev29",
+    "workflow_schema": 2,
+    "cards": [
+      {
+        "class": "CrystalPrototypeBuilderCard",
+        "check_state": true,
+        "metadata": {
+          "card_name": "Crystal Prototype Builder",
+          "card_version": "",
+          "contributors": [
+            "NepTrainKit"
+          ]
+        },
+        "params": {
+          "lattice": "bcc",
+          "element": "Li",
+          "a_range": [
+            12.0,
+            12.0,
+            1.0
+          ],
+          "covera": 1.633,
+          "max_outputs": 1
+        }
+      },
+      {
+        "class": "SolventBoxFillCard",
+        "check_state": true,
+        "metadata": {
+          "card_name": "Solvent Box Fill",
+          "card_version": "",
+          "contributors": [
+            "NepTrainKit"
+          ]
+        },
+        "params": {
+          "solvent_xyz": "3\nwater\nO 0.00000000 0.00000000 0.00000000\nH 0.95720000 0.00000000 0.00000000\nH -0.23998720 0.92662721 0.00000000\n",
+          "structures": 8,
+          "count_mode": "fixed",
+          "solvent_count": 12,
+          "density": 1.0,
+          "sampling_mode": "general",
+          "fill_packing": 1.0,
+          "min_distance": 1.6,
+          "collision_scale": 0.0,
+          "max_attempts_per_solvent": 500,
+          "strict_count": true,
+          "flex_solvent": false,
+          "flex_pool": 32,
+          "flex_torsion_range": [
+            -180.0,
+            180.0
+          ],
+          "flex_max_torsions": 5,
+          "flex_gaussian_sigma": 0.03,
+          "use_seed": true,
+          "seed": 42
+        }
+      },
+      {
+        "class": "PerturbCard",
+        "check_state": true,
+        "metadata": {
+          "card_name": "Atomic Perturb",
+          "card_version": "",
+          "contributors": [
+            "NepTrainKit"
+          ]
+        },
+        "params": {
+          "engine_type": 0,
+          "max_distance": 0.1,
+          "max_num": 4,
+          "identify_organic": true,
+          "use_element_scaling": false,
+          "element_scalings": {},
+          "use_seed": true,
+          "seed": 42
+        }
+      },
+      {
+        "class": "GeometryFilterCard",
+        "check_state": true,
+        "metadata": {
+          "card_name": "Geometry Filter",
+          "card_version": "",
+          "contributors": [
+            "NepTrainKit"
+          ]
+        },
+        "params": {
+          "min_pair_distance": 0.8,
+          "min_volume_per_atom": 0.0,
+          "max_volume_per_atom": 0.0,
+          "min_density": 0.0,
+          "max_density": 0.0,
+          "require_finite_cell": true
+        }
+      }
+    ]
+  }
+}

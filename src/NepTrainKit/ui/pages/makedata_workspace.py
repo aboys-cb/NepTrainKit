@@ -69,6 +69,52 @@ class MakeDataWorkspace(QWidget):
         self.tabs.show()
         return editor
 
+    def open_seed_structures(
+        self,
+        structures: list,
+        *,
+        title: str = "",
+        workflow: dict | None = None,
+    ) -> MakeDataWidget:
+        """Load seed structures (and optional workflow) without clobbering active work."""
+        primary = self.primary_editor
+        use_primary = (
+            not primary.workspace_card_widget.cards
+            and not primary.dataset
+            and not primary._workflow_dirty
+            and not primary._has_running_card()
+        )
+        tab_title = str(title or "").strip() or self.tr("Seed workflow ({count})").format(
+            count=len(structures or [])
+        )
+        if use_primary:
+            editor = primary
+            self.tabs.setCurrentIndex(0)
+            self.stack.setCurrentWidget(editor)
+        else:
+            editor = self._add_editor(tab_title)
+
+        try:
+            editor.load_seed_structures(
+                structures,
+                title=str(title or "").strip(),
+                workflow=workflow,
+            )
+        except Exception:
+            if not use_primary:
+                index = self.stack.indexOf(editor)
+                self.stack.removeWidget(editor)
+                self.tabs.removeTab(index)
+                editor.deleteLater()
+                self.tabs.setVisible(self.stack.count() > 1)
+                self._select(self.tabs.currentIndex())
+            raise
+
+        self.tabs.setVisible(self.stack.count() > 1)
+        self.stack.setCurrentWidget(editor)
+        self.tabs.setCurrentIndex(self.stack.indexOf(editor))
+        return editor
+
     def _close(self, index):
         editor = self.stack.widget(index)
         if editor is None or editor is self.primary_editor:

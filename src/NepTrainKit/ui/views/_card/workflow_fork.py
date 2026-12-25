@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 from qfluentwidgets import (
     CaptionLabel,
+    MessageBox,
     StrongBodyLabel,
     ToolTipFilter,
     ToolTipPosition,
@@ -1444,6 +1445,23 @@ class WorkflowFork(MakeDataCardWidget):
             branch._drop_slot(branch_point.y()),
         )
         event.acceptProposedAction()
+
+    def _confirm_user_close(self) -> bool:
+        """Ask confirmation before closing a visible fork with nested branch cards."""
+        child_count = sum(len(branch.cards) for branch in self.branches)
+        if child_count <= 0 or not self.isVisible():
+            return True
+        box = MessageBox(
+            self.tr("Remove Branch Fork?"),
+            self.tr(
+                "This Branch Fork contains {count} nested card(s) across its branches. "
+                "Removing it will also delete all branch cards inside it."
+            ).format(count=child_count),
+            self.window(),
+        )
+        box.yesButton.setText(self.tr("Remove"))
+        box.cancelButton.setText(self.tr("Cancel"))
+        return bool(box.exec())
 
     def closeEvent(self, event) -> None:
         self.stop()

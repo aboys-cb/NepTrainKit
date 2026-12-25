@@ -10,10 +10,12 @@ from NepTrainKit.paths import PathLike, as_path
 from NepTrainKit.core.precision import get_storage_float_dtype
 from NepTrainKit.core.structure import (
     Structure,
+    _PRECISE_MAGNETIC_FIELDS,
     _sanitize_extxyz_info_value,
     _sanitize_extxyz_key,
     atomic_numbers,
 )
+from NepTrainKit.core.ward import VIRIAL_ORDER_KEY
 import numpy as np
 class FormatImporter(Protocol):
     """Importer interface for converting various outputs into Structure objects."""
@@ -1210,7 +1212,12 @@ class AseTrajectoryImporter:
                 converted = np.asarray(array, dtype=np.int32)
             elif array.dtype.kind == "f":
                 property_type = "R"
-                converted = np.asarray(array, dtype=float_dtype)
+                target_dtype = (
+                    np.float64
+                    if name in _PRECISE_MAGNETIC_FIELDS and array.dtype == np.float64
+                    else float_dtype
+                )
+                converted = np.asarray(array, dtype=target_dtype)
                 if not np.all(np.isfinite(converted)):
                     raise ValueError(
                         f"ASE trajectory per-atom array {name!r} contains non-finite values."
@@ -1241,7 +1248,8 @@ class AseTrajectoryImporter:
                 and spin_arr.shape == (len(symbols), 3)
                 and np.issubdtype(spin_arr.dtype, np.number)
             ):
-                arrays["spin"] = np.asarray(spin_arr, dtype=float_dtype)
+                spin_dtype = np.float64 if spin_arr.dtype == np.float64 else float_dtype
+                arrays["spin"] = np.asarray(spin_arr, dtype=spin_dtype)
         elif "initial_magmoms" in arrays:
             raw_magmoms = np.asarray(arrays["initial_magmoms"])
             if (
@@ -1249,7 +1257,8 @@ class AseTrajectoryImporter:
                 and raw_magmoms.shape == (len(symbols), 3)
                 and np.issubdtype(raw_magmoms.dtype, np.number)
             ):
-                arrays["spin"] = np.asarray(raw_magmoms, dtype=float_dtype)
+                spin_dtype = np.float64 if raw_magmoms.dtype == np.float64 else float_dtype
+                arrays["spin"] = np.asarray(raw_magmoms, dtype=spin_dtype)
                 arrays.pop("initial_magmoms", None)
 
         for name, value in arrays.items():
@@ -1309,35 +1318,41 @@ class AseTrajectoryImporter:
             if name in calc_results:
                 add_atomic_property(name, calc_results[name])
 
+        virial_order_raw = additional_fields.get(VIRIAL_ORDER_KEY)
+        virial_order = (
+            virial_order_raw.strip().lower()
+            if isinstance(virial_order_raw, str)
+            else ""
+        )
         for tensor_name in ("stress", "virial"):
-            if tensor_name not in calc_results:
+            from_calc = tensor_name in calc_results
+            if from_calc:
+                raw_tensor = calc_results[tensor_name]
+            elif tensor_name in additional_fields:
+                raw_tensor = additional_fields[tensor_name]
+            else:
                 continue
-            tensor = np.asarray(calc_results[tensor_name], dtype=float_dtype)
-            if tensor_name == "stress" and tensor.size == 6:
-                sxx, syy, szz, syz, sxz, sxy = tensor.tolist()
-                tensor = np.asarray(
-                    [
-                        [sxx, sxy, sxz],
-                        [sxy, syy, syz],
-                        [sxz, syz, szz],
-                    ],
-                    dtype=float_dtype,
-                )
-            if tensor.size != 9 or not np.all(np.isfinite(tensor)):
+            tensor = np.asarray(raw_tensor, dtype=float_dtype).reshape(-1)
+            if tensor.size not in {6, 9} or not np.all(np.isfinite(tensor)):
                 raise ValueError(
-                    f"ASE trajectory {tensor_name} must contain nine finite tensor values."
+                    f"ASE trajectory {tensor_name} must contain six or nine finite tensor values."
                 )
-            additional_fields[tensor_name] = tensor.reshape(-1)
-
-        for tensor_name in ("stress", "virial"):
-            if tensor_name not in additional_fields:
-                continue
-            tensor = np.asarray(additional_fields[tensor_name], dtype=float_dtype)
-            if tensor.size != 9 or not np.all(np.isfinite(tensor)):
-                raise ValueError(
-                    f"ASE trajectory {tensor_name} must contain nine finite tensor values."
-                )
-            additional_fields[tensor_name] = tensor.reshape(-1)
+            if tensor.size == 6:
+                if tensor_name == "stress":
+                    if from_calc or virial_order not in {"gpumd", "nep", "gpumd6", "nep6", "gpumd_6", "nep_6"}:
+                        sxx, syy, szz, syz, sxz, sxy = tensor.tolist()
+                        tensor = np.asarray(
+                            [sxx, sxy, sxz, sxy, syy, syz, sxz, syz, szz],
+                            dtype=float_dtype,
+                        )
+                elif virial_order in {"voigt", "ase_voigt", "ase"}:
+                    xx, yy, zz, yz, xz, xy = tensor.tolist()
+                    tensor = np.asarray(
+                        [xx, yy, zz, xy, yz, xz],
+                        dtype=float_dtype,
+                    )
+                    additional_fields[VIRIAL_ORDER_KEY] = "gpumd"
+            additional_fields[tensor_name] = tensor
 
         return Structure(
             lattice=lattice,

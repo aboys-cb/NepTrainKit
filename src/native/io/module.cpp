@@ -211,11 +211,11 @@ struct AddValue {
     AddType type{AddType::STRING};
     std::string s;
     double d{0.0};
-    std::vector<float> vf;
+    std::vector<double> vf;
 };
 
 static bool normalise_pbc_and_validate_cell(
-    const std::vector<float>& lattice,
+    const std::vector<double>& lattice,
     std::unordered_map<std::string, AddValue>& additional,
     std::string& error
 ) {
@@ -261,7 +261,7 @@ static bool normalise_pbc_and_validate_cell(
 
     constexpr double tolerance = 1.0e-12;
     auto component = [&](int row, int column) {
-        return static_cast<double>(lattice[static_cast<size_t>(row * 3 + column)]);
+        return lattice[static_cast<size_t>(row * 3 + column)];
     };
     for (int row : periodic) {
         const double norm2 =
@@ -297,7 +297,7 @@ static bool normalise_pbc_and_validate_cell(
 }
 
 static void parse_header_line(const char* b, const char* e,
-                              std::vector<float>& lattice_out,
+                              std::vector<double>& lattice_out,
                               std::vector<PropDesc>& props_out,
                               std::unordered_map<std::string, AddValue>& add_out) {
     // header format: key=value tokens separated by spaces
@@ -334,7 +334,7 @@ static void parse_header_line(const char* b, const char* e,
         }
         if (!key.empty()) {
             if (key == "Lattice" || key == "lattice" || key == "LATTICE") {
-                // value: 9 floats separated by spaces
+                // value: 9 doubles separated by spaces
                 lattice_out.clear();
                 lattice_out.reserve(9);
                 const char* vp = value.data();
@@ -342,7 +342,7 @@ static void parse_header_line(const char* b, const char* e,
                 while (vp < ve) {
                     vp = skip_ws(vp, ve);
                     if (vp >= ve) break;
-                    lattice_out.push_back(static_cast<float>(parse_double(vp, ve)));
+                    lattice_out.push_back(parse_double(vp, ve));
                 }
                 // ensure 9
                 if (lattice_out.size() != 9) {
@@ -379,7 +379,7 @@ static void parse_header_line(const char* b, const char* e,
                     while (vp < ve) {
                         vp = skip_ws(vp, ve);
                         if (vp >= ve) break;
-                        v.vf.push_back(static_cast<float>(parse_double(vp, ve)));
+                        v.vf.push_back(parse_double(vp, ve));
                     }
                     const std::string norm = (key[0]=='s'||key[0]=='S')?"stress":"virial";
                     add_out[norm] = std::move(v);
@@ -468,19 +468,25 @@ static bool _env_debug_on() {
 
 // Species mode selection (string vs id). Define before use in parse_all_impl.
 enum class SpeciesMode { STR, ID, Z_UNSUPPORTED };
-static SpeciesMode _species_mode() {
-    const char* s = std::getenv("NEPKIT_FASTXYZ_SPECIES_MODE");
-    if (!s) return SpeciesMode::STR;
-    std::string v(s);
-    std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c){ return std::tolower(c); });
+static SpeciesMode _parse_species_mode(std::string v) {
+    std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c){ return static_cast<char>(std::tolower(c)); });
     if (v == "str" || v.empty()) return SpeciesMode::STR;
     if (v == "id") return SpeciesMode::ID;
     if (v == "z") return SpeciesMode::Z_UNSUPPORTED; // fallback warning later
     return SpeciesMode::STR;
 }
 
+static SpeciesMode _species_mode(const std::string& explicit_mode = "") {
+    if (!explicit_mode.empty()) {
+        return _parse_species_mode(explicit_mode);
+    }
+    const char* s = std::getenv("NEPKIT_FASTXYZ_SPECIES_MODE");
+    if (!s) return SpeciesMode::STR;
+    return _parse_species_mode(std::string(s));
+}
+
 template <typename Real>
-static py::list parse_all_impl(py::buffer bbuf, int max_workers) {
+static py::list parse_all_impl(py::buffer bbuf, int max_workers, const std::string& species_mode = "") {
     py::buffer_info info = bbuf.request();
     if (info.ndim != 1 || info.itemsize != 1) {
         throw std::runtime_error("buffer must be 1D bytes");
@@ -524,7 +530,7 @@ static py::list parse_all_impl(py::buffer bbuf, int max_workers) {
     }
 
     struct Parsed {
-        std::vector<float> lattice; // 9
+        std::vector<double> lattice; // 9
         std::vector<PropDesc> props;
         std::unordered_map<std::string, AddValue> add;
         // numeric buffers (zero-copy into NumPy via capsule)
@@ -584,7 +590,7 @@ static py::list parse_all_impl(py::buffer bbuf, int max_workers) {
         if (p.lattice.size() != 9) {
             p.error = "Lattice must contain exactly nine finite values";
         } else {
-            for (float value : p.lattice) {
+            for (double value : p.lattice) {
                 if (!std::isfinite(value)) {
                     p.error = "Lattice must contain exactly nine finite values";
                     break;
@@ -739,7 +745,7 @@ static py::list parse_all_impl(py::buffer bbuf, int max_workers) {
     // Intern cache local to this call to avoid lifetime/threading issues
     std::unordered_map<std::string, py::object> s_intern_cache;
     s_intern_cache.reserve(256);
-    SpeciesMode s_mode = _species_mode();
+    SpeciesMode s_mode = _species_mode(species_mode);
     static bool warned_z = false;
     if (s_mode == SpeciesMode::Z_UNSUPPORTED && !warned_z) {
         std::fprintf(stderr, "[fastxyz] species mode 'z' not implemented; falling back to 'id'\n");
@@ -754,13 +760,13 @@ static py::list parse_all_impl(py::buffer bbuf, int max_workers) {
             std::fflush(stderr);
         }
         py::dict frame;
-        // lattice (list of 9 floats or empty)
+        // lattice (9 doubles or empty)
         if (!p.lattice.empty()) {
-            py::array_t<float> arr(p.lattice.size());
-            std::memcpy(arr.mutable_data(), p.lattice.data(), p.lattice.size()*sizeof(float));
+            py::array_t<double> arr(p.lattice.size());
+            std::memcpy(arr.mutable_data(), p.lattice.data(), p.lattice.size() * sizeof(double));
             frame["lattice"] = std::move(arr);
         } else {
-            frame["lattice"] = py::array_t<float>(0);
+            frame["lattice"] = py::array_t<double>(0);
         }
         // properties (list of dicts)
         py::list props;
@@ -916,8 +922,11 @@ static py::list parse_all_impl(py::buffer bbuf, int max_workers) {
             switch (val.type) {
                 case AddType::DOUBLE: add[key.c_str()] = py::float_(val.d); break;
                 case AddType::FLOATS: {
-                    py::array_t<float> arr(val.vf.size());
-                    std::memcpy(arr.mutable_data(), val.vf.data(), val.vf.size()*sizeof(float));
+                    py::array_t<Real> arr(val.vf.size());
+                    Real* dst = arr.mutable_data();
+                    for (size_t k = 0; k < val.vf.size(); ++k) {
+                        dst[k] = static_cast<Real>(val.vf[k]);
+                    }
                     add[key.c_str()] = std::move(arr);
                     break;
                 }
@@ -995,9 +1004,16 @@ static py::list index_only_impl(py::buffer bbuf) {
 PYBIND11_MODULE(_io, m) {
     m.doc() = "Fast EXTXYZ parser for NepTrainKit (mmap buffer input)";
     m.def("index_frames", &index_only_impl, "Return frame offsets from a memory buffer");
-    m.def("parse_all", [](py::buffer buffer, int max_workers, bool float64) {
-        return float64 ? parse_all_impl<double>(buffer, max_workers)
-                       : parse_all_impl<float>(buffer, max_workers);
-    }, py::arg("buffer"), py::arg("max_workers") = -1, py::arg("float64") = false,
-          "Parse all frames from an mmap-backed bytes-like object. Set NEPKIT_FASTXYZ_DEBUG=1 to print timings.");
+    m.def(
+        "parse_all",
+        [](py::buffer buffer, int max_workers, bool float64, const std::string& species_mode) {
+            return float64 ? parse_all_impl<double>(buffer, max_workers, species_mode)
+                           : parse_all_impl<float>(buffer, max_workers, species_mode);
+        },
+        py::arg("buffer"),
+        py::arg("max_workers") = -1,
+        py::arg("float64") = false,
+        py::arg("species_mode") = "",
+        "Parse all frames from an mmap-backed bytes-like object. Set NEPKIT_FASTXYZ_DEBUG=1 to print timings."
+    );
 }

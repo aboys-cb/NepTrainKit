@@ -316,3 +316,45 @@ def test_existing_output_stream_masks_missing_vectors_and_reports_bad_properties
     assert inspect_output_groups(groups, 'model', lambda: True) == {}
     (tmp_path / 'prediction.meta.json').write_text('{"schema_version":1,"predictions":[]}')
     assert inspect_output_groups(groups, 'model')['train']['status'] == 'mismatch'
+
+
+def test_virial_per_atom_supports_gpumd_and_voigt_six_component_conventions():
+    from ase.calculators.singlepoint import SinglePointCalculator
+
+    from NepTrainKit.core.validation.protocols.base import _virial_per_atom
+
+    # GPUMD/NEP 6-component order: [xx, yy, zz, xy, yz, zx]
+    gpumd_6 = np.array([10.0, 20.0, 30.0, 4.0, 5.0, 6.0], dtype=float)
+    expected_9 = np.array([10.0, 4.0, 6.0, 4.0, 20.0, 5.0, 6.0, 5.0, 30.0], dtype=float) / 2.0
+
+    # Default 6-component info['virial'] and info['virials'] (as loaded from GPUMD EXTXYZ)
+    for key in ('virial', 'virials'):
+        atoms = Atoms('Fe2', positions=[[0, 0, 0], [1, 0, 0]], cell=[4, 4, 4], pbc=True)
+        atoms.info[key] = gpumd_6
+        np.testing.assert_allclose(_virial_per_atom(atoms), expected_9)
+        labels = accuracy_labels([atoms])
+        np.testing.assert_allclose(labels.values['virial'][0], gpumd_6 / 2.0)
+
+    # Explicit GPUMD/NEP order tags
+    for order in ('gpumd', 'nep'):
+        atoms = Atoms('Fe2', positions=[[0, 0, 0], [1, 0, 0]], cell=[4, 4, 4], pbc=True)
+        atoms.info['virial'] = gpumd_6
+        atoms.info['neptrain_virial_order'] = order
+        np.testing.assert_allclose(_virial_per_atom(atoms), expected_9)
+
+    # Explicit ASE Voigt order tag: [xx, yy, zz, yz, xz, xy]
+    voigt_6 = np.array([10.0, 20.0, 30.0, 5.0, 6.0, 4.0], dtype=float)
+    atoms_voigt = Atoms('Fe2', positions=[[0, 0, 0], [1, 0, 0]], cell=[4, 4, 4], pbc=True)
+    atoms_voigt.info['virial'] = voigt_6
+    atoms_voigt.info['neptrain_virial_order'] = 'voigt'
+    np.testing.assert_allclose(_virial_per_atom(atoms_voigt), expected_9)
+    labels_voigt = accuracy_labels([atoms_voigt])
+    np.testing.assert_allclose(labels_voigt.values['virial'][0], gpumd_6 / 2.0)
+
+    # Calculator Voigt stress fallback still uses ASE Voigt unpacking via get_stress(voigt=False)
+    atoms_stress = Atoms('Fe2', positions=[[0, 0, 0], [1, 0, 0]], cell=[2, 2, 2], pbc=True)
+    voigt_stress = -voigt_6 / atoms_stress.get_volume()
+    atoms_stress.calc = SinglePointCalculator(atoms_stress, stress=voigt_stress)
+    np.testing.assert_allclose(_virial_per_atom(atoms_stress), expected_9)
+    labels_stress = accuracy_labels([atoms_stress])
+    np.testing.assert_allclose(labels_stress.values['virial'][0], gpumd_6 / 2.0)

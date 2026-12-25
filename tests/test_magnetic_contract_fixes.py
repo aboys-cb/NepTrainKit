@@ -669,3 +669,56 @@ def test_spin_fingerprint_distinguishes_same_geometry_different_spins_without_ch
 
     with pytest.raises(IndexError):
         spin_fingerprint([fm], [2])
+
+
+def test_structure_init_preserves_float64_magnetic_fields_for_17_digit_write_under_float32():
+    from io import StringIO
+
+    from NepTrainKit.config import Config
+    from NepTrainKit.core.types import DataPrecision
+
+    prev = Config.get("nep", "data_precision")
+    try:
+        Config.set("nep", "data_precision", DataPrecision.FLOAT32)
+        spin = np.array([[0.12345678901234567, -0.23456789012345678, 2.15]], dtype=np.float64)
+        mforce = np.array([[1.2345678901234567e-6, -2.3456789012345678e-6, 3.5e-6]], dtype=np.float64)
+        force_mag = np.array([[9.876543210987654e-7, -1.0e-16, 4.5e-6]], dtype=np.float64)
+        structure = Structure(
+            np.diag([4.0, 4.0, 4.0]),
+            {
+                "species": np.array(["Fe"], dtype=np.str_),
+                "pos": np.array([[0.1, 0.2, 0.3]], dtype=np.float64),
+                "spin": spin,
+                "mforce": mforce,
+                "force_mag": force_mag,
+            },
+            [
+                {"name": "species", "type": "S", "count": 1},
+                {"name": "pos", "type": "R", "count": 3},
+                {"name": "spin", "type": "R", "count": 3},
+                {"name": "mforce", "type": "R", "count": 3},
+                {"name": "force_mag", "type": "R", "count": 3},
+            ],
+            {"pbc": "T T T"},
+        )
+        assert structure.positions.dtype == np.float32
+        assert structure.atomic_properties["spin"].dtype == np.float64
+        assert structure.atomic_properties["mforce"].dtype == np.float64
+        assert structure.atomic_properties["force_mag"].dtype == np.float64
+
+        buf = StringIO()
+        structure.write(buf, atomic_float_digits=8)
+        atom_line = buf.getvalue().splitlines()[2]
+        tokens = atom_line.split()
+        # pos uses 8 significant digits, while spin/mforce/force_mag round-trip at full float64 precision.
+        np.testing.assert_array_equal(np.array([float(t) for t in tokens[4:7]]), spin[0])
+        np.testing.assert_array_equal(np.array([float(t) for t in tokens[7:10]]), mforce[0])
+        np.testing.assert_array_equal(np.array([float(t) for t in tokens[10:13]]), force_mag[0])
+        assert format(float(spin[0, 0]), ".17g") in atom_line
+        assert format(float(mforce[0, 0]), ".17g") in atom_line
+        assert format(float(force_mag[0, 0]), ".17g") in atom_line
+    finally:
+        if prev is None:
+            Config.delete("nep", "data_precision")
+        else:
+            Config.set("nep", "data_precision", prev)

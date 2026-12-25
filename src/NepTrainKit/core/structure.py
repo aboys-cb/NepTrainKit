@@ -150,6 +150,7 @@ def _parse_extxyz_key_value_pairs(line: str) -> list[tuple[str, str]]:
 _EXTXYZ_INTERNAL_INFO_KEYS = frozenset({"type_map", "_response_manifest_record"})
 _EXTXYZ_RESERVED_HEADER_KEYS = frozenset({"lattice", "properties"})
 _EXTXYZ_INVALID_KEY_CHARS_RE = re.compile(r'[\s="\'\\]+')
+_PRECISE_MAGNETIC_FIELDS = frozenset({"spin", "mforce", "force_mag"})
 
 
 def _flatten_single_line_text(text: str) -> str:
@@ -282,7 +283,8 @@ def _sanitize_extxyz_info_value(value: Any, *, key: str | None = None) -> Any:
         return _flatten_single_line_text(os.fspath(value))
     if isinstance(value, np.ndarray):
         if key in {"virial", "stress"}:
-            return np.asarray(value, dtype=get_storage_float_dtype()).reshape(-1)
+            target_dtype = np.float64 if value.dtype == np.float64 else get_storage_float_dtype()
+            return np.asarray(value, dtype=target_dtype).reshape(-1)
         if value.ndim == 0:
             return _sanitize_extxyz_info_value(value.item(), key=key)
         if value.ndim == 1 and value.size > 0 and value.dtype.kind in {"f", "i", "u", "b"}:
@@ -402,8 +404,14 @@ def sanitize_ase_atoms_info(atoms: Any) -> None:
             continue
         if value is None:
             continue
-        if clean_key in {"energy", "energy_original", "virial", "stress", "pbc"}:
+        if clean_key in {"energy", "energy_original", "pbc"}:
             cleaned_info[clean_key] = _sanitize_extxyz_info_value(value, key=clean_key)
+            continue
+        if clean_key in {"virial", "stress"}:
+            if isinstance(value, np.ndarray) and value.dtype.kind in {"f", "i", "u"}:
+                cleaned_info[clean_key] = value
+            else:
+                cleaned_info[clean_key] = _sanitize_extxyz_info_value(value, key=clean_key)
             continue
         if isinstance(value, (bool, np.bool_)):
             cleaned_info[clean_key] = bool(value)
@@ -527,7 +535,13 @@ class Structure:
         for key, value in atomic_properties.items():
             ptype = property_types.get(key)
             if ptype == "R":
-                self.atomic_properties[key] = np.asarray(value, dtype=float_dtype)
+                arr = np.asarray(value)
+                target_dtype = (
+                    np.float64
+                    if key in _PRECISE_MAGNETIC_FIELDS and arr.dtype == np.float64
+                    else float_dtype
+                )
+                self.atomic_properties[key] = np.asarray(arr, dtype=target_dtype)
             elif ptype == "I":
                 self.atomic_properties[key] = np.asarray(value, dtype=np.int32)
             elif ptype == "L":
@@ -535,7 +549,14 @@ class Structure:
             elif ptype == "S":
                 self.atomic_properties[key] = np.asarray(value, dtype=np.str_)
             else:
-                self.atomic_properties[key] = _normalize_float_field(value, float_dtype)
+                if (
+                    key in _PRECISE_MAGNETIC_FIELDS
+                    and isinstance(value, np.ndarray)
+                    and value.dtype == np.float64
+                ):
+                    self.atomic_properties[key] = value
+                else:
+                    self.atomic_properties[key] = _normalize_float_field(value, float_dtype)
         self.additional_fields = {}
         for key, value in additional_fields.items():
             if key in {"energy", "energy_original"} and isinstance(value, (float, int, np.number)) and not isinstance(value, (bool, np.bool_)):
@@ -962,8 +983,12 @@ class Structure:
         ndarray, shape (6,), dtype float
             [xx, yy, zz, xy, yz, zx] components in eV/atom.
         """
-        vir=self.virial
-        return vir[[0,4,8,1,5,6]]/self.num_atoms
+        vir = np.asarray(self.virial).reshape(-1)
+        if vir.size == 6:
+            return vir / self.num_atoms
+        if vir.size == 9:
+            return vir[[0, 4, 8, 1, 5, 6]] / self.num_atoms
+        raise ValueError(f"Expected 6 or 9 virial components, got {vir.size}.")
 
     @property
     def nep_dipole(self):
@@ -1552,37 +1577,36 @@ class Structure:
 
         import mmap as _mmap
         import os as _os
+        cancel_event = kwargs.get("cancel_event")
+        if cancel_event is not None and getattr(cancel_event, "is_set", None) and cancel_event.is_set():
+            return []
         # Allow disabling fast path at runtime for stability/debugging
         if _os.environ.get("NEPKIT_DISABLE_FASTXYZ", "0") in ("1", "true", "True"):
             logger.warning("NEPKIT_DISABLE_FASTXYZ=1 set; using Python reader")
             return Structure.read_multiple(filename)
-        cancel_event = kwargs.get("cancel_event")
-        if cancel_event is not None and getattr(cancel_event, "is_set", None) and cancel_event.is_set():
-            return []
         results = []
         workers = -1 if max_workers is None else int(max_workers)
         float64 = get_storage_float_dtype() == np.float64
         # Prefer numeric species IDs to avoid constructing many Python strings up front.
-        # Respect an existing env setting if the user configured it.
-        reset_species_env = False
-        if "NEPKIT_FASTXYZ_SPECIES_MODE" not in _os.environ:
-            _os.environ["NEPKIT_FASTXYZ_SPECIES_MODE"] = "id"
-            reset_species_env = True
+        # Respect an existing env setting without mutating process-global os.environ.
+        if "NEPKIT_FASTXYZ_SPECIES_MODE" in _os.environ:
+            species_mode = _os.environ["NEPKIT_FASTXYZ_SPECIES_MODE"] or "str"
+        else:
+            species_mode = "id"
         with open(filename, "rb") as f:
             with _mmap.mmap(f.fileno(), 0, access=_mmap.ACCESS_READ) as mm:
                 try:
-                    frames = _fx.parse_all(mm, workers, float64=float64)
+                    frames = _fx.parse_all(
+                        mm,
+                        workers,
+                        float64=float64,
+                        species_mode=species_mode,
+                    )
                 except Exception as e:
                     if "Malformed EXTXYZ" in str(e):
                         raise ValueError(str(e)) from e
                     logger.warning(f"fast parse failed: {e}; falling back to Python reader")
                     return Structure.read_multiple(filename)
-                finally:
-                    if reset_species_env:
-                        try:
-                            del _os.environ["NEPKIT_FASTXYZ_SPECIES_MODE"]
-                        except Exception:
-                            pass
 
         default_config_type = Config.get("widget", "default_config_type", "neptrainkit")
         for fr in frames:
@@ -1769,23 +1793,122 @@ class Structure:
         return out
 
     def get_bond_pairs(self):
-        
         """Likely bonded pairs using a covalent-radii heuristic.
+
+        Uses periodic minimum-image distances when the structure has a valid
+        periodic cell, falling back to non-periodic Euclidean distances for
+        isolated or zero-cell structures.
 
         Returns
         -------
         list[tuple[int, int]]
             Upper-triangular pairs where distance < 1.15 * (r_i + r_j).
         """
-        i, j = np.triu_indices(len(self), k=1)
-        pos = np.array(self.positions)
-        diff = pos[i] - pos[j]
-        upper_distances = np.linalg.norm(diff, axis=1)
-        covalent_radii = np.array([table_info[str(n)]["radii"] / 100 for n in self.numbers])
+        num_atoms = len(self)
+        if num_atoms < 2:
+            return []
+
+        coefficient = 1.15
+        covalent_radii = np.asarray(
+            [table_info[str(n)]["radii"] / 100.0 for n in self.numbers],
+            dtype=np.float64,
+        )
+        cell = structure_cell_array(self, dtype=np.float64).reshape(3, 3)
+        try:
+            pbc = structure_pbc_flags(self)
+        except ValueError:
+            pbc = np.zeros(3, dtype=np.uint8)
+        pbc_bool = pbc.astype(bool)
+        periodic_axes = [axis for axis in range(3) if pbc_bool[axis]]
+        effective_cell = cell
+        has_valid_periodic_cell = False
+        if periodic_axes and np.all(np.isfinite(cell)):
+            if abs(float(np.linalg.det(cell))) > 1.0e-12:
+                has_valid_periodic_cell = True
+            elif len(periodic_axes) == 2:
+                a_vec, b_vec = cell[periodic_axes[0]], cell[periodic_axes[1]]
+                cross = np.cross(a_vec, b_vec)
+                cross_norm = float(np.linalg.norm(cross))
+                if cross_norm > 1.0e-12:
+                    effective_cell = cell.copy()
+                    nonperiodic_axis = 3 - periodic_axes[0] - periodic_axes[1]
+                    effective_cell[nonperiodic_axis] = cross / cross_norm
+                    has_valid_periodic_cell = True
+            elif len(periodic_axes) == 1:
+                a_vec = cell[periodic_axes[0]]
+                a_norm = float(np.linalg.norm(a_vec))
+                if a_norm > 1.0e-12:
+                    a_hat = a_vec / a_norm
+                    trial = (
+                        np.array([1.0, 0.0, 0.0], dtype=np.float64)
+                        if abs(a_hat[0]) < 0.9
+                        else np.array([0.0, 1.0, 0.0], dtype=np.float64)
+                    )
+                    e1 = np.cross(a_hat, trial)
+                    e1 /= np.linalg.norm(e1)
+                    e2 = np.cross(a_hat, e1)
+                    effective_cell = cell.copy()
+                    nonperiodic_axes = [axis for axis in range(3) if not pbc_bool[axis]]
+                    effective_cell[nonperiodic_axes[0]] = e1
+                    effective_cell[nonperiodic_axes[1]] = e2
+                    has_valid_periodic_cell = True
+
+        if _native_audit is not None and hasattr(
+            _native_audit, "scaled_radii_collision_pairs"
+        ):
+            try:
+                effective_pbc = pbc if has_valid_periodic_cell else np.zeros(3, dtype=np.uint8)
+                pairs = np.asarray(
+                    _native_audit.scaled_radii_collision_pairs(
+                        np.ascontiguousarray(self.positions, dtype=np.float32),
+                        np.ascontiguousarray(effective_cell, dtype=np.float32),
+                        effective_pbc,
+                        np.ascontiguousarray(covalent_radii, dtype=np.float32),
+                        coefficient,
+                    ),
+                    dtype=np.int32,
+                )
+                return [tuple(map(int, pair)) for pair in pairs]
+            except (RuntimeError, ValueError):
+                logger.debug("Native bond pair scan failed; using Python fallback.")
+
+        i, j = np.triu_indices(num_atoms, k=1)
+        pos = np.asarray(self.positions, dtype=np.float64).reshape(-1, 3)
+        if has_valid_periodic_cell:
+            if np.all(pbc_bool):
+                distances = self.get_all_distances()
+                upper_distances = distances[i, j]
+            else:
+                inv_cell = np.linalg.inv(effective_cell)
+                frac = pos @ inv_cell
+                df = frac[i] - frac[j]
+                df[:, pbc_bool] -= np.round(df[:, pbc_bool])
+                shift_ranges = [(-1, 0, 1) if flag else (0,) for flag in pbc_bool]
+                shifts = np.array(
+                    [
+                        [sx, sy, sz]
+                        for sx in shift_ranges[0]
+                        for sy in shift_ranges[1]
+                        for sz in shift_ranges[2]
+                    ],
+                    dtype=np.float64,
+                )
+                metric = effective_cell @ effective_cell.T
+                min_d2 = np.einsum("ij,ij->i", df, df @ metric)
+                for shift in shifts:
+                    if not np.any(shift):
+                        continue
+                    df_shift = df + shift
+                    d2 = np.einsum("ij,ij->i", df_shift, df_shift @ metric)
+                    min_d2 = np.minimum(min_d2, d2)
+                upper_distances = np.sqrt(np.maximum(min_d2, 0.0))
+        else:
+            diff = pos[i] - pos[j]
+            upper_distances = np.linalg.norm(diff, axis=1)
+
         radius_sum = covalent_radii[i] + covalent_radii[j]
-        bond_mask = (upper_distances < radius_sum * 1.15)
-        bond_pairs = [(i[k], j[k]) for k in np.where(bond_mask)[0]]
-        return bond_pairs
+        bond_mask = upper_distances < radius_sum * coefficient
+        return [(int(i[k]), int(j[k])) for k in np.where(bond_mask)[0]]
 
     def get_bad_bond_pairs(self, coefficient=0.8, max_atoms: int | None = None):
         
@@ -2991,25 +3114,30 @@ def save_npy_structure(
                 f"DeepMD periodic Config_type {config_key!r} requires a nonsingular cell."
             )
 
-        property_schema = tuple(sorted(
-            (
-                str(prop["name"]),
-                str(prop["type"]).upper(),
-                int(prop["count"]),
-                np.asarray(structure.atomic_properties[str(prop["name"])]).dtype.kind,
-            )
-            for prop in structure.properties
-            if str(prop["name"]) not in {"species", "pos"}
-        ))
-        for name, prop_type, count, _dtype_kind in property_schema:
-            values = np.asarray(structure.atomic_properties[name])
+        property_schema_items: list[tuple[str, str, int, str]] = []
+        seen_output_names: set[str] = set()
+        for prop in structure.properties:
+            source_name = str(prop["name"])
+            if source_name in {"species", "pos"}:
+                continue
+            output_name = _deepmd_property_name(source_name)
+            if output_name in seen_output_names:
+                raise ValueError(
+                    f"DeepMD fields map to the duplicate output name {output_name!r}."
+                )
+            seen_output_names.add(output_name)
+            prop_type = str(prop["type"]).upper()
+            count = int(prop["count"])
+            values = np.asarray(structure.atomic_properties[source_name])
             expected_shape = (len(species),) if count == 1 else (len(species), count)
             if values.shape != expected_shape:
                 raise ValueError(
-                    f"DeepMD per-atom field {name!r} has shape {values.shape}, expected {expected_shape}."
+                    f"DeepMD per-atom field {source_name!r} has shape {values.shape}, expected {expected_shape}."
                 )
             if prop_type == "R" and not np.all(np.isfinite(values)):
-                raise ValueError(f"DeepMD per-atom field {name!r} contains NaN or infinity.")
+                raise ValueError(f"DeepMD per-atom field {source_name!r} contains NaN or infinity.")
+            property_schema_items.append((output_name, prop_type, count, values.dtype.kind))
+        property_schema = tuple(sorted(property_schema_items))
         label_schema = (
             "energy" in structure.additional_fields,
             "virial" in structure.additional_fields,
@@ -3041,10 +3169,13 @@ def save_npy_structure(
         dataset_dict[config_key]["coord"].append(structure.atomic_properties["pos"][sort_index].flatten())
 
 
-        for prop_info  in structure.properties:
-            name=prop_info["name"]
-            if name not in [  "species", "pos"]:
-                dataset_dict[config_key][name].append(structure.atomic_properties[name][sort_index].flatten())
+        for prop_info in structure.properties:
+            name = prop_info["name"]
+            if name not in ["species", "pos"]:
+                output_name = _deepmd_property_name(name)
+                dataset_dict[config_key][output_name].append(
+                    structure.atomic_properties[name][sort_index].flatten()
+                )
         if "virial" in structure.additional_fields:
             virial = _deepmd_virial_9(structure.additional_fields["virial"])
             dataset_dict[config_key]["virial"].append(virial)
@@ -3092,12 +3223,29 @@ def save_npy_structure(
 class FastStructure(Structure):
     """Structure subclass that uses a C++-accelerated parser for EXTXYZ IO."""
     @classmethod
-    def read_multiple(cls, filename: str, max_workers: int | None = None):
-        return super(FastStructure, cls).read_multiple_fast(filename, max_workers=max_workers)
-
-    @classmethod
-    def iter_read_multiple(cls, filename: str, max_workers: int | None = None):
-        yield from super(FastStructure, cls).read_multiple_fast(
+    def read_multiple(cls, filename: str, max_workers: int | None = None, **kwargs):
+        return super(FastStructure, cls).read_multiple_fast(
             filename,
             max_workers=max_workers,
+            **kwargs,
         )
+
+    @classmethod
+    def iter_read_multiple(
+        cls,
+        filename: str,
+        cancel_event=None,
+        max_workers: int | None = None,
+        **kwargs,
+    ):
+        if cancel_event is not None and getattr(cancel_event, "is_set", None) and cancel_event.is_set():
+            return
+        for structure in super(FastStructure, cls).read_multiple_fast(
+            filename,
+            max_workers=max_workers,
+            cancel_event=cancel_event,
+            **kwargs,
+        ):
+            if cancel_event is not None and getattr(cancel_event, "is_set", None) and cancel_event.is_set():
+                return
+            yield structure

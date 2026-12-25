@@ -57,4 +57,5 @@
    候选结构清洗后再进入 DFT <clean-candidate-structures>
    从训练误差定位下一轮数据缺口 <review-training-results>
    组织多轮数据和模型版本 <manage-iterations>
-   命令行与脚本运行工作流 <run-workflow-from-cli>
+   命令行与脚本自动化 <run-workflow-from-cli>
+   用 AI 助手和本地 MCP 协作 <ai-and-mcp>

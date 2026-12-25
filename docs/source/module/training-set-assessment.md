@@ -33,7 +33,7 @@ training-audit-report
 ## 按页面标签阅读
 
 1. [概览与快速体检](training-audit-overview.md)：先处理阻塞项，再看建议复核项。
-2. [数据地图](training-audit-data-map.md)：查看精确组分、结构相和磁类型分布。
+2. [数据地图](training-audit-data-map.md)：查看精确组分、结构相、化学短程序和磁类型分布。
 3. [进阶证据](training-audit-advanced.md)：结合活动模型的 cutoff 检查局域环境。
 4. [复核队列](training-audit-review-queue.md)：记录每类问题的人工判断。
 5. [目标与模型](training-audit-target-model.md)：有明确目标空间时再比较覆盖规则。

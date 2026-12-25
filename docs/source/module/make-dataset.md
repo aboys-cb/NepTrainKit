@@ -98,3 +98,7 @@ candidate_pool_fps.xyz
 如果文档里给出的是单张卡片 JSON、卡片数组，或者完整的 `card_config.json`，可以先复制代码块，再回到 `构建数据集` 页面执行 `Load → Paste Card JSON`。
 
 这个入口不会清空当前工作区，只会把剪贴板里的卡片追加到末尾。需要完整替换工作区时，仍然使用 `Load → Import Card Config` 导入保存好的 JSON 文件。
+
+## 用 `AI 助手（L1）` 起草并校验工作流
+
+如果不确定该组合哪几张卡片，可以点顶部的 `AI 助手（L1）` 生成脱敏提示词发给任意聊天模型，再把返回的 JSON 粘回来做参数校验与数量预估，确认后再一次导入工作区。详细步骤和本地只读 MCP 接入方式见 [用 AI 助手和本地 MCP 协作](../workflows/ai-and-mcp.md)。

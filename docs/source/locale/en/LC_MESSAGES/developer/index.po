@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: NepTrainKit \n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-15 16:00+0800\n"
+"POT-Creation-Date: 2026-12-25 09:59+0800\n"
 "PO-Revision-Date: 2026-07-30 19:40+0800\n"
 "Last-Translator: Automatically generated\n"
 "Language: en_US\n"
@@ -19,35 +19,136 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Generated-By: Babel 2.18.0\n"
 
-#: ../../source/developer/index.rst:2 3c0709af9e6948d0a1810f56ca942a3d
+#: ../../source/developer/index.rst:2 aa19c8fba8e6458184fd99c77d0dbafc
 msgid "开发者文档"
 msgstr "Developer documentation"
 
-#: ../../source/developer/index.rst:4 f4025ca2af64499cb76e8d772079fa96
-msgid "这一部分面向扩展 NepTrainKit 或维护在线文档的人，不属于普通数据处理流程。"
+#: ../../source/developer/index.rst:4 8185db13fade41d2992c86bc1c93b903
+msgid "这一部分面向需要二次开发、写自定义卡片、排查问题或维护文档的贡献者。普通用户查询界面用法请直接看 :doc:`../module/index`。"
 msgstr ""
-"This section is for people who extend NepTrainKit or maintain the online "
-"documentation; it is not part of the normal data-processing workflow."
+"This section is for contributors extending NepTrainKit, writing custom "
+"cards, debugging issues, or maintaining the documentation. If you just "
+"want to look up how to use the app, go to :doc:`../module/index`."
 
-#: ../../source/developer/index.rst:6 8e06880a684c4a539c4f9de4ce21aeb4
-#
-msgid ":doc:`../module/custom-card-development`：把现有结构处理脚本封装为构建数据集卡片。"
-msgstr ""
-":doc:`../module/custom-card-development`: wrap an existing structure-"
-"processing script as a Make Dataset card."
+#: ../../source/developer/index.rst:7 aa10dd31a1cd47d78d9c9251b8230c86
+msgid "文档导航"
+msgstr "Where to look"
 
-#: ../../source/developer/index.rst:7 3ed90b51190d4b1da47c7f0772d94f1c
-msgid ":doc:`../module/make-dataset-cards/writing-guide`：维护卡片参数、示例和序列化说明。"
+#: ../../source/developer/index.rst:9 820956f102924c528ff827bf8d39be49
+msgid ":doc:`../module/custom-card-development`：把你手头的结构处理脚本封装成「构建数据集」卡片。"
 msgstr ""
-":doc:`../module/make-dataset-cards/writing-guide`: maintain card "
+":doc:`../module/custom-card-development`: turn an existing structure-"
+"processing script into a Make Dataset card."
+
+#: ../../source/developer/index.rst:10 fbfea724d1174f1695ddb6aec98e4775
+msgid ":doc:`../module/make-dataset-cards/writing-guide`：编写和核对卡片文档、示例与参数说明。"
+msgstr ""
+":doc:`../module/make-dataset-cards/writing-guide`: write and review card "
 "parameters, examples, and serialization notes."
 
-#: ../../source/developer/index.rst:8 aa0418d3d0bf458897114c1b7c187c6f
-msgid ":doc:`../api/index`：Python API。"
-msgstr ":doc:`../api/index`：Python API。"
+#: ../../source/developer/index.rst:11 bb25cd57a8a64f7b9d4efbb799ba903f
+msgid ":doc:`../api/index`：核心模块的 Python API 参考。"
+msgstr ":doc:`../api/index`: Python API reference for core modules."
 
-#: ../../source/developer/index.rst:10 9a0452ee80674a599bba35ed9f4abf55
-msgid "普通用户要查卡片怎么用，请进入 :doc:`../module/make-dataset-cards/index`。"
+#: ../../source/developer/index.rst:14 3192c0ece0a04b2aa1383b5b3b18d735
+msgid "代码结构约定"
+msgstr "How the codebase is split"
+
+#: ../../source/developer/index.rst:16 b48cb7e3ea6e4af1b77dab67360d1883
+msgid "NepTrainKit 把计算和界面清楚地分成两层，方便命令行、脚本和 MCP 在没有图形环境的服务器上直接运行："
 msgstr ""
-"If you are a regular user looking up how to use a card, start at "
-":doc:`../module/make-dataset-cards/index`."
+"NepTrainKit keeps computation separate from the desktop interface so the "
+"CLI, Python scripts, and MCP server can run directly on headless servers:"
+
+#: ../../source/developer/index.rst:18 f9408c519b2248bb934fe8cee4876134
+msgid ""
+"``src/NepTrainKit/core/``：所有数据结构、读写器、卡片运算、工作流执行、训练集评估（含相／磁／化学短程序）、模型验证库和计算器都在这里。这一层不依赖"
+" Qt 窗口组件，也不应反向导入 ``NepTrainKit.ui``。"
+msgstr ""
+"``src/NepTrainKit/core/``: data structures, file I/O, card operations, "
+"workflow execution, training-set auditing (including phase, magnetism, "
+"and chemical SRO), the validation library, and calculators. This layer "
+"does not depend on Qt widgets and must not import ``NepTrainKit.ui``."
+
+#: ../../source/developer/index.rst:19 a9f05a3bb1144b879e4c6e1ac15f1fcd
+msgid ""
+"``src/NepTrainKit/ui/``：桌面界面与绘图组件。大规模散点图和三维结构视图统一使用 VisPy（初始化失败时回退到纯 Qt "
+"只读占位视图）；二维曲线图和分布直方图统一使用纯 Qt ``QPainter`` 绘制。"
+msgstr ""
+"``src/NepTrainKit/ui/``: desktop widgets and plotting canvases. Large "
+"scatter plots and 3D structure views use VisPy (falling back to a read-"
+"only Qt placeholder if OpenGL fails); 2D curves and histograms use pure-"
+"Qt ``QPainter``."
+
+#: ../../source/developer/index.rst:20 e621b47adfc14396a020c7aaa90b1496
+msgid ""
+"``src/NepTrainKit/cli.py`` 与 "
+"``src/NepTrainKit/mcp_server.py``：命令行子命令和本地只读 MCP 服务，只调用 "
+"``core/``，启动时不加载任何 GUI 模块。"
+msgstr ""
+"``src/NepTrainKit/cli.py`` and ``src/NepTrainKit/mcp_server.py``: CLI "
+"subcommands and the local read-only MCP server. Both talk only to "
+"``core/`` and never import GUI modules."
+
+#: ../../source/developer/index.rst:21 3f26b15fe20e49248e18c099edf3eb5f
+msgid ""
+"``src/NepTrainKit/_native/``：可选的 C++ "
+"加速扩展（如近邻搜索、结构相与短程序统计），在没有编译扩展的环境下有对应的 Python 回退路径。"
+msgstr ""
+"``src/NepTrainKit/_native/``: optional C++ extensions for neighbor "
+"search, phase analysis, and short-range order; pure-Python fallbacks are "
+"used when compiled binaries are unavailable."
+
+#: ../../source/developer/index.rst:24 1648128b0f004f3eb78c7e03f21c02d3
+msgid "常用本地检查命令"
+msgstr "Common local checks"
+
+#: ../../source/developer/index.rst:26 37d4165752b74e6683130f1c21016693
+msgid "提交修改前，建议按改动的范围跑一遍对应检查："
+msgstr "Before committing changes, run the checks that cover the area you touched:"
+
+#: ../../source/developer/index.rst:28 3044174c4557434bb81bd3cc123af788
+msgid ""
+"# 架构边界与常见回归测试\n"
+"PYTHONPATH=src:. QT_QPA_PLATFORM=offscreen pytest "
+"tests/test_core_boundaries.py tests/test_gl_probe.py\n"
+"\n"
+"# 界面中英文翻译完整性审计\n"
+"PYTHONPATH=src QT_QPA_PLATFORM=offscreen python "
+"tools/audit_translations.py --check --require-reviewed\n"
+"\n"
+"# 卡片文档与代码注册一致性检查\n"
+"PYTHONPATH=src python tools/docs/audit_card_docs.py\n"
+"\n"
+"# 更新英文文档词条并构建中／英双语 Sphinx 文档（零警告检查）\n"
+"PYTHONPATH=src python tools/docs/i18n.py update\n"
+"PYTHONPATH=src python tools/docs/i18n.py all"
+msgstr ""
+"# Layer boundary and graphics regression tests\n"
+"PYTHONPATH=src:. QT_QPA_PLATFORM=offscreen pytest "
+"tests/test_core_boundaries.py tests/test_gl_probe.py\n"
+"\n"
+"# App UI translation audit\n"
+"PYTHONPATH=src QT_QPA_PLATFORM=offscreen python "
+"tools/audit_translations.py --check --require-reviewed\n"
+"\n"
+"# Make Dataset card docs vs. registered code check\n"
+"PYTHONPATH=src python tools/docs/audit_card_docs.py\n"
+"\n"
+"# Refresh English doc catalogs and build bilingual Sphinx HTML (strict "
+"-W)\n"
+"PYTHONPATH=src python tools/docs/i18n.py update\n"
+"PYTHONPATH=src python tools/docs/i18n.py all"
+
+#~ msgid "这一部分面向扩展 NepTrainKit 或维护在线文档的人，不属于普通数据处理流程。"
+#~ msgstr ""
+#~ "This section is for people who "
+#~ "extend NepTrainKit or maintain the "
+#~ "online documentation; it is not part "
+#~ "of the normal data-processing workflow."
+
+#~ msgid "普通用户要查卡片怎么用，请进入 :doc:`../module/make-dataset-cards/index`。"
+#~ msgstr ""
+#~ "If you are a regular user looking"
+#~ " up how to use a card, start"
+#~ " at :doc:`../module/make-dataset-cards/index`."

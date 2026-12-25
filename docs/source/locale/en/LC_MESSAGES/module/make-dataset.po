@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: NepTrainKit \n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-15 16:29+0800\n"
+"POT-Creation-Date: 2026-12-25 09:59+0800\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -19,11 +19,11 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Generated-By: Babel 2.18.0\n"
 
-#: ../../source/module/make-dataset.md:1 a440f5c9e02d46028c864cd962f738f1
+#: ../../source/module/make-dataset.md:1 e8b67d9720c74b308e02ebc1ae0649a4
 msgid "构建数据集（Make Dataset）"
 msgstr "Make Dataset"
 
-#: ../../source/module/make-dataset.md:3 03ebefcacef345838eb4ad4c045890fd
+#: ../../source/module/make-dataset.md:3 58b0f97c527b4fb2abddc9df0569d8eb
 msgid "`构建数据集` 是候选训练结构的生产台。它把“扩胞、应变、扰动、缺陷、表面、掺杂、磁性设置” 这些操作拆成卡片，让你把一批可信初始结构扩展成候选池。"
 msgstr ""
 "`Make Dataset` is the workbench for producing candidate training "
@@ -31,11 +31,11 @@ msgstr ""
 " defects, surfaces, doping, and magnetic settings into cards, so that a "
 "set of trusted initial structures can be expanded into a candidate pool."
 
-#: ../../source/module/make-dataset.md:24 da26bd7a61844346844926c73bf02041
+#: ../../source/module/make-dataset.md:24 8c113388eb3249f1880eede3908188cc
 msgid "它的输出通常还不是最终训练集。更稳的路线是："
 msgstr "Its output is normally not a finished training set. A safer workflow is:"
 
-#: ../../source/module/make-dataset.md:26 d8ab8861a7b146a08b91d438e53700a4
+#: ../../source/module/make-dataset.md:26 d0aa59d22e9c407aae89613b4563fe76
 msgid ""
 "导入初始结构\n"
 "-> 用卡片生成候选结构\n"
@@ -49,45 +49,45 @@ msgstr ""
 "-> Remove anomalous structures in NEP Dataset Display\n"
 "-> Sample representative structures and send them to DFT\n"
 
-#: ../../source/module/make-dataset.md:34 cba7d8f766054b838c7c6534535964a7
+#: ../../source/module/make-dataset.md:34 58a69854da6f466e801307f7e9cb83c9
 msgid "构建数据集工作区"
 msgstr "Make Dataset workspace"
 
-#: ../../source/module/make-dataset.md:34 cba7d8f766054b838c7c6534535964a7
+#: ../../source/module/make-dataset.md:34 58a69854da6f466e801307f7e9cb83c9
 msgid ".. image:: ../_static/image/generated/make_data_empty.png"
 msgstr ".. image:: ../_static/image/generated/make_data_empty.png"
 
-#: ../../source/module/make-dataset.md:39 6159010f2fd9471a9e055a2b5ebb35dd
+#: ../../source/module/make-dataset.md:39 510b7fc1f32842de9468ababd510fd9d
 msgid "基本操作顺序"
 msgstr "Basic workflow"
 
-#: ../../source/module/make-dataset.md:41 df0b1ddebc7641e1a0b9659e4a2561b4
+#: ../../source/module/make-dataset.md:41 965fee270126463b8c86e9ad944a98e6
 msgid "用顶部 `打开` 导入初始结构。"
 msgstr "Use `Open` in the top toolbar to import the starting structures."
 
-#: ../../source/module/make-dataset.md:42 39bf972525044a458f099720841758ed
+#: ../../source/module/make-dataset.md:42 aed51ccea2b14ced9e47e5753f171160
 msgid "点击 `添加新卡片` 添加生成或筛选卡片。"
 msgstr "Click `Add new card` and choose a generation or filtering card."
 
-#: ../../source/module/make-dataset.md:43 07840fe3a54541ff80263a413dc2d1b5
+#: ../../source/module/make-dataset.md:43 4a28cf4e8e1f4a4c83765cf4e7e63e25
 msgid "展开卡片，只设置与当前物理目标直接相关的参数。"
 msgstr ""
 "Expand the card and set only the parameters required by the current "
 "physical objective."
 
-#: ../../source/module/make-dataset.md:44 52e98ec4f9a84e1a9df2226815c576be
+#: ../../source/module/make-dataset.md:44 3b7a90f4201b42ed8ce0d212544f21a7
 msgid "勾选要运行的卡片。"
 msgstr "Enable the cards that should run."
 
-#: ../../source/module/make-dataset.md:45 5280442221a04be18bbbc1b982a99dfa
+#: ../../source/module/make-dataset.md:45 d951a71457e44897bfb3c0c36868a364
 msgid "点击 `运行`。"
 msgstr "Click `Run`."
 
-#: ../../source/module/make-dataset.md:46 4f86b1b6295d42bc8f8f1e74032067ba
+#: ../../source/module/make-dataset.md:46 09339781a4354f2599bf3207c85d7dba
 msgid "在卡片上检查输出数量并导出结果。"
 msgstr "Check the output count on each card, then export the result."
 
-#: ../../source/module/make-dataset.md:48 d2498318e2904191bef87cec9eea5837
+#: ../../source/module/make-dataset.md:48 c92f4b12031b45279c8f5661f5bdcda6
 msgid "不要跳过第一步。多数卡片需要已有结构作为输入；如果你想从晶体原型从零生成结构， 应该使用对应的生成型卡片，并单独检查输出是否符合材料体系。"
 msgstr ""
 "Do not skip the import step. Most cards require existing structures as "
@@ -95,35 +95,35 @@ msgstr ""
 " the appropriate generator card and independently verify that its outputs"
 " belong to the intended material system."
 
-#: ../../source/module/make-dataset.md:51 b39acf443a194f22b7e9a7737aacf6d2
+#: ../../source/module/make-dataset.md:51 880a8b7daa0c4f23b99f6306d30d99a9
 msgid "卡片怎么串"
 msgstr "Connect cards into a workflow"
 
-#: ../../source/module/make-dataset.md:53 9b97d825e41f499882eabcfe4ddcdc11
+#: ../../source/module/make-dataset.md:53 2834dcada5324dbc9fa8e3a10ccc424b
 msgid "最常见的是线性链："
 msgstr "The most common arrangement is a linear chain:"
 
-#: ../../source/module/make-dataset.md:55 761ef4b709c94395947181c8883c43f3
+#: ../../source/module/make-dataset.md:55 b56d253c512d4f8aaa3e5c4b2be7a85b
 msgid "扩胞 → 晶格应变 → 原子扰动\n"
 msgstr "Super Cell → Lattice Strain → Atomic Perturb\n"
 
-#: ../../source/module/make-dataset.md:59 e0f2a1c292ed4cb792de06c0154beb98
+#: ../../source/module/make-dataset.md:59 8f50c89a9d4d4006898b347cfc0d62ca
 msgid "每张卡会处理上一张卡的输出。一般原则是："
 msgstr "Each card processes the output of the preceding card. As a rule:"
 
-#: ../../source/module/make-dataset.md:61 9f20dc38ac054d7c8b63cd84bacd4494
+#: ../../source/module/make-dataset.md:61 a4f47ae0d0704316ac8166d0031ece1c
 msgid "先改晶胞，再改原子坐标。"
 msgstr "Modify the cell before modifying atomic coordinates."
 
-#: ../../source/module/make-dataset.md:62 3f307ba4c3974ca0be2df425bf21d4c8
+#: ../../source/module/make-dataset.md:62 a1815c184fe74ce2aed133ab6f6f1765
 msgid "先做确定性结构变换，再做随机扰动。"
 msgstr "Apply deterministic transformations before random perturbations."
 
-#: ../../source/module/make-dataset.md:63 81c4576be62d45e0933473fb9aea8514
+#: ../../source/module/make-dataset.md:63 ce3b4fa1036641ea9486cdfa8a3c2795
 msgid "先生成候选池，再做清洗和采样。"
 msgstr "Generate the candidate pool before cleaning and sampling it."
 
-#: ../../source/module/make-dataset.md:65 62c275202ef743c3b8b8c3f39d551e73
+#: ../../source/module/make-dataset.md:65 fdc3d7b5f1144c7b97668977f64b72e4
 msgid "如果同一个输入结构要走多条分支，例如一支做表面、一支做空位，可以用 `分支合并`（分支合并）。 组内卡片共享同一输入，输出再汇总。"
 msgstr ""
 "Use `Branch Merge` when the same input structure should follow several "
@@ -131,17 +131,17 @@ msgstr ""
 "Cards in the group receive the same input, and their outputs are merged "
 "afterward."
 
-#: ../../source/module/make-dataset.md:68 88f25ade13bb466aa3e6b93b445a35b7
+#: ../../source/module/make-dataset.md:68 87519ab11c1e4138bb6651afe1a6142d
 msgid "什么时候导出"
 msgstr "When to export intermediate results"
 
-#: ../../source/module/make-dataset.md:70 cb64bfebcc1143119601c6558f8eea0d
+#: ../../source/module/make-dataset.md:70 b12201a8551b4f56943075eaeaa17ead
 msgid "每张卡运行后都应该先看输出数量。数量符合预期，再导出为中间文件，例如："
 msgstr ""
 "Check the output count after every card runs. If it matches the intended "
 "combinatorics, export an intermediate file such as:"
 
-#: ../../source/module/make-dataset.md:72 51264c251f3f48ffa4c05940ac965f56
+#: ../../source/module/make-dataset.md:72 17daa6746fba4530bbf3a90de4c771d5
 msgid ""
 "candidate_pool.xyz\n"
 "candidate_pool_clean.xyz\n"
@@ -151,43 +151,45 @@ msgstr ""
 "candidate_pool_clean.xyz\n"
 "candidate_pool_fps.xyz\n"
 
-#: ../../source/module/make-dataset.md:78 40b56fc39c3c4b85ab5cc1070cefef80
+#: ../../source/module/make-dataset.md:78 031160618fdb49dfa13ad89b967b8647
 msgid "这样后续发现问题时，可以追溯到底是生成阶段、清洗阶段还是采样阶段引入的。"
 msgstr ""
 "These stage-specific files make it possible to trace a later problem to "
 "generation, cleaning, or sampling."
 
-#: ../../source/module/make-dataset.md:80 cb9ca40139a14435bdbd0250dd199dbb
+#: ../../source/module/make-dataset.md:80 be32fa8430804e9ab50a7215df4c24e4
 msgid "使用工作流库和模板"
 msgstr "Use the workflow library and templates"
 
-#: ../../source/module/make-dataset.md:82 af6c4fbb944f4839bee94c76ca3b1294
+#: ../../source/module/make-dataset.md:82 cfe8360c0a8c4e8a96b8b6b36b4d063d
 msgid "左侧工作流库分为三类："
 msgstr "The workflow library on the left has three sections:"
 
-#: ../../source/module/make-dataset.md:84 4a23afa926494e178d2d653518bf1b45
-#
+#: ../../source/module/make-dataset.md:84 d1de7852469b4bb89c409b06793cf9f5
 msgid "`已保存`：已经命名并保存的工作流。"
 msgstr "`Saved`: named workflows that you have saved."
 
-#: ../../source/module/make-dataset.md:85 fb9ac3ab580f4a1b9e7c5202ed3428ed
-#
+#: ../../source/module/make-dataset.md:85 d891f9fa516f457e8ec7fceef3245e05
 msgid "`内置`：随软件提供的起始配方，只读。"
 msgstr "`Built-in`: read-only starter recipes shipped with the application."
 
-#: ../../source/module/make-dataset.md:86 c37598fa6828496a826780ae49f94a7b
-#
+#: ../../source/module/make-dataset.md:86 503ac5fe2bc6467aa74532b31a031087
 msgid "`我的模板`：你保存或导入的模板。"
 msgstr "`User`: templates that you saved or imported."
 
-#: ../../source/module/make-dataset.md:88 2d627e901b0b45f9ba1ca6be9dff97b5
-#
+#: ../../source/module/make-dataset.md:88 81e233082da1425ca6aaf9fec5ffb3f1
 msgid ""
 "双击模板只会打开**未修改的预览**，不会立刻算作新建工作流，也不会触发离开前的未保存提示。首次修改参数、卡片或顺序后，状态才变为“基于该模板”的未保存工作流；需要保留时，点击"
 " `另存为工作流` 另存自己的副本。模板始终不会被改写。"
-msgstr "Double-clicking a template opens an **unmodified preview**. It is not treated as a new workflow and leaving it does not trigger an unsaved-changes prompt. The first change to a parameter, card, or card order turns it into an unsaved workflow based on that template. Click `Save as workflow` to keep your own copy; the template itself is never overwritten."
+msgstr ""
+"Double-clicking a template opens an **unmodified preview**. It is not "
+"treated as a new workflow and leaving it does not trigger an unsaved-"
+"changes prompt. The first change to a parameter, card, or card order "
+"turns it into an unsaved workflow based on that template. Click `Save as "
+"workflow` to keep your own copy; the template itself is never "
+"overwritten."
 
-#: ../../source/module/make-dataset.md:90 70218fd7f80d4855b0ac6bab25344949
+#: ../../source/module/make-dataset.md:90 87caacc0a4de4888960f741d7929c1b1
 msgid "当前内置模板只保留“结构扰动”。它从扩胞开始，将晶格应变和晶格随机扰动放入分支合并，再接原子扰动，适合作为结构采样工作流的起点。鼠标停在模板上会显示输入要求。"
 msgstr ""
 "The only built-in template currently provided is `Structure "
@@ -197,7 +199,7 @@ msgstr ""
 "structure-sampling workflows. Hover over the template to see its input "
 "requirements."
 
-#: ../../source/module/make-dataset.md:92 a543f981798b4120a26e4078e3f75946
+#: ../../source/module/make-dataset.md:92 2b912cf7a6e34c76ad7ec0d6167f583a
 msgid ""
 "工作流和用户模板以独立 JSON 文件保存在用户配置目录的 `workflows/saved` 和 `workflows/templates` "
 "下；它们不存入 `config.sqlite`。内置模板则打包在软件中，不写入用户目录。两类 JSON "
@@ -210,17 +212,17 @@ msgstr ""
 " Both JSON forms contain only card order, parameters, and enabled state, "
 "never input structures, run results, or run state."
 
-#: ../../source/module/make-dataset.md:94 48ecfbec335e42159eeca1a84a3e7438
+#: ../../source/module/make-dataset.md:94 6b6c9fd8fb084d8d8627b9fd7836dcf1
 msgid "保存工作流不等于保存生成结构。结构结果仍需从卡片导出。"
 msgstr ""
 "Saving a workflow does not save generated structures. Export structure "
 "results from their cards."
 
-#: ../../source/module/make-dataset.md:96 25e484e535234c1f86b5435e281413e0
+#: ../../source/module/make-dataset.md:96 b2bda6eb44bf4f77b452e791f233fb4e
 msgid "从文档 JSON 直接创建卡片"
 msgstr "Create cards directly from documentation JSON"
 
-#: ../../source/module/make-dataset.md:98 0afd2662172f4047b5a2fce5ddd0bc88
+#: ../../source/module/make-dataset.md:98 7e9f5d61faef46e484adfb34142d20e6
 msgid ""
 "如果文档里给出的是单张卡片 JSON、卡片数组，或者完整的 `card_config.json`，可以先复制代码块，再回到 `构建数据集` "
 "页面执行 `Load → Paste Card JSON`。"
@@ -229,7 +231,7 @@ msgstr ""
 " a complete `card_config.json`, copy the code block and then return to "
 "`Make Dataset` and run `Load → Paste Card JSON`."
 
-#: ../../source/module/make-dataset.md:100 7206222950864883925fabc2e14f7ffe
+#: ../../source/module/make-dataset.md:100 8dbfa48cccb94ed684d9c26ac27aff40
 msgid ""
 "这个入口不会清空当前工作区，只会把剪贴板里的卡片追加到末尾。需要完整替换工作区时，仍然使用 `Load → Import Card Config`"
 " 导入保存好的 JSON 文件。"
@@ -237,6 +239,23 @@ msgstr ""
 "This action appends the clipboard cards and does not clear the current "
 "workspace. To replace the entire workspace, use `Load → Import Card "
 "Config` and select a saved JSON file."
+
+#: ../../source/module/make-dataset.md:102 d8341b8ad9784b31bf49f3730fde173b
+msgid "用 `AI 助手（L1）` 起草并校验工作流"
+msgstr "Drafting and validating workflows with `AI Assistant (L1)`"
+
+#: ../../source/module/make-dataset.md:104 b08a5be2a53d42eaae899b1ef77cb729
+msgid ""
+"如果不确定该组合哪几张卡片，可以点顶部的 `AI 助手（L1）` 生成脱敏提示词发给任意聊天模型，再把返回的 JSON "
+"粘回来做参数校验与数量预估，确认后再一次导入工作区。详细步骤和本地只读 MCP 接入方式见 [用 AI 助手和本地 MCP "
+"协作](../workflows/ai-and-mcp.md)。"
+msgstr ""
+"If you are not sure which cards to combine, click `AI Assistant (L1)` in "
+"the top bar to copy a redacted prompt for any chat model, then paste the "
+"returned JSON back in to check parameters and estimated output size "
+"before importing. For full instructions and the local read-only MCP "
+"server, see [Working with AI Assistants and Local MCP](../workflows/ai-"
+"and-mcp.md)."
 
 #~ msgid "补四方相变或 GSFE 路径"
 #~ msgstr "Sample a tetragonal transformation or GSFE path"

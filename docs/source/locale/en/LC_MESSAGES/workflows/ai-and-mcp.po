@@ -1,0 +1,271 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) 2024, NepTrain Team
+# This file is distributed under the same license as the NepTrainKit
+# package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, 2026.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: NepTrainKit 3.0.1.dev16\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-25 09:59+0800\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: en\n"
+"Language-Team: en <LL@li.org>\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.18.0\n"
+
+#: ../../source/workflows/ai-and-mcp.md:1 7b5ae6eed0424e4e85aae4795016b87a
+msgid "用 AI 助手和本地 MCP 协作"
+msgstr "Working with AI Assistants and Local MCP"
+
+#: ../../source/workflows/ai-and-mcp.md:3 03a4c688752944b89db10a3aababeb1c
+msgid ""
+"NepTrainKit 不要求你购买或绑定某一家 AI 服务，也不在后台替你调用云端接口。如果你平时已经 "
+"在用聊天模型或本地代码助手，可以通过下面两种方式和 NepTrainKit 配合："
+msgstr ""
+"NepTrainKit does not tie you to any AI provider and never calls cloud "
+"APIs behind your back. If you already use a chat model or coding "
+"assistant, there are two straightforward ways to pair it with "
+"NepTrainKit:"
+
+#: ../../source/workflows/ai-and-mcp.md:6 ba4ad06da2bd4982ad82e8122841990a
+msgid "**界面里的 `AI 助手（L1）`**：零配置，不用填 API Key，配合任意网页版或本地聊天模型都能用。"
+msgstr ""
+"**`AI Assistant (L1)` in the GUI**: zero setup, no API key required, "
+"works with any web or local chat model."
+
+#: ../../source/workflows/ai-and-mcp.md:7 a309220e51994b75b9b30f9edba082bd
+msgid ""
+"**本地只读 MCP 服务（`nepkit mcp`）**：适合 Claude Desktop、Cursor、Codex 等支持 MCP "
+"的客户端，让 AI 直接读取审计摘要、卡片目录和验证成绩单。"
+msgstr ""
+"**Local read-only MCP server (`nepkit mcp`)**: for MCP clients like "
+"Claude Desktop, Cursor, or Codex, letting the assistant read audit "
+"summaries, the card catalog, and cached validation scorecards directly."
+
+#: ../../source/workflows/ai-and-mcp.md:8 598b9ab8fd1d4f09aa3a47634720c77c
+msgid "本页目录"
+msgstr "On this page"
+
+#: ../../source/workflows/ai-and-mcp.md:14 7e52e2bc579d468c837db28679abb2a7
+msgid "方式一：在「构建数据集」里用 `AI 助手（L1）`"
+msgstr "Option 1: Use `AI Assistant (L1)` in Make Dataset"
+
+#: ../../source/workflows/ai-and-mcp.md:16 0dceb03a609448ea8ede907bfa3834ec
+msgid ""
+"当你心里大概有采样思路（例如“先扩胞，再做双轴应变和轻微原子扰动，最后过滤短键”），但不确定 "
+"该选哪几张卡片、字段名怎么写时，可以直接用构建数据集顶部的 `AI 助手（L1）`："
+msgstr ""
+"When you know roughly what sampling steps you want—say, build a "
+"supercell, apply biaxial strain and mild atomic perturbations, then drop "
+"short contacts—but do not want to hunt through card names and JSON "
+"fields, open `AI Assistant (L1)` in the Make Dataset toolbar:"
+
+#: ../../source/workflows/ai-and-mcp.md:19 aaadb81a62fc41d5b03850d7e895e1be
+msgid "点击 `AI 助手（L1）`，填写你的建模目标（可选带上当前的训练集评估摘要）。"
+msgstr ""
+"Click `AI Assistant (L1)` and describe your modeling goal (optionally "
+"attaching your current Training Set Audit summary)."
+
+#: ../../source/workflows/ai-and-mcp.md:20 55860425058e471ca8ea88269b0c2dfd
+msgid "生成提示词包并复制。提示词里会自动附带当前版本的卡片目录和格式要求，并且默认隐去本机文件 路径，减少敏感路径外泄。"
+msgstr ""
+"Generate and copy the prompt pack. It includes the current card catalog "
+"and schema rules while stripping local file paths by default."
+
+#: ../../source/workflows/ai-and-mcp.md:22 688fbbd4b1894c01bb41ee403ca3a682
+msgid "把提示词发给你平时习惯用的任何聊天模型（网页端、API 客户端或本地模型都可以）。"
+msgstr ""
+"Paste the prompt into whichever chat model you prefer—web UI, API client,"
+" or local model."
+
+#: ../../source/workflows/ai-and-mcp.md:23 4f390234cb6741faa9719cb2a03a6787
+msgid "把模型返回的回复（哪怕夹杂了解释文字或 Markdown 代码块）粘回弹窗，点击校验。"
+msgstr ""
+"Paste the model's reply back into the dialog (even if it includes "
+"commentary or Markdown code fences) and click Validate."
+
+#: ../../source/workflows/ai-and-mcp.md:24 3b307c6596d64194bb52a7c0dc664fb0
+msgid ""
+"软件会严格检查卡片类名、参数类型和取值范围，并预估整条流程大概会扩增出多少结构；确认没问 "
+"题后，点击导入即可一次性加载到工作区。如果校验不通过，会直接列出具体报错字段，不会把半截 工作流塞进你的项目。"
+msgstr ""
+"NepTrainKit checks every card class, parameter type, and value range, and"
+" estimates how many structures the workflow will generate. Once "
+"everything looks reasonable, click Import to load the full workflow at "
+"once. If anything fails validation, each offending field is reported and "
+"nothing half-broken is added to your workspace."
+
+#: ../../source/workflows/ai-and-mcp.md:28 39b3c7974ca54a4c8eb876dfd3f009e1
+msgid "方式二：连接本地只读 MCP 服务（`nepkit mcp`）"
+msgstr "Option 2: Attach the local read-only MCP server (`nepkit mcp`)"
+
+#: ../../source/workflows/ai-and-mcp.md:30 5ba327a16b7040e6bf41c4f5778b5494
+msgid ""
+"如果你希望 AI 客户端自己去读数据集统计、核对卡片参数、检查工作流 JSON 或查一下最新模型在 验证套件上的表现，可以在客户端配置里接入 "
+"`nepkit mcp`。"
+msgstr ""
+"If you want your AI client to inspect dataset audits, look up card "
+"parameters, check workflow JSON, or query cached validation scorecards on"
+" its own, register `nepkit mcp` in its MCP settings."
+
+#: ../../source/workflows/ai-and-mcp.md:33 158dc9d47cf4488095012af5905565c4
+msgid "它能做哪 5 件事"
+msgstr "Five read-only tools"
+
+#: ../../source/workflows/ai-and-mcp.md:9 f3e09cc308714aa2b37fb49bd0f086b0
+msgid "工具名"
+msgstr "Tool"
+
+#: ../../source/workflows/ai-and-mcp.md:9 d220bc01de7c4660a8eed636d7cd81e0
+msgid "作用"
+msgstr "What it does"
+
+#: ../../source/workflows/ai-and-mcp.md:9 a161ead0b47845239418d834e93090d8
+msgid "`audit_dataset`"
+msgstr ""
+
+#: ../../source/workflows/ai-and-mcp.md:9 a523e87f747e4e38ab90caf41bce9e7e
+msgid "无界面运行训练集评估，返回脱敏后的质量、组分、相、短程序和磁序摘要"
+msgstr ""
+"Run Training Set Audit headlessly and return a path-redacted summary of "
+"quality, composition, phases, SRO, and magnetism"
+
+#: ../../source/workflows/ai-and-mcp.md:9 2b0233ca09704af5a41edc6c7b8960b2
+msgid "`list_cards`"
+msgstr ""
+
+#: ../../source/workflows/ai-and-mcp.md:9 94fe93d719c34499aa4d40355e7985e6
+msgid "查询全部 44 张卡片和容器的类型与参数说明"
+msgstr ""
+"Return types and parameter definitions for all 44 Make Dataset cards and "
+"containers"
+
+#: ../../source/workflows/ai-and-mcp.md:9 1649fea670f1468190d2c20c7af69d18
+msgid "`validate_workflow`"
+msgstr ""
+
+#: ../../source/workflows/ai-and-mcp.md:9 5d393d5bee35481abb2b03d2e97e30d3
+msgid "严格检查工作流 JSON 或 Markdown 回复是否合法，并给出结构规模预估"
+msgstr ""
+"Strictly validate workflow JSON or Markdown replies and estimate output "
+"structure counts"
+
+#: ../../source/workflows/ai-and-mcp.md:9 e88f8738d7c141699b7308450c488f96
+msgid "`build_workflow_prompt_pack`"
+msgstr ""
+
+#: ../../source/workflows/ai-and-mcp.md:9 b5dcb19893c9402aba4e538a7f8ea153
+msgid "按建模目标和可选的数据集生成脱敏提示词包"
+msgstr ""
+"Build a path-redacted workflow prompt pack for a modeling goal and "
+"optional dataset"
+
+#: ../../source/workflows/ai-and-mcp.md:9 157f7166d5304167bf070594b927656f
+msgid "`validation_scorecard`"
+msgstr ""
+
+#: ../../source/workflows/ai-and-mcp.md:9 daaee6bf7ac44f47a8dc38c9be200770
+msgid "只读查询验证库里的套件列表、已登记模型和缓存成绩单"
+msgstr ""
+"Query suites, registered models, and cached scorecards from a validation "
+"library (read-only)"
+
+#: ../../source/workflows/ai-and-mcp.md:43 81772460a45149249f89a4aba56f9877
+msgid "可以在终端里先查看完整的工具清单："
+msgstr "You can inspect the exact tool schemas from a terminal first:"
+
+#: ../../source/workflows/ai-and-mcp.md:45 243a3e0edeba4fff974dca9d9cce907f
+msgid "nepkit mcp --list-tools\n"
+msgstr ""
+
+#: ../../source/workflows/ai-and-mcp.md:49 6d3bd21ea41945558910e3fbf08da5bb
+msgid "安全边界"
+msgstr "Safety boundaries"
+
+#: ../../source/workflows/ai-and-mcp.md:51 3064534f907a4a4ba7676a49444daa44
+msgid "`nepkit mcp` 默认做成**严格只读**："
+msgstr "`nepkit mcp` is **strictly read-only** by design:"
+
+#: ../../source/workflows/ai-and-mcp.md:53 7d636de3a7de4410b683ae50d4cc2dca
+msgid "所有工具都不会修改、覆盖或删除你的结构文件，也不会改动验证数据库或触发耗时的模型重算；"
+msgstr ""
+"No tool can edit, overwrite, or delete structure files, modify the "
+"validation database, or trigger expensive model runs;"
+
+#: ../../source/workflows/ai-and-mcp.md:54 8009b7b8147c4365ba3ddb569a4ff9d6
+msgid "只能读取 `--allow-root` 指定目录以内的本地文件（不传该参数时默认只允许当前工作目录），尝试 越界访问其他目录会被直接拒绝；"
+msgstr ""
+"Local file reads are restricted to directories passed via `--allow-root` "
+"(defaulting to the current working directory), and paths outside those "
+"roots are rejected;"
+
+#: ../../source/workflows/ai-and-mcp.md:56 d231931fd6e74053b368445640a2f3a2
+msgid "返回的审计结果和提示词默认剥离本机绝对路径。"
+msgstr "Audit summaries and prompt packs strip local absolute paths by default."
+
+#: ../../source/workflows/ai-and-mcp.md:58 0c9053ea427f4655b34f8344b2fe4192
+msgid "通用客户端配置示例"
+msgstr "Client configuration example"
+
+#: ../../source/workflows/ai-and-mcp.md:60 8526533bbc6949e08f2195d0c7da688f
+msgid ""
+"在支持 stdio MCP 的客户端配置文件中，把命令指向你的 `nepkit` 可执行文件，并用 `--allow-root` "
+"指定允许读取的工作目录（可重复传多个目录）："
+msgstr ""
+"In any stdio MCP client configuration, point the command to your `nepkit`"
+" executable and pass one or more `--allow-root` directories to allow "
+"reading:"
+
+#: ../../source/workflows/ai-and-mcp.md:63 9606fa14d4af410aaf25ca177b061d84
+#, python-brace-format
+msgid ""
+"{\n"
+"  \"mcpServers\": {\n"
+"    \"neptrainkit\": {\n"
+"      \"command\": \"nepkit\",\n"
+"      \"args\": [\n"
+"        \"mcp\",\n"
+"        \"--allow-root\",\n"
+"        \"/path/to/your/workspace\"\n"
+"      ]\n"
+"    }\n"
+"  }\n"
+"}\n"
+msgstr ""
+
+#: ../../source/workflows/ai-and-mcp.md:78 7217df418cb745b0b22285ce8ee59d41
+msgid ""
+"如果客户端运行在独立的环境里、找不到 PATH 中的 `nepkit`，把 `\"command\"` 换成对应 Conda 或虚拟 "
+"环境里的完整路径即可（例如 `/Users/you/miniconda3/envs/nepkit/bin/nepkit`）。"
+msgstr ""
+"If your client runs in an isolated environment where `nepkit` is not on "
+"`PATH`, set `\"command\"` to the full path inside your Conda or virtual "
+"environment (for example `/Users/you/miniconda3/envs/nepkit/bin/nepkit`)."
+
+#: ../../source/workflows/ai-and-mcp.md:81 0eeb5cba9d974367a428b655b62bdd58
+msgid "使用时的两条提醒"
+msgstr "Two practical reminders"
+
+#: ../../source/workflows/ai-and-mcp.md:83 34cdafa1a25c455891f7cf342fb9fa02
+msgid "**先校验，再跑算**：AI 给出的参数范围经常偏大，导入工作流前先看一眼弹窗里的结构数预估，避免 不小心生成几万帧结构。"
+msgstr ""
+"**Check the count before running**: AI-suggested grids are often denser "
+"than you expect. Glance at the estimated structure count before importing"
+" so you do not accidentally generate tens of thousands of frames."
+
+#: ../../source/workflows/ai-and-mcp.md:85 f1ebfda3ba8749d58d90250e07b2745f
+msgid ""
+"**物理判断留给自己**：AI 可以帮你搭卡片、挑出审计摘要里最显眼的缺口，但参数是否符合目标温压 "
+"条件、异常结构该删还是该留，仍需结合物理背景亲自核对。"
+msgstr ""
+"**Keep physical judgment in your hands**: AI is helpful for wiring up "
+"cards and spotting obvious audit gaps, but whether strain ranges match "
+"your target conditions—or whether an outlier should be kept or dropped—is"
+" still your call."

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: NepTrainKit \n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-15 16:29+0800\n"
+"POT-Creation-Date: 2026-12-25 09:59+0800\n"
 "PO-Revision-Date: 2026-07-30 19:40+0800\n"
 "Last-Translator: Automatically generated\n"
 "Language: en_US\n"
@@ -20,44 +20,49 @@ msgstr ""
 "Generated-By: Babel 2.18.0\n"
 
 #: ../../source/module/nep-display-status-and-errors.md:1
-#: 65460b112dc749d7979d2f72b308c72e
+#: 42c6c914f34448ba8f8af0d410625888
 msgid "状态栏与常见提示"
 msgstr "Status bar and common messages"
 
 #: ../../source/module/nep-display-status-and-errors.md:3
-#: 5af77cac283f42d28842e0c1815db7e9
-#
+#: 11f7d3a35c664258a02c2f384202f427
 msgid ""
 "这一页对应软件底部状态栏和常见提示。操作前后先核对 `原始 / 当前 / 删 / 选 / 坏`， "
 "可以避免把“已选择”“已标记”和“已删除”混为一谈。"
-msgstr "This page covers the bottom status bar and common messages. Check `Orig / Now / Rm / Sel / Rej` before and after an operation so that selected, marked, and deleted structures are not confused."
+msgstr ""
+"This page covers the bottom status bar and common messages. Check `Orig /"
+" Now / Rm / Sel / Rej` before and after an operation so that selected, "
+"marked, and deleted structures are not confused."
 
 #: ../../source/module/nep-display-status-and-errors.md:5
-#: 90a5676dfaba4b6ebf7643bc6fa405dc
+#: 43e9b7164b704d288a91ff0ded413320
 msgid "本页目录"
 msgstr "On this page"
 
-#: ../../source/module/nep-dataset-display-content.md:19931
-#: 219b23eae8c94def9404e9d0dc4b4132
+#: ../../source/module/nep-dataset-display-content.md:20818
+#: a837e51f55624ac3894a2d7e5d1be9f5
 msgid "7. 状态与常见提示"
 msgstr "7. Status and common messages"
 
-#: ../../source/module/nep-dataset-display-content.md:19933
-#: 68cb1679ff1d48adab8f13e87201128f
+#: ../../source/module/nep-dataset-display-content.md:20820
+#: 620fecd4b31e4ceb8c83a438748cbe73
 msgid ""
 "数据状态：`原始 / 当前 / 删 / 选 / "
 "坏`，分别是原始结构数、当前显示数、已删除数、已选中数和标记为坏点的数量；鼠标悬停时还会显示未选中数量。"
-msgstr "Dataset status: `Orig / Now / Rm / Sel / Rej` are the original, currently shown, removed, selected, and marked-bad counts; hovering also shows the unselected count."
+msgstr ""
+"Dataset status: `Orig / Now / Rm / Sel / Rej` are the original, currently"
+" shown, removed, selected, and marked-bad counts; hovering also shows the"
+" unselected count."
 
-#: ../../source/module/nep-dataset-display-content.md:19934
-#: 14c1473f22ee4e73b74627675e692118
+#: ../../source/module/nep-dataset-display-content.md:20821
+#: c763f511f81043e3a18bc3200f0cf119
 msgid "结构状态：最短键长异常会红字提示；净力显示 `|ΣF|`。"
 msgstr ""
 "Structure status: an anomalous shortest bond length is shown in red; net "
 "force is displayed as `|ΣF|`."
 
-#: ../../source/module/nep-dataset-display-content.md:19935
-#: 333770a794bb43608c5f442912dddf9b
+#: ../../source/module/nep-dataset-display-content.md:20822
+#: d20d79352c494c4eab983f291ee65ba7
 msgid ""
 "播放按钮：<img src=\"../_static/image/generated/show_nep_icons/play.svg\" "
 "width=\"18\" /> / <img "
@@ -70,166 +75,167 @@ msgstr ""
 "width=\"18\" />."
 
 #: ../../source/module/nep-dataset-display-content.md
-#: 0f3fd1e564834715ad190866debaac95
+#: 5acf182575a04b21846c905c6ab21605
 msgid ".. image:: ../_static/image/generated/show_nep_icons/play.svg"
 msgstr ".. image:: ../_static/image/generated/show_nep_icons/play.svg"
 
 #: ../../source/module/nep-dataset-display-content.md
-#: cf123f1812a94f46a0460d1fd2772bc6
+#: 05a8b373164446b8a3f27e12f3bfaca5
 msgid ".. image:: ../_static/image/generated/show_nep_icons/pause.svg"
 msgstr ".. image:: ../_static/image/generated/show_nep_icons/pause.svg"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: 244f82219bad46999f943fb4b99a253d
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: 859511620ef14cc7bff95d1b7ca5e0f4
 msgid "提示文本"
 msgstr "Message"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: bc5b1fce17f54f0d9de7e2f1f89bf26b
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: 1a5936c1719a4496b00074edee30151b
 msgid "触发条件"
 msgstr "Trigger"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: a55434b5d2154d548aa9ab6f67949e90
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: 4f50dc25bade4fa1bccbb4a5383d8ced
 msgid "`不支持的文件格式`"
 msgstr "`unsupported file format`"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: 2c25a4ed418a4fcfa4f7b7ef08f792af
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: 5f4763b0039e4f34b51398007220868c
 msgid "导入路径不支持"
 msgstr "The import path is not supported"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: b5a6b13c610e42efad336d98392d0c99
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: 0fab7719ea9045bea5910e0e39e0c5c9
 msgid "`尚未加载 NEP 数据！`"
 msgstr "`NEP data has not been loaded yet!`"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: 3fb914fbaf2e4db59147e33d8ae4788c
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: 2ae9e0578e59443192235690bb0a0eee
 msgid "未加载数据即执行分析/导出"
 msgstr "Analysis or export was requested before data was loaded"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: 08b4f8ce21574322907be9adbc3a6364
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: 9f731d9570ba44cf80730ca85fd684e0
 msgid "`请先选择一些结构！`"
 msgstr "`Please select some structures first!`"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: a8b2fb286299403fb785356822ab10a5
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: db5aee520ff744dda300adff5b7f06de
 msgid "导出已选择结构时没有选中任何结构"
 msgstr "Exporting selected structures with nothing selected"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: 4bd9f5c7cd744ff59a78f9f850403a52
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: 2ebac55d42294a7895d2a9d91711daaf
 msgid "`没有可导出的保留结构。`"
 msgstr "`No active structures to export.`"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: 9ab4d1f60dbc48108873eb0858edcce9
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: a084d12d89144f9e92fc741d8c137022
 msgid "导出当前保留结构时数量为 0"
 msgstr "Exporting active structures when there are none"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: 7628b2f9ffc441b0a70804c54d01fb93
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: df1b55747c8f4e7da4269fccdd2ecac9
 msgid "`没有可导出的已移除结构。`"
 msgstr "`No removed structures to export.`"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: 47a0fc91fa6b4bbe8b3902157dc66b72
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: c412f9208d49471081c99dd30622148a
 msgid "导出已移除结构时数量为 0"
 msgstr "Exporting removed structures when there are none"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: 33a72d02df6548afae3dfc3561f09e57
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: 74dc2f5c3b8446b4829460569fa6ba51
 msgid "`没有可撤销的删除操作！`"
 msgstr "`No undoable deletion!`"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: 2c85728a0a6b4da99e3c160a40725adc
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: 9a513e479492485e8e8436dbf5f07b5d
 msgid "无可撤销删除"
 msgstr "There is no deletion to undo"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: 3be8e9b591cd4de5a1370e712958bdc8
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: 3484367e5f8047c498c9cb9039880e5a
 msgid "`没有可用的矢量数据`"
 msgstr "`No vector data available`"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: 7310c5e1dbef4d40bd7dff6fd3f82e71
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: 259a92d18ce141009862835965ed0f4f
 msgid "箭头所需向量属性不存在"
 msgstr "The vector attribute required by the arrows is missing"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: e822e05767d844eca9ad360f89046e2b
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: 4911c211389c4254b75d69981821d700
 msgid "`当前结构绘图后端不支持箭头叠加。`"
 msgstr "`Arrow overlay is unavailable for current structure canvas backend.`"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: 60f5a040bca54b66a2fa39be7367f384
-msgid "当前结构绘图后端不支持箭头，可在 `设置` 中切换到 `VisPy`"
-msgstr "The structure canvas backend does not support arrows; switch to `VisPy` in `Settings`"
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: 7296ffbb79504a769b7ab1a836d73ded
+msgid "当前三维结构画布未处于可绘制状态（例如回退到了只读占位视图）；可在 `设置` 中开启 `软件 OpenGL 渲染` 后重启"
+msgstr ""
+"The 3D structure canvas could not initialize (for instance, it fell back "
+"to the read-only placeholder); enable `Software OpenGL rendering` in "
+"`Settings` and restart"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: ad0a56406be84d4d9ea364fd49a4293f
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: f223c37dbf96462faea71dbcbc4a2d99
 msgid "`Invalid regex pattern.`"
 msgstr "`Invalid regex pattern.`"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: 2be9981c769a4945bd18a8b2fe5fdca9
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: 041c6730af474837bd19223a207c68a1
 msgid "`Config_type` 或 `化学式` 模式输入了非法正则"
 msgstr "Invalid regular expression in `Config_type` or `formula` mode"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: a9e0bfe7872440de8a5f6edf7a562c55
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: 106771bd57574c318004c8477d6853da
 msgid "`未知元素符号：Xx。请使用标准大小写，例如 'Fe'。`"
-msgstr "`Unknown element symbol: Xx. Use standard capitalization, for example 'Fe'.`"
+msgstr ""
+"`Unknown element symbol: Xx. Use standard capitalization, for example "
+"'Fe'.`"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: ec1a91c4027f45a29f52b0d824550dea
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: fd8fcbd8ba1c40c6bf74aa02bf3e4173
 msgid "`元素` 模式输入了未知元素"
 msgstr "Unknown element in `elements` mode"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: 278f038633424c318122c421f595f5ba
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: 759b3262fec84daab3abdc1e9cd700af
 msgid "`Unknown field in expression: xxx`"
 msgstr "`Unknown field in expression: xxx`"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: 26dab40353cc4c7b87e4dc297fd0a439
-#
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: d0bd258429ed4ba398ca7cef31b116c0
 msgid "`表达式` 使用了不存在的字段"
 msgstr "`expression` refers to a field that does not exist"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: 77f2023b242a4b908ea491c884476cb8
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: ec6c7120287347bfb8b2213a52923f56
 msgid "`Numeric component suffixes are not supported in expressions.`"
 msgstr "`Numeric component suffixes are not supported in expressions.`"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: 63da29c6e486474e9f9eee9589547001
-#
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: db130ecd7299473f9fd82e2432684907
 msgid "`表达式` 使用了 `.1/.2/.3` 这类数字分量"
 msgstr "`expression` uses numeric components such as `.1/.2/.3`"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: 2286bf68eb3a4cbaaf602f6ed01f2693
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: 140d31e267b943bc909b546370f3ca21
 msgid "`表达式包含不支持的语法。`"
 msgstr "`Expression contains unsupported syntax.`"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: b43d648ef8c84b1789b43051e87ae050
-#
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: b219eaea0ad543d686da9d91c52831d1
 msgid "`表达式` 含有不支持的语法"
 msgstr "`expression` contains unsupported syntax"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: 55465b0ed60d40f6b56908b4ce9fa91d
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: 6e9372021f4741fb8abc151e886117b7
 msgid "`表达式语法无效。`"
 msgstr "`Invalid expression syntax.`"
 
-#: ../../source/module/nep-display-status-and-errors.md:19935
-#: 8f6ea8a1933341739a9999304a62e38b
-#
+#: ../../source/module/nep-display-status-and-errors.md:20822
+#: 35b1c889c78b471b960d701c341cc92e
 msgid "`表达式` 语法不完整或无法解析"
 msgstr "`expression` is incomplete or cannot be parsed"
 
@@ -262,3 +268,9 @@ msgstr "`expression` is incomplete or cannot be parsed"
 
 #~ msgid "`Invalid expression syntax.`"
 #~ msgstr "`Invalid expression syntax.`"
+
+#~ msgid "当前结构绘图后端不支持箭头，可在 `设置` 中切换到 `VisPy`"
+#~ msgstr ""
+#~ "The structure canvas backend does not"
+#~ " support arrows; switch to `VisPy` in"
+#~ " `Settings`"

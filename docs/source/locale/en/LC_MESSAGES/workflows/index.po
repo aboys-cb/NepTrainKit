@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: NepTrainKit \n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-05 16:34+0800\n"
+"POT-Creation-Date: 2026-12-25 09:59+0800\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -32,8 +32,12 @@ msgid "组织多轮数据和模型版本"
 msgstr "Manage data and model versions across iterations"
 
 #: ../../source/workflows/index.rst:53
-msgid "命令行与脚本运行工作流"
-msgstr "Run Workflows from the Command Line or a Script"
+msgid "命令行与脚本自动化"
+msgstr "Command-Line & Script Automation"
+
+#: ../../source/workflows/index.rst:53
+msgid "用 AI 助手和本地 MCP 协作"
+msgstr "Working with AI Assistants and Local MCP"
 
 #: ../../source/workflows/index.rst:2 ef14e3ca8a3c4811b2df93edb4cd9fee
 msgid "工作流"

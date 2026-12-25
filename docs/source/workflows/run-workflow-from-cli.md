@@ -1,9 +1,23 @@
-# 命令行与脚本运行工作流
+# 命令行与脚本自动化
 
-在「生成数据集」页把工作流导出为 JSON 后，可以不开图形界面直接复现整条流程。适合批量重跑、
+如果不方便开图形界面（例如在 Linux 计算节点、Slurm 作业或批处理脚本里），可以直接用
+`nepkit` 的子命令运行工作流、检查训练集、评测模型和查询卡片参数；直接输入不带子命令的
+`nepkit` 仍然照常打开桌面软件。
+
+| 子命令 | 用来做什么 |
+| --- | --- |
+| `nepkit workflow` | 预览、校验并执行「构建数据集」导出的 JSON 工作流 |
+| `nepkit audit` | 在终端运行训练集评估，输出文本摘要或脱敏 JSON |
+| `nepkit validate`（或 `nepkit-validate`） | 登记模型、导入验证集、在验证套件上批量跑分 |
+| `nepkit cards` | 查看全部可用卡片及其参数清单 |
+| `nepkit mcp` | 启动本地只读 MCP 服务，供 AI 客户端调用（详见 [用 AI 和 MCP 协作](ai-and-mcp.md)） |
+
+## 校验和运行工作流（`nepkit workflow`）
+
+在「构建数据集」页把工作流导出为 JSON 后，可以不开图形界面直接复现整条流程。适合批量重跑、
 写进流水线、或者在服务器上生成训练集。
 
-## 前提
+### 前提
 
 工作流必须是当前版本导出的 JSON，也就是每张卡片带有 `params` 对象。旧版本导出的扁平格式
 （参数直接写在卡片顶层）不支持命令行读取，需要先在界面里打开并重新导出一次。遇到这种文件时
@@ -41,6 +55,18 @@ nepkit workflow preview flow.json -i input.xyz
 ```
 
 如果工作流是生成型的（例如原型构建卡），`input` 会显示 `not required`，此时 `run` 不需要 `-i`。
+
+### 先做严格校验
+
+如果是自己手改过 JSON，或者拿到了别人（包括 AI）生成的工作流，可以先跑一次 `validate`
+检查 schema 版本、卡片类名和所有参数是否合法，不会真正生成结构：
+
+```bash
+nepkit workflow validate flow.json
+nepkit workflow validate flow.json --json
+```
+
+校验通过返回 `0`，参数缺失或格式不对会逐项指出并按非零状态退出。
 
 ## 执行并导出
 
@@ -279,4 +305,51 @@ error: NEP file does not exist: /opt/models/my_custom.nep
 
 ```bash
 python -c "from NepTrainKit.paths import get_bundled_nep89_path; print(get_bundled_nep89_path())"
+```
+
+## 命令行训练集评估（`nepkit audit`）
+
+不用打开桌面界面，就可以直接对一份 EXTXYZ/XYZ 训练集跑健康体检、组分、结构相、化学短程序
+和磁序检查：
+
+```bash
+nepkit audit train.xyz
+nepkit audit train.xyz --model nep.txt --json -o audit_summary.json
+```
+
+默认输出会自动去掉本机文件路径，方便直接发给合作者或放进工单；如果需要保留原始路径，加上
+`--include-paths`。只关心基础体检、不想跑相或磁分类时，可加 `--no-phase` 或
+`--no-magnetism`。
+
+## 命令行模型验证（`nepkit validate`）
+
+在集群训练完一版新势函数后，可以直接在作业脚本末尾跑一遍套件验证（`nepkit validate` 和
+`nepkit-validate` 完全等价）：
+
+```bash
+nepkit validate capture train_dir/nep.txt --name v14 --star
+nepkit validate import eos_bcc.xyz --name "Fe bcc EOS" --source DFT --note "PBE, 520 eV"
+nepkit validate import resp.xyz --name "exchange" --source DFT --analysis recipe.json
+nepkit validate suite create FeNi <set-id-1> <set-id-2>
+nepkit validate run train_dir/nep.txt --suite FeNi --json
+nepkit validate library --gc
+```
+
+可通过 `--library` 或环境变量 `NEPTRAINKIT_LIBRARY` 指定共享的库目录，也可通过
+`--backend auto|cpu|cuda` 指定计算后端。`run` 在文本和 `--json` 模式下的退出码含义固定：
+
+| 退出码 | 含义 |
+| --- | --- |
+| `0` | 全部验证项运行完成，且已配置的基准比较没有退化 |
+| `1` | 相比基准出现指标退化，或无参考诊断报告检查失败 |
+| `2` | 套件为空、任务运行失败／不支持，或基准比较缺少所需指标（优先于 `1`） |
+
+## 查询卡片与参数目录（`nepkit cards`）
+
+写自动化脚本或手改工作流 JSON 时，可以用 `nepkit cards` 直接查卡片类名和参数字段：
+
+```bash
+nepkit cards
+nepkit cards --kind generator
+nepkit cards --card SuperCellCard PerturbCard --json
 ```

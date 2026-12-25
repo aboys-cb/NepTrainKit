@@ -70,11 +70,14 @@ NepTrainKit 用于准备、检查和可视化 NEP 训练数据。它负责生成
    * - ``构建数据集``
      - 不知道选哪张卡、参数怎么填或卡片如何串联
      - :doc:`module/make-dataset`
-   * - ``数据管理``
-     - 不清楚项目、模型版本和结果路径如何管理
+   * - ``模型验证``
+     - 想把多版 ``nep.txt`` 放在同一批基准上比精度、EOS 或物理响应
+     - :doc:`module/model-validation`
+   * - ``项目与数据管理``
+     - 不清楚项目、模型版本和结果路径如何记录与整理
      - :doc:`module/data-management`
    * - ``设置``
-     - 需要调整 NEP 后端、绘图、结构显示或更新行为
+     - 需要调整 NEP 后端、软件 OpenGL、结构显示或更新行为
      - :doc:`module/settings`
 
 理解完整数据流
@@ -124,7 +127,8 @@ NepTrainKit 在训练流程中的位置是：
    NEP 数据集查看（NEP Dataset Display） <module/NEP-dataset-display>
    训练集评估（Training Set Audit） <module/training-set-assessment>
    构建数据集（Make Dataset） <module/make-dataset>
-   数据管理（Data Management） <module/data-management>
+   模型验证（Model Validation） <module/model-validation>
+   项目与数据管理（Projects） <module/data-management>
    设置（Settings） <module/settings>
 
 .. toctree::

@@ -137,6 +137,11 @@ def _format_provenance_status(data) -> tuple[str | None, str | None]:
 
     if getattr(data, "uses_imported_predictions", False):
         pred_source = getattr(data, "prediction_source", "")
+        if pred_source == "nep_external":
+            return _tr("Unverified .out"), _tr(
+                "External NEP outputs. The generating model is unverified. "
+                "Choose a potential to recalculate in memory without overwriting the files."
+            )
         if getattr(data, "nep_switch_updates_descriptors_only", False) or pred_source == "tace_imported":
             label = f"TACE · desc: {desc_name}" if desc_name else "TACE (imported)"
             tooltip = (
@@ -237,7 +242,7 @@ def on_nep_model_changed(viewer: Any, index: int) -> None:
         if nep_file is None:
             path = data.data_xyz_path
             associated = associated_fn(path) if path.is_file() else None
-            nep_file = associated or compatible_fn(
+            nep_file = associated if associated and associated.is_file() else compatible_fn(
                 viewer._preferred_potential(), data.structure.all_data
             )
         else:
@@ -247,6 +252,9 @@ def on_nep_model_changed(viewer: Any, index: int) -> None:
         viewer._select_loaded_model()
         return
 
+    if getattr(data, "prediction_source", "") in ("nep_external", "nep_outputs_only"):
+        viewer._reload_with_nep_file(str(data.data_xyz_path), nep_file, recalculate=True)
+        return
     key = nep_file.resolve()
     descriptor_only = bool(getattr(data, "nep_switch_updates_descriptors_only", False))
     cache_key = _result_cache_key(data, nep_file)
@@ -279,10 +287,10 @@ def on_nep_model_changed(viewer: Any, index: int) -> None:
     )
     if cache_matches:
         frame = viewer.struct_index_spinbox.value()
-        cached.apply_selection(data.select_index, "replace")
         cached.reject_index = set(data.reject_index)
         viewer.nep_result_data = cached
         viewer.set_dataset(frame_index=frame)
+        viewer._restore_selection(data.select_index)
         viewer._select_loaded_model()
         return
     viewer._nep_result_cache.pop(cache_key, None)
@@ -505,6 +513,8 @@ def update_nep_model_combo(viewer: Any, *, include_library: bool = True) -> None
             viewer._available_nep_files.append(path)
             if uses_default and path in models and path.name == preferred:
                 name = _tr("Default · {name}").format(name=name)
+            if getattr(data, "prediction_source", "") in ("nep_external", "nep_outputs_only"):
+                name = _tr("Recalculate in memory · {name}").format(name=name)
             combo.addItem(name)
     finally:
         combo.blockSignals(blocked)
@@ -562,7 +572,7 @@ def update_default_model_button(viewer: Any) -> None:
     combo.setToolTip(label_hint)
     combo.setText(combo.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, combo.width() - 42))
     preferred = config_cls.get("nep", _DEFAULT_NEP_MODEL)
-    is_default = bool(preferred) and (path is None or path in viewer._library_nep_models and path.name == preferred)
+    is_default = index >= 0 and bool(preferred) and (path is None or path in viewer._library_nep_models and path.name == preferred)
     title = _tr("Clear default potential") if is_default else _tr("Set as default potential")
     viewer.default_model_button.setToolTip(title)
     viewer.default_model_button.setAccessibleName(title)
@@ -681,7 +691,10 @@ def refresh_validation_chip(viewer: Any) -> None:
     viewer._validation_starred = starred
     hint = ""
     badge: int | str | None = None
-    if viewer._validation_library_changed:
+    if getattr(getattr(viewer, "nep_result_data", None), "prediction_source", "") == "nep_external":
+        text, hint = _format_provenance_status(viewer.nep_result_data)
+        badge = "dot"
+    elif viewer._validation_library_changed:
         text = _tr("Validation: library changed")
         hint = _tr("Reopen the NEP model to associate it with the current library")
         badge = "dot"

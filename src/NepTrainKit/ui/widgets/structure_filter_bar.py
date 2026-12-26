@@ -1016,10 +1016,7 @@ class StructureFilterEditorPopup(QFrame):
         self.title_label = StrongBodyLabel(self.tr("Edit structure filter"), self)
         self.preset_button = DropDownPushButton(FluentIcon.FILTER, self.tr("Saved filters"), self)
         self.preset_button.setFixedHeight(30)
-        preset_text_width = self.preset_button.fontMetrics().horizontalAdvance(
-            self.preset_button.text()
-        )
-        self.preset_button.setFixedWidth(preset_text_width + 64)
+        self.preset_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.preset_button.setToolTip(self.tr("Load or save frequently used filter conditions"))
         install_fluent_tooltip(self.preset_button)
         self.preset_button.setAccessibleName(self.tr("Saved filters"))
@@ -1041,7 +1038,7 @@ class StructureFilterEditorPopup(QFrame):
         header_spacing = 6
         single_row_width = (
             self.title_label.sizeHint().width()
-            + self.preset_button.width()
+            + self.preset_button.sizeHint().width()
             + self.logic_combo.width()
             + 2 * header_spacing
         )
@@ -1668,6 +1665,7 @@ class StructureFilterBar(QFrame):
         self._selection_count = 0
         self._result_current = False
         self._match_state = "idle"
+        self._error_condition_id: str | None = None
         self._result_tip: ToolTip | None = None
         self._bar_debounce = QTimer(self)
         self._bar_debounce.setSingleShot(True)
@@ -1854,6 +1852,8 @@ class StructureFilterBar(QFrame):
     def set_running(self, running: bool) -> None:
         self.preview_button.setEnabled(not running and not self._spec.is_empty())
         if running:
+            self._result_current = False
+            self._refresh_actions()
             self.preview_button.setToolTip(self.tr("Calculating…"))
             self.match_button.setVisible(True)
             self.match_button.setToolTip("")
@@ -1876,16 +1876,20 @@ class StructureFilterBar(QFrame):
         self._refresh()
 
     def set_stale(self) -> None:
-        if self._match_count is not None:
-            self._result_current = False
-            self.match_button.setVisible(True)
-            self.match_button.setText(self.tr("Expired"))
-            self._refresh_match_style("stale")
-            self.match_button.adjustSize()
+        self._result_current = False
+        if self._match_count is None:
+            self._refresh()
+            return
+        self.match_button.setVisible(True)
+        self.match_button.setToolTip(self.tr("Refresh preview"))
+        self.match_button.setText(self.tr("Expired"))
+        self._refresh_match_style("stale")
+        self.match_button.adjustSize()
         self._refresh_actions()
 
     def set_error(self, error: StructureFilterValidationError) -> None:
         self._bar_debounce.stop()
+        self._error_condition_id = error.condition_id
         self._result_current = False
         self.match_button.setVisible(True)
         self.match_button.setText(self.tr("Error"))
@@ -2280,6 +2284,12 @@ class StructureFilterBar(QFrame):
             self._overflow_button = overflow
 
     def _show_result_details(self) -> None:
+        if not self._result_current:
+            if self._match_state == "error":
+                self.open_editor(self._error_condition_id)
+            elif self._match_state == "stale":
+                self._request_preview()
+            return
         if self._match_count is None or self._active_count is None:
             return
         ratio = 0.0 if self._active_count == 0 else 100.0 * self._match_count / self._active_count

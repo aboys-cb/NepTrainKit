@@ -318,6 +318,7 @@ class TrainingSetAuditWidget(QWidget):
             )
         )
         self._reserve_no_dataset_hint_height()
+        self.retry_audit_button.hide()
         self.no_dataset_action_button.show()
         self.no_dataset_panel.show()
         self.no_dataset_state.show()
@@ -333,6 +334,14 @@ class TrainingSetAuditWidget(QWidget):
         self.no_dataset_hint.setText(self.tr("Please wait while the checks run."))
         self._reserve_no_dataset_hint_height()
         self.no_dataset_action_button.hide()
+
+    def set_error(self, message: str) -> None:
+        """Replace the waiting state without redirecting to another page."""
+        self.no_dataset_state.setText(self.tr("Training Set Audit failed"))
+        self.no_dataset_hint.setText(message)
+        self._reserve_no_dataset_hint_height()
+        self.no_dataset_action_button.hide()
+        self.retry_audit_button.show()
 
     def _reserve_no_dataset_hint_height(self) -> None:
         """Keep every wrapped hint line visible at the active font scale."""
@@ -851,6 +860,10 @@ class TrainingSetAuditWidget(QWidget):
         indices = self._excluded_review_indices()
         if indices:
             self.selectStructuresSignal.emit(indices)
+
+    def _open_review_topic(self, index: int) -> None:
+        self.page_tabs.setCurrentIndex(2)
+        self.slice_table.selectRow(index)
 
     def _update_review_summary(self) -> None:
         update_review_summary(self)

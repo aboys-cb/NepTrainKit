@@ -35,7 +35,7 @@ from NepTrainKit.ui.canvas.base.canvas import (
 from NepTrainKit.ui.canvas.sampling import plot_sample_indices
 from NepTrainKit.ui.canvas.vispy.fast_scatter import FastScatter
 from NepTrainKit.core.io import NepTrainResultData
-from NepTrainKit.core.io.base import plot_x_coordinates
+from NepTrainKit.core.io.selection import is_parity_plot, plot_x_coordinates
 from NepTrainKit.ui.plot_style import Brushes, Pens, resolve_default_scatter_style
 
 
@@ -960,7 +960,6 @@ class DatasetGpuCache:
                     structure_index = np.arange(x.size, dtype=np.int32)
             else:
                 cols = data.shape[1] // 2
-                x = plot_x_coordinates(dataset, data)
                 y = data[:, dataset.y_cols].ravel()
                 group_array = getattr(dataset, "group_array", None)
                 if group_array is not None and hasattr(group_array, "all_data"):
@@ -969,6 +968,7 @@ class DatasetGpuCache:
                     structure_index = np.asarray(dataset.structure_index, dtype=np.int32).reshape(-1)
                 else:
                     structure_index = np.arange(data.shape[0], dtype=np.int32).repeat(cols)
+                x = structure_index if getattr(dataset, "prediction_only", False) else plot_x_coordinates(dataset, data)
         else:
             x = np.asarray(getattr(dataset, "x", np.empty(0, dtype=np.float32))).reshape(-1)
             y = np.asarray(getattr(dataset, "y", np.empty(0, dtype=np.float32))).reshape(-1)
@@ -1127,7 +1127,7 @@ class DatasetGpuCache:
 
         raw_title = str(getattr(dataset, "title", "") or "")
         display_title = _humanize_dataset_title(raw_title, getattr(dataset, "display_title", None))
-        parity = bool(getattr(dataset, "parity_mode", raw_title.strip().lower() != "descriptor"))
+        parity = is_parity_plot(dataset)
         prediction_only = bool(getattr(dataset, "prediction_only", False))
         unit, scale = _dataset_metric_unit_and_scale(raw_title)
 
@@ -1136,6 +1136,7 @@ class DatasetGpuCache:
             "display_title": display_title,
             "unit": unit,
             "parity": parity,
+            "prediction_only": prediction_only,
             "has_metrics": False,
             "rmse": None,
             "rmse_text": "",
@@ -1145,7 +1146,7 @@ class DatasetGpuCache:
             "r2_text": "",
         }
 
-        if parity and not prediction_only:
+        if parity and getattr(dataset, "show_rmse", True):
             x, y, _ = self.arrays(dataset)
             active = self.active_indices(dataset)
             ax = x if active is None else x[active]
@@ -2541,7 +2542,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         dataset = self.get_axes_dataset(plot)
         if plot is None or dataset is None:
             return empty
-        parity = bool(getattr(dataset, "parity_mode", getattr(dataset, "title", "") != "descriptor"))
+        parity = is_parity_plot(dataset)
         _xr, _yr, summary = self._dataset_cache.dataset_range_and_summary(
             dataset, parity, range_mode=self._range_mode
         )
@@ -2619,7 +2620,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
                 array_index = convert_index(structure_index)
                 if is_visible(array_index):
                     rows = dataset.all_data[array_index]
-                    cx = np.asarray(plot_x_coordinates(dataset, rows), dtype=np.float32).reshape(-1)
+                    cx = np.asarray(plot_x_coordinates(dataset, rows, array_index), dtype=np.float32).reshape(-1)
                     cy = np.asarray(rows[:, dataset.y_cols], dtype=np.float32).reshape(-1)
                     valid = (cx > -10000) & np.isfinite(cx) & np.isfinite(cy)
                     if np.any(valid):
@@ -2680,13 +2681,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         payloads: list[dict] = []
         for slot, idx in enumerate(inactive_indices, start=1):
             ds = datasets[idx]
-            parity = bool(
-                getattr(
-                    ds,
-                    "parity_mode",
-                    str(getattr(ds, "title", "") or "").strip().lower() != "descriptor",
-                )
-            )
+            parity = is_parity_plot(ds)
             x, y, _structure_index = self._dataset_cache.arrays(ds)
             active_indices = self._dataset_cache.active_indices(ds)
             x_range, y_range = self._dataset_cache.dataset_range(ds, parity, self._range_mode)
@@ -2753,10 +2748,16 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         if dataset is not self.nep_result_data:
             self._search_highlight_indices.clear()
             if self._plot_dataset_indices:
-                # Retain the active property order, but release all previous plot layers.
-                slots = self._plot_dataset_indices.copy()
-                self.init_axes(len(self.axes_list))
-                self._plot_dataset_indices = slots
+                # Spin and standard models can put different properties in the same slot.
+                previous = self.nep_result_data.datasets
+                order = [previous[i].title for i in self._plot_dataset_indices if i < len(previous)]
+                titles = [item.title for item in dataset.datasets]
+                self.init_axes(len(titles) if len(self.axes_list) == len(previous) else len(self.axes_list))
+                if order and order[0] in titles:
+                    self._plot_dataset_indices = sorted(
+                        range(len(titles)),
+                        key=lambda i: order.index(titles[i]) if titles[i] in order else len(order),
+                    )
         self.nep_result_data = dataset
         self._ensure_plot_dataset_indices()
 
@@ -3481,7 +3482,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             _apply_one("reject", display_reject, Brushes.Reject, symbol='x')
 
     def _render_plot(self, plot, dataset, full_detail):
-        plot.parity_mode = bool(getattr(dataset, "parity_mode", dataset.title != "descriptor"))
+        plot.parity_mode = is_parity_plot(dataset)
         plot.title = dataset.title
         self._main_plot_view.range_mode = self._range_mode
         self._preview_plot_view.range_mode = self._range_mode
@@ -3510,7 +3511,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
                 total_ms=f"{_elapsed_ms(total_t0):.3f}",
             )
             return
-        plot.parity_mode = bool(getattr(dataset, "parity_mode", dataset.title != "descriptor"))
+        plot.parity_mode = is_parity_plot(dataset)
         plot.title = dataset.title
         plot.set_external_chrome(self._external_chrome_enabled)
 
@@ -3607,7 +3608,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             return
         dataset = self.get_axes_dataset(self.current_axes)
         if dataset is not None:
-            parity = bool(getattr(dataset, "parity_mode", getattr(dataset, "title", "") != "descriptor"))
+            parity = is_parity_plot(dataset)
             x_range, y_range = self._dataset_cache.dataset_range(dataset, parity, self._range_mode)
             if self.current_axes._active_scatter_layer is not None:
                 self.current_axes._scatter_ranges[self.current_axes._active_scatter_layer] = (x_range, y_range)
@@ -3766,7 +3767,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             if dataset.is_visible(array_index):
                 rows = dataset.all_data[array_index]
                 plot.set_current_point(
-                    plot_x_coordinates(dataset, rows), rows[:, dataset.y_cols].ravel()
+                    plot_x_coordinates(dataset, rows, array_index), rows[:, dataset.y_cols].ravel()
                 )
             else:
                 plot.set_current_point([], [])

@@ -52,6 +52,17 @@ def finite_metrics(metrics: Mapping[str, Any]) -> bool:
     return bool(values) and all(math.isfinite(value) for value in values)
 
 
+def item_verdict(verdicts: Sequence[str | None]) -> str | None:
+    """A regression is actionable even when other headline comparisons are missing."""
+    if not verdicts:
+        return None
+    if "worse" in verdicts:
+        return "worse"
+    if None in verdicts:
+        return "incomplete"
+    return "better" if "better" in verdicts else "same"
+
+
 def strip_evaluated_components(label_counts: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
     """Return reference label count records without per-run ``evaluated_components``."""
     return {
@@ -584,6 +595,7 @@ __all__ = [
     "finalize_evaluation_result",
     "finite_metrics",
     "index_latest_runs",
+    "item_verdict",
     "resolve_absolute_scan_energies",
     "resolve_response_plot_series",
     "resolve_scorecard_model_ids",

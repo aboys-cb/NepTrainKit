@@ -1476,10 +1476,10 @@ class ResultData(DistributionAnalysisMixin):
             policy=policy,
         )
 
-    def export_descriptor_data(self, path: str | Path) -> None:
-        """Write descriptor values for the current selection to ``path``."""
+    def export_descriptor_data(self, path: str | Path, *, indices: Iterable[int] | None = None) -> None:
+        """Write descriptor values for the captured or current selection."""
         _export_descriptor_data(
-            self.select_index,
+            self.select_index if indices is None else indices,
             getattr(self, "descriptor", None),
             path,
             energy=getattr(self, "energy", None),
@@ -1859,7 +1859,7 @@ class ResultData(DistributionAnalysisMixin):
             ],
             dtype=np.float64,
         )
-        if not self._reference_columns_match(energy_data.x, expected_energy):
+        if not self._reference_columns_match(energy_array[:, energy_data.x_cols], expected_energy):
             return self.tr(
                 "the DFT x columns in {file} do not match the parsed per-atom structure energies"
             ).format(file=self.energy_out_path.name)
@@ -1872,7 +1872,7 @@ class ResultData(DistributionAnalysisMixin):
                 for structure in structures
             ]
         )
-        if not self._reference_columns_match(force_data.x, expected_forces):
+        if not self._reference_columns_match(force_array[:, force_data.x_cols], expected_forces):
             return self.tr(
                 "the DFT x columns in {file} do not match the parsed per-atom structure forces"
             ).format(file=self.force_out_path.name)

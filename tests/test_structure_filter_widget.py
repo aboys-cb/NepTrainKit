@@ -4,7 +4,7 @@ import pytest
 import shiboken6
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRectF, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QPushButton, QWidget
+from PySide6.QtWidgets import QApplication, QPushButton, QStyle, QStyleOptionButton, QWidget
 
 from NepTrainKit.core.search import StructureFilterValidationError
 from NepTrainKit.core.types import (
@@ -540,12 +540,11 @@ def test_narrow_english_layout_does_not_clip_header_rows_footer_or_bar_actions(b
     else:
         assert popup.card.graphicsEffect() is not None
     assert not popup.preset_button.geometry().intersects(popup.logic_combo.geometry())
-    assert popup.preset_button.width() >= (
-        popup.preset_button.fontMetrics().horizontalAdvance(
-            popup.preset_button.text()
-        )
-        + 64
-    )
+    button = popup.preset_button
+    option = QStyleOptionButton()
+    button.initStyleOption(option)
+    text_rect = button.style().subElementRect(QStyle.SubElement.SE_PushButtonContents, option, button)
+    assert text_rect.width() >= button.fontMetrics().horizontalAdvance(button.text())
     logic_text_width = max(
         popup.logic_combo.fontMetrics().horizontalAdvance(
             popup.logic_combo.itemText(index)

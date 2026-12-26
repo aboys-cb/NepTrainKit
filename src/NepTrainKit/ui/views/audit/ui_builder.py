@@ -154,6 +154,9 @@ def _build_no_dataset_panel(owner: Any, root: QVBoxLayout) -> None:
         owner.no_dataset_action_button,
         alignment=Qt.AlignmentFlag.AlignHCenter,
     )
+    owner.retry_audit_button = PrimaryPushButton(FluentIcon.SYNC, _tr("Re-run checks"), owner.no_dataset_panel)
+    owner.retry_audit_button.clicked.connect(owner.rerunAuditSignal.emit)
+    no_dataset_layout.addWidget(owner.retry_audit_button, alignment=Qt.AlignmentFlag.AlignHCenter)
     owner.no_dataset_panel.setMinimumWidth(430)
     owner.no_dataset_panel.setMaximumWidth(560)
     root.addWidget(
@@ -225,14 +228,15 @@ def _build_overview_tab(owner: Any) -> None:
     owner.metric_structure_value, owner.metric_structure_label = owner._add_metric(
         metric_layout, _tr("Structures"), "0"
     )
+    owner.metric_context_value, owner.metric_context_label = owner._add_metric(
+        metric_layout, _tr("Label availability"), "E — · F — · V —"
+    )
+    metric_layout.setStretchFactor(owner.metric_context_value.parentWidget(), 2)
     owner.metric_findings_value, owner.metric_findings_label = owner._add_metric(
         metric_layout, _tr("Exact composition points"), "0"
     )
     owner.metric_dimension_value, owner.metric_dimension_label = owner._add_metric(
         metric_layout, _tr("Elements"), "—"
-    )
-    owner.metric_context_value, owner.metric_context_label = owner._add_metric(
-        metric_layout, _tr("Label availability"), "E — · F — · V —"
     )
     owner.fact_total_atoms_value, owner.fact_total_atoms_label = owner._add_metric(
         metric_layout,
@@ -251,6 +255,37 @@ def _build_overview_tab(owner: Any) -> None:
         last=True,
     )
     summary_layout.addWidget(owner.metric_band)
+
+    actions = QHBoxLayout()
+    owner.overview_review_button = PushButton(_tr("Review queue"), summary_tab)
+    owner.overview_review_button.clicked.connect(lambda: owner.page_tabs.setCurrentIndex(2))
+    actions.addWidget(owner.overview_review_button)
+    owner.label_gap_buttons = {}
+    for label in ("energy", "force", "virial"):
+        button = PushButton(summary_tab)
+        button.clicked.connect(lambda _, key=label: owner.selectStructuresSignal.emit(list(owner._label_gaps[key])))
+        actions.addWidget(button)
+        owner.label_gap_buttons[label] = button
+    actions.addStretch(1)
+    owner.matrix_toggle = PushButton(_tr("Element co-occurrence map"), summary_tab)
+    owner.matrix_toggle.setCheckable(True)
+    actions.addWidget(owner.matrix_toggle)
+    summary_layout.addLayout(actions)
+
+    owner.simple_overview = QFrame(summary_tab)
+    owner.simple_overview.setObjectName("auditElementSetsPanel")
+    compact = QVBoxLayout(owner.simple_overview)
+    compact.setContentsMargins(16, 14, 16, 14)
+    owner.single_set_label = QLabel(owner.simple_overview)
+    owner.single_set_label.setObjectName("panelTitle")
+    compact.addWidget(owner.single_set_label)
+    owner.review_shortcuts = []
+    for row in range(3):
+        button = PushButton(owner.simple_overview)
+        button.clicked.connect(lambda _, index=row: owner._open_review_topic(index))
+        owner.review_shortcuts.append(button)
+        compact.addWidget(button)
+    summary_layout.addWidget(owner.simple_overview)
 
     owner.overview_columns = QBoxLayout(QBoxLayout.Direction.LeftToRight)
     owner.overview_columns.setContentsMargins(0, 0, 0, 0)
@@ -468,6 +503,9 @@ def _build_overview_tab(owner: Any) -> None:
     element_sets_layout.addWidget(owner.element_sets_table, stretch=1)
     owner.overview_columns.addWidget(owner.element_sets_panel, stretch=2)
     summary_layout.addLayout(owner.overview_columns, stretch=1)
+    owner.matrix_toggle.toggled.connect(owner.cooccurrence_panel.setVisible)
+    owner.matrix_toggle.toggled.connect(owner.element_sets_panel.setVisible)
+    owner.matrix_toggle.toggled.connect(owner.simple_overview.setHidden)
 
     _build_findings_and_evidence_panels(owner, summary_tab)
     owner.page_tabs.addTab(

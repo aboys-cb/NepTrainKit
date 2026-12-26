@@ -277,6 +277,33 @@ def test_workflow_actions_live_in_current_workflow_panel():
     app.processEvents()
 
 
+def test_blank_editor_moves_the_single_card_picker_and_restores_it(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    widget = MakeDataWidget(workflow_library=WorkflowLibrary(tmp_path))
+    widget.resize(1100, 700)
+    widget.show()
+    app.processEvents()
+    area = widget.workspace_card_widget
+    panel = area.library_panel
+    button = widget.setting_group.new_card_button
+    assert area.start_panel.isVisible() and area.guidance_panel.isHidden()
+    assert button.isVisible() and button.parent() is area.start_panel
+    assert panel.dirty_label.text() == "No cards yet"
+    assert not panel.save_button.isEnabled()
+    area.templates_button.click()
+    assert panel.stack.currentWidget() is panel.builtin_template_list
+    widget.add_card("PerturbCard")
+    app.processEvents()
+    assert area.start_panel.isHidden() and area.guidance_panel.isVisible()
+    assert button.isVisible() and button.parent() is widget.setting_group
+    assert panel.save_button.isEnabled()
+    area.clear_cards()
+    app.processEvents()
+    assert area.start_panel.isVisible() and button.parent() is area.start_panel
+    widget.close()
+    widget.deleteLater()
+
+
 def test_make_data_status_bar_spans_the_full_workbench(tmp_path):
     app = QApplication.instance() or QApplication([])
     widget = MakeDataWidget(workflow_library=WorkflowLibrary(tmp_path))
@@ -399,6 +426,11 @@ def test_make_data_workspace_open_seed_structures_non_destructive_handoff():
     assert workspace.stack.count() == 1
     assert workspace.tabs.isHidden()
     assert len(first_editor.dataset) == 1
+    assert "Audit gap" in first_editor.workspace_card_widget.empty_label.text()
+    preview = first_editor.workspace_card_widget.guidance_panel.preview_section
+    assert preview.parent() is first_editor.workspace_card_widget.start_panel
+    assert not preview.isHidden()
+    assert "1" in first_editor.workspace_card_widget.start_title.text()
     assert isinstance(first_editor.dataset[0], Atoms)
     assert first_editor.dataset[0].get_chemical_formula() == "Fe2"
     assert tuple(first_editor.dataset[0].pbc) == (True, True, False)

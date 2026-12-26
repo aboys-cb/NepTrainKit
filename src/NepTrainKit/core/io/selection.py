@@ -35,6 +35,7 @@ __all__ = [
     "DPPlotData",
     "StructureData",
     "plot_x_coordinates",
+    "is_parity_plot",
     "SelectionState",
     "normalize_structure_indices",
     "filter_active_selection",
@@ -415,10 +416,19 @@ class NepData:
             k = min(total, k * 2)
 
 
-def plot_x_coordinates(dataset: Any, rows: npt.NDArray[Any]) -> npt.NDArray[Any]:
-    """Project paired output rows onto the same x axis used by the canvases."""
-    columns = dataset.y_cols if getattr(dataset, "prediction_only", False) else dataset.x_cols
-    return rows[:, columns].ravel()
+def plot_x_coordinates(dataset: Any, rows: npt.NDArray[Any], row_indices=None) -> npt.NDArray[Any]:
+    """Use original frame indices instead of a self-comparison when references are absent."""
+    if getattr(dataset, "prediction_only", False):
+        if row_indices is None:
+            return dataset.structure_index
+        return dataset.group_array.all_data[row_indices].repeat(dataset.cols)
+    return rows[:, dataset.x_cols].ravel()
+
+
+def is_parity_plot(dataset: Any) -> bool:
+    """A parity plot requires both predictions and reference values."""
+    title = str(getattr(dataset, "title", "")).strip().lower()
+    return bool(getattr(dataset, "parity_mode", title != "descriptor") and not getattr(dataset, "prediction_only", False))
 
 
 class NepPlotData(NepData):
@@ -432,7 +442,7 @@ class NepPlotData(NepData):
 
     @property
     def prediction_only(self) -> bool:
-        """Whether to plot predictions on both axes."""
+        """Whether predictions are available without any finite reference labels."""
         if not self.cols or not getattr(self, "parity_mode", getattr(self, "title", "") != "descriptor"):
             return False
         version = getattr(self, "_plot_coord_version", 0)
@@ -448,7 +458,7 @@ class NepPlotData(NepData):
 
     @property
     def x(self) -> npt.NDArray[Any]:
-        """Flattened reference values, or predictions for unlabelled data."""
+        """Flattened reference values, or original frame indices for unlabelled data."""
         if self.cols == 0:
             return self.now_data
         return plot_x_coordinates(self, self.now_data)

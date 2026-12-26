@@ -190,6 +190,7 @@ def update_dataset_facts(
 
 def update_summary(owner: Any) -> None:
     """Refresh top-level KPI metrics, dataset facts, and element overview."""
+    _tr = resolve_tr(owner)
     total = owner._structure_count()
     inventory = owner._inventory()
     owner.metric_structure_value.setText(f"{total:,}")
@@ -212,8 +213,33 @@ def update_summary(owner: Any) -> None:
         coverage = "E 0% · F 0% · V 0%"
     owner.metric_context_value.setText(coverage)
     owner.metric_context_value.setToolTip(coverage)
+    metrics = owner._result.overview_metrics
+    scope = owner._result.scope
+    owner._label_gaps = dict(metrics.get("label_ranges", {}).get("missing_indices", {}))
+    for label, button in owner.label_gap_buttons.items():
+        if not counts[label] and scope:
+            owner._label_gaps[label] = scope.indices
+        missing = total - counts[label]
+        button.setVisible(missing > 0 and len(owner._label_gaps.get(label, ())) == missing)
+        button.setText(_tr("View missing {label} ({count:,})").format(label=label[0].upper(), count=missing))
     owner._update_dataset_facts(inventory)
     owner._update_element_overview(inventory)
+    compact = len(owner._overview_element_sets) == 1 and len(owner._overview_elements) <= 2
+    owner.matrix_toggle.setVisible(compact)
+    owner.matrix_toggle.setChecked(not compact)
+    owner.cooccurrence_panel.setVisible(not compact)
+    owner.element_sets_panel.setVisible(not compact)
+    owner.simple_overview.setVisible(compact)
+    if compact:
+        owner.single_set_label.setText(_tr("{elements} · {count:,} structures · 1 element set").format(
+            elements="–".join(owner._overview_elements), count=total,
+        ))
+        for i, button in enumerate(owner.review_shortcuts):
+            button.setVisible(i < len(owner._topics))
+            if i < len(owner._topics):
+                topic = owner._topics[i]
+                button.setText(f"{owner._topic_category_text(topic.category)}  ·  {topic.title}  ({len(topic.structure_indices)})")
+                button.setToolTip(topic.observed)
 
 
 def update_element_overview(

@@ -17,7 +17,7 @@ from NepTrainKit.ui.views.dataset_widget import ModelItemWidget
 from NepTrainKit.ui.views.project_view import ProjectWidget
 from NepTrainKit.ui.widgets.dialog import ModelInfoMessageBox
 from NepTrainKit.core.dataset.services import ModelItem
-from test_validation_ui import scored as scored, make_service as make_service
+from test_validation_ui import _wait_until, scored as scored, make_service as make_service
 
 
 def test_project_parent_picker_excludes_self_and_descendants(tmp_path):
@@ -263,9 +263,15 @@ class TestDataManagerUi(unittest.TestCase):
             data_manager_module, "ImportModelDialog"
         ) as dialog:
             event = _DropEvent([_Url(folder)])
-            data_manager_module.DataManagerWidget.dropEvent(SimpleNamespace(), event)
+            page = data_manager_module.DataManagerWidget()
+            with patch.object(data_manager_module.MessageManager, "send_info_message") as feedback:
+                page.dropEvent(event)
+                self.assertTrue(_wait_until(lambda: page._scan_task is None))
+                feedback.assert_called_once()
+            page.close()
+            page.deleteLater()
         dialog.assert_not_called()
-        self.assertTrue(event.ignored)
+        self.assertTrue(event.accepted)
 
 
 if __name__ == "__main__":
@@ -373,12 +379,42 @@ def test_registry_metric_picker_uses_the_same_cached_metric_for_every_model(scor
         assert view.metric_text(scored.fresh["id"]) == ("Not run", "")
         old = view.score_rows[scored.old["id"]]["cells"][i]["value"]
         new = view.score_rows[scored.new["id"]]["cells"][i]["value"]
-        assert view.metric_text(scored.new["id"]) == (f"{new:.4g} meV/Å", f"vs baseline {new-old:+.4g}")
+        assert view.metric_text(scored.new["id"]) == (f"{new:.4g} meV/Å", f"vs baseline {new-old:+.4g} meV/Å")
         assert view._model.index(0, 0).data() == scored.new["id"]
         assert view._model.index(view._model.rowCount()-1, 0).data() == scored.fresh["id"]
         predict.assert_not_called()
     page.close()
     page.deleteLater()
+
+
+def test_registry_sizes_metric_for_label_and_preserves_version_space():
+    from PySide6.QtGui import QFont, QFontMetrics
+
+    view = ModelItemWidget()
+    font = QFont(view._view.header().font())
+    font.setPixelSize(15)
+    view._view.header().setFont(font)
+    view.resize(1032, 600)
+    view.show()
+    try:
+        view.set_has_suites(True)
+        title = "曲线 RMSE（去除常数偏移）"
+        view.set_suite_results([], [dict(set_id=1, metric="curve", display_label=title,
+                                         set_name="eos", unit="meV/atom")])
+        font.setWeight(QFont.Weight.DemiBold)
+        wide = view._view.columnWidth(8)
+        assert wide >= QFontMetrics(font).horizontalAdvance(title) + 32
+        view.resize(604, 600)
+        QApplication.processEvents()
+        assert 0 < view._view.columnWidth(8) <= wide
+        assert view._view.columnWidth(1) >= 170
+        assert view._view.horizontalScrollBar().maximum() == 0
+        view.resize(1032, 600)
+        QApplication.processEvents()
+        assert view._view.columnWidth(8) == wide
+    finally:
+        view.close()
+        view.deleteLater()
 
 
 def test_projects_localization_uses_english_sources_and_services_messages(scored, tmp_path):
@@ -526,9 +562,9 @@ def test_potential_library_inline_filters_and_multi_select_compare(scored, monke
     QApplication.processEvents()
     view = page.data_item_widget
     try:
-        # Architecture/Elements and Tags remain visible at 1120px width.
+        # Empty history and tag columns make room for the version and the selected metric.
         assert not view._view.isColumnHidden(2)
-        assert not view._view.isColumnHidden(6)
+        assert all(view._view.isColumnHidden(col) for col in (3, 4, 5, 6))
 
         # Quick search matches elements directly without needing a redundant element filter control.
         view.quick_search.setText("Pb Te")
@@ -857,6 +893,7 @@ def test_validation_page_drops_extxyz_files_and_folders(scored, tmp_path):
     page.show()
     QApplication.processEvents()
     dropped = []
+    page.referencesDropped.disconnect(page.library_widget.import_dropped_references)
     page.referencesDropped.connect(lambda paths, from_folder: dropped.append((paths, from_folder)))
     try:
         # Single .xyz file drop
@@ -877,11 +914,172 @@ def test_validation_page_drops_extxyz_files_and_folders(scored, tmp_path):
         mime_dir = QMimeData()
         mime_dir.setUrls([QUrl.fromLocalFile(str(folder))])
         drop_dir = QDropEvent(QPointF(200, 200), Qt.DropAction.CopyAction, mime_dir, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
-        page.dropEvent(drop_dir)
+        import threading
+        scans = []
+        discover = data_manager_module._discover_drop
+
+        def scan(*args):
+            scans.append(threading.current_thread() is threading.main_thread())
+            return discover(*args)
+
+        with patch.object(data_manager_module, "_discover_drop", scan):
+            page.dragEnterEvent(QDragEnterEvent(QPoint(1, 1), Qt.CopyAction, mime_dir, Qt.LeftButton, Qt.NoModifier))
+            assert scans == []
+            page.dropEvent(drop_dir)
         assert drop_dir.isAccepted()
-        assert len(dropped) == 1
+        assert _wait_until(lambda: len(dropped) == 1)
+        assert scans == [False]
         assert dropped[0][1] is True
         assert sorted(Path(p).name for p in dropped[0][0]) == ["a.xyz", "b.extxyz"]
     finally:
         page.close()
         page.deleteLater()
+
+
+def test_opening_library_preserves_user_edits_in_legacy_nep_data(tmp_path, monkeypatch):
+    from NepTrainKit.core.dataset.services import ModelService, ProjectService
+    from NepTrainKit.core.validation.library import Library
+
+    library = Library(tmp_path / "existing")
+    monkeypatch.setenv("NEPTRAINKIT_LIBRARY", str(library.root))
+    root = "https://gitlab.com/brucefan1983/nep-data"
+    project = ProjectService(library.database).create_project("NEP-Data", "Catalog nep-data@2026.07.23. " + root)
+    service = ModelService(library.database)
+    model = service.add_version(project.id, "PbTe", "NEP", root + "/-/tree/main/PbTe")
+    service.modify_model(model.id, notes="my result", tags=["recheck"], energy=2.5)
+
+    page = data_manager_module.DataManagerWidget()
+    assert page.open_library()
+    saved, = page.model_service.get_models_by_project_id(None)
+    assert (saved.notes, saved.energy, saved.tags[0].name) == ("my result", 2.5, "recheck")
+    page.deleteLater()
+
+
+def test_show_nep_handoff_requires_the_registered_bytes(scored, monkeypatch):
+    library = scored.service.library
+    monkeypatch.setenv("NEPTRAINKIT_LIBRARY", str(library.root))
+    page = data_manager_module.DataManagerWidget()
+    assert page.open_library()
+    view = page.data_item_widget
+    view.load_models_by_project(None)
+    model = view.model_item_dict[scored.new["id"]]
+    opened = QSignalSpy(page.openModelInShowNepRequested)
+    source = Path(model.source_path)
+    original = source.read_bytes()
+    snapshot = library.object_path(model.content_hash)
+    library.delete_object(model.content_hash)
+    source.write_bytes(original + b"other weights")
+    with patch.object(data_manager_module.MessageManager, "send_info_message"):
+        assert not page.open_model_in_show_nep(model.model_id)
+        assert not snapshot.exists()
+        source.write_bytes(original)
+        assert page.open_model_in_show_nep(model.model_id)
+        assert Path(opened.at(0)[0]) == snapshot and snapshot.read_bytes() == original
+        snapshot.chmod(0o600)
+        snapshot.write_bytes(original + b"corrupt")
+        assert not page.open_model_in_show_nep(model.model_id)
+        assert opened.count() == 1
+    page.deleteLater()
+
+
+def test_advanced_search_keeps_matching_descendants_and_excludes_temporary(tmp_path, monkeypatch):
+    monkeypatch.setenv("NEPTRAINKIT_LIBRARY", str(tmp_path / "library"))
+    page = data_manager_module.DataManagerWidget()
+    assert page.open_library()
+    path = tmp_path / "nep.txt"
+    path.write_text("nep4 2 Fe Co\n")
+    project = page.project_service.create_project("FeCo")
+    parent = page.model_service.add_version(project.id, "parent", "NEP", path)
+    child = page.model_service.add_version(project.id, "child", "NEP", path, parent_id=parent.id)
+    path.write_text("nep4 2 Fe Co\ntemporary")
+    page.library_widget.service().capture_model(path, temporary=True)
+    page._refresh_projects()
+    view = page.data_item_widget
+    view.on_search({"elements_all": ["Fe", "Co"]})
+    assert list(view.model_item_dict) == [parent.id, child.id]
+    assert view.model_item_dict[parent.id].children[0].model_id == child.id
+    assert not view.filter_summary.isHidden() and "Fe" in view.filter_caption.text()
+    view.clear_filters_button.click()
+    assert view.search_params is None
+    page.deleteLater()
+
+
+def test_filter_summary_counts_and_actions_track_visible_selection(tmp_path, monkeypatch):
+    from PySide6.QtCore import QItemSelectionModel
+
+    monkeypatch.setenv("NEPTRAINKIT_LIBRARY", str(tmp_path / "library"))
+    page = data_manager_module.DataManagerWidget()
+    page.resize(1220, 680)
+    page.show()
+    project = page.project_service.create_project("Demo")
+    for name in ("alpha", "beta", "gamma"):
+        page.model_service.add_version(project.id, name, "NEP", "/missing", tags=[name], force=0.0)
+    page._refresh_projects()
+    view = page.data_item_widget
+    assert not view._view.isColumnHidden(4) and not view._view.isColumnHidden(6)
+    assert view._view.isColumnHidden(3) and view._view.isColumnHidden(5)
+    updates = QSignalSpy(page.statusSummaryChanged)
+    view._view.setCurrentIndex(view._model.index(0, 1))
+    # Ctrl-deselecting the focused row keeps the keyboard cursor on that row.
+    selection = view._view.selectionModel()
+    selection.select(view._model.index(1, 1), QItemSelectionModel.Select | QItemSelectionModel.Rows)
+    selection.select(view._model.index(0, 1), QItemSelectionModel.Deselect | QItemSelectionModel.Rows)
+    assert view._selected_model_id() == view.selected_model_ids()[0] == view._model.index(1, 0).data()
+    selection.clearSelection()
+    assert view._selected_model_id() is None
+    view._view.selectAll()
+    assert page.status_summary_snapshot()["selected"] == 3
+    view.tag_filter.setCurrentIndex(view.tag_filter.findData("gamma"))
+    assert page.status_summary_snapshot()["selected"] == 1
+    assert view.compare_selected_button.isHidden() and view.batch_actions_button.isHidden()
+    assert view.detail_title.text() == "gamma"
+    page.resize(825, 680)
+    QApplication.processEvents()
+    assert view.tag_filter.isHidden() and not view.filter_summary.isHidden()
+    assert "gamma" in view.filter_caption.text()
+    view.clear_filters_button.click()
+    assert page.status_summary_snapshot()["visible"] == 3
+    assert len(view.selected_model_ids()) == 1
+    view.current_id = view.selected_model_ids()[0]
+    view.set_suite_results([], [])
+    view.comparing_only_button.setChecked(True)
+    assert page.status_summary_snapshot()["visible"] == 1
+    view.current_id = None
+    view.set_suite_results([], [])
+    assert not view.comparing_only_button.isChecked()
+    assert page.status_summary_snapshot()["visible"] == 3
+    assert updates.count() > 0
+    page.close()
+    page.deleteLater()
+
+
+def test_reference_folder_picker_discovers_sources_in_batch_worker(scored, tmp_path, monkeypatch):
+    import threading
+    from NepTrainKit.ui.views import validation_controller
+    from NepTrainKit.ui.widgets import reference_batch
+
+    root = tmp_path / "experiments"
+    for subdir in ("nested", ".hidden"):
+        folder = root / subdir
+        folder.mkdir(parents=True)
+        (folder / "frames.EXTXYZ").write_text("invalid dataset")
+    page = data_manager_module.ValidationPage(service=scored.service)
+    monkeypatch.setattr(validation_controller, "run_native_file_dialog", lambda *args: str(root))
+    discover = reference_batch.reference_files_in_folder
+    scans = []
+
+    def scan(*args):
+        scans.append(threading.current_thread() is threading.main_thread())
+        return discover(*args)
+
+    def preview(dialog):
+        assert _wait_until(lambda: dialog.task is None)
+        assert [Path(row["path"]) for row in dialog.rows] == [root / "nested" / "frames.EXTXYZ"]
+        assert dialog.suite.text() == root.name
+        return False
+
+    monkeypatch.setattr(reference_batch, "reference_files_in_folder", scan)
+    monkeypatch.setattr(reference_batch.ReferenceBatchDialog, "exec", preview)
+    page.library_widget.import_reference_batch(folder=True)
+    assert scans == [False]
+    page.deleteLater()

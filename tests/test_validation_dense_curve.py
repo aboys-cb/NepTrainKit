@@ -135,3 +135,92 @@ def test_dense_plan_rejects_strictly_antiparallel_spins():
     )
     assert plan is None
     assert "antiparallel" in reason.lower()
+
+
+def test_slab_wraps_only_periodic_directions_and_requires_matching_anchors():
+    frames = [Atoms("Fe", positions=[p], cell=[10] * 3, pbc=[True, True, False])
+              for p in ([9, 0, 1], [1, 0, 9])]
+    for idx, a in enumerate(frames):
+        a.info["coord"] = float(idx)
+        a.calc = SinglePointCalculator(a, energy=-10.0 - 0.1 * idx)
+    spec = {"mode": "scan", "x_field": "coord", "quantity": "energy"}
+    benchmark = {"id": "slab", "protocol": "response",
+                 "summary": ReferenceResponseProtocol(spec).summarize_reference(frames)}
+    plan, reason = build_dense_scan_plan(benchmark, frames, target_points=13)
+    assert not reason
+    assert plan.branches[0].frames[6].positions[0] == pytest.approx([10, 0, 5])
+    frames[1].pbc = True
+    assert "periodic" in build_dense_scan_plan(benchmark, frames)[1]
+    frames[1].pbc = frames[0].pbc
+    for i, fr in enumerate(frames):
+        fr.arrays["id"] = np.array([i])
+    assert "ordering" in build_dense_scan_plan(benchmark, frames)[1]
+
+
+def test_dense_prediction_failures_stay_visible_per_model(make_service, tmp_path):
+    from test_validation_ui import _capture
+    service = make_service()
+    eos = _import(service, tmp_path, eos_frames(), "eos")
+    model = _capture(service, tmp_path, "broken")
+    service.predictor_factory = lambda *_: SimpleNamespace(
+        predict=lambda _: SimpleNamespace(energy=[np.nan])
+    )
+    curves, error = evaluate_dense_scan(service, [model["id"]], eos)
+    assert not curves and "Invalid predicted energies" in error
+
+
+def test_dense_worker_switches_to_latest_visible_item_and_can_retry(make_service, tmp_path, monkeypatch):
+    import threading
+    from PySide6.QtWidgets import QApplication
+    from NepTrainKit.ui.views import validation_workspace as workspace
+    from test_validation_ui import _capture, _wait_until
+
+    service = make_service()
+    model = _capture(service, tmp_path, "model")
+    make_service(**{model["content_hash"]: (1.10, 0.0)})
+    items = [_import(service, tmp_path, eos_frames(points=n), f"eos{n}") for n in (7, 9)]
+    first, last = [item["id"] for item in items]
+    suite = service.create_suite("PbTe", [first, last])
+    service.run_suite(model["id"], suite["id"])
+    service.predictor_factory = lambda *_: SimpleNamespace(
+        predict=lambda frames: SimpleNamespace(energy=[a.get_volume() for a in frames])
+    )
+    widget = workspace.ValidationWorkspace(service=service)
+    calls, messages = [], []
+    release = threading.Event()
+
+    def evaluate(service, ids, benchmark):
+        calls.append((benchmark["id"], threading.current_thread()))
+        if len(calls) == 1:
+            release.wait(5)
+            return {}, "obsolete"
+        if len(calls) == 2:
+            return {}, "failed predictor"
+        return evaluate_dense_scan(service, ids, benchmark)
+
+    monkeypatch.setattr(workspace, "evaluate_dense_scan", evaluate)
+    monkeypatch.setattr(workspace.MessageManager, "send_info_message", messages.append)
+    try:
+        widget.open_scorecard(suite["id"], model["id"])
+        widget.show()
+        widget.open_item(first)
+        QApplication.processEvents()
+        widget.dense_curve_button.click()
+        assert _wait_until(lambda: bool(calls))
+        assert not widget.detail.dense_curve_enabled
+        widget.open_item(last)
+        QApplication.processEvents()
+        release.set()
+        assert _wait_until(lambda: widget._dense_task is None)
+        assert [item for item, _ in calls] == [first, last]
+        assert all(thread is not threading.main_thread() for _, thread in calls)
+        assert len(messages) == 1 and "failed predictor" in messages[0]
+        assert not widget.dense_curve_button.isChecked()
+        widget.dense_curve_button.click()
+        assert _wait_until(lambda: widget._dense_task is None)
+        assert widget.detail.dense_curve_enabled
+        assert set(widget.detail.dense_curves) == {last}
+    finally:
+        release.set()
+        widget.close()
+        widget.deleteLater()

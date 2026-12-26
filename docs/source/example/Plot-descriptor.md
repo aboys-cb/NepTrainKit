@@ -10,7 +10,7 @@
 在 `NEP 数据集查看` 中打开包含这些结构的数据，然后对每一类结构重复：
 
 1. 选中这一类结构：可以用工具栏 <img src="../_static/image/generated/show_nep_icons/pen.svg" alt="鼠标选择" width="24" height="24" /> `鼠标选择` 在描述符图上圈选，也可以用筛选栏按 `Config_type` 选中。
-2. 点击工具栏 <img src="../_static/image/generated/show_nep_icons/export.svg" alt="导出结构描述符" width="24" height="24" /> `导出结构描述符`。
+2. 点击窗口顶部 `保存` 旁的下拉箭头，选择 `导出所选结构描述符（N）…`，核对括号里的结构数。
 3. 选择保存路径，例如 `cubic_descriptor.out`。
 
 导出文件只包含**当前选中**的结构。每行对应一个结构：前两列是描述符图上的两个坐标；

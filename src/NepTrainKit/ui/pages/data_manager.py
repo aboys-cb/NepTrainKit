@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import sqlite3
 
-from PySide6.QtCore import QCoreApplication, QEasingCurve, Qt, QVariantAnimation, Signal
+from PySide6.QtCore import QCoreApplication, QEasingCurve, Qt, QVariantAnimation, Signal, Slot
 from PySide6.QtWidgets import QApplication, QDialog, QFrame, QLabel, QSplitter, QVBoxLayout, QWidget
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -17,59 +17,41 @@ from NepTrainKit.core.dataset.services import (
     ModelService,
     ProjectService,
     TagService,
-    prune_legacy_nep_data_project,
 )
 from NepTrainKit.core.validation.library import get_library
 from NepTrainKit.core.validation.service import ValidationService, find_model_files
 from NepTrainKit.ui.messages import translate_runtime_message
+from NepTrainKit.ui.threads import BackgroundTask
 from NepTrainKit.ui.views import ModelItemWidget, ProjectWidget
 from NepTrainKit.ui.views.validation_workspace import ValidationWorkspace
+from NepTrainKit.ui.widgets.reference_batch import reference_files_in_folder
 from NepTrainKit.ui.widgets.validation_dialogs import ImportModelDialog
 
 
-def _dropped_models(mime_data):
+def _local_drop_paths(mime_data):
     if not mime_data.hasUrls():
         return []
-    return list(
-        dict.fromkeys(
-            model
-            for url in mime_data.urls()
-            if url.isLocalFile()
-            for model in find_model_files(url.toLocalFile())
-        )
-    )
+    return list(dict.fromkeys(Path(url.toLocalFile()) for url in mime_data.urls()
+                              if url.isLocalFile() and url.toLocalFile()))
 
 
-def _dropped_reference_files(mime_data) -> tuple[list[Path], bool]:
-    if not mime_data.hasUrls():
-        return [], False
-    paths: list[Path] = []
-    seen: set[Path] = set()
+def _discover_drop(paths, include_references, stopped=lambda: False):
+    """Work only on copied paths. Never pass the native drag event to a worker."""
+    models, refs = [], []
     from_folder = False
-    for url in mime_data.urls():
-        if not url.isLocalFile():
+    for target in paths:
+        if stopped():
+            break
+        models.extend(find_model_files(target))
+        if not include_references:
             continue
-        target = Path(url.toLocalFile())
-        if target.is_file() and target.suffix.lower() in (".xyz", ".extxyz"):
-            resolved = target.resolve()
-            if resolved not in seen:
-                seen.add(resolved)
-                paths.append(resolved)
-        elif target.is_dir():
-            found = sorted(
-                p.resolve()
-                for p in target.rglob("*")
-                if p.is_file()
-                and p.suffix.lower() in (".xyz", ".extxyz")
-                and not any(part.startswith(".") for part in p.relative_to(target).parts)
-            )
-            if found:
-                from_folder = True
-                for item in found:
-                    if item not in seen:
-                        seen.add(item)
-                        paths.append(item)
-    return paths, from_folder
+        if target.is_dir():
+            found = reference_files_in_folder(target, stopped)
+            from_folder |= bool(found)
+            refs.extend(found)
+        elif target.suffix.lower() in (".xyz", ".extxyz") and target.is_file():
+            refs.append(target.resolve())
+    return list(dict.fromkeys(models)), list(dict.fromkeys(refs)), from_folder
 
 
 class _SlidingSidebarContainer(QWidget):
@@ -110,6 +92,9 @@ class _SlidingSidebarContainer(QWidget):
 
 class _ModelDropPage(QWidget):
     modelsDropped = Signal(list)
+    statusSummaryChanged = Signal()
+    _scan_task = None
+    _accept_references = False
 
     def add_library_error_label(self):
         self.library_error = QLabel(self)
@@ -129,21 +114,131 @@ class _ModelDropPage(QWidget):
         if self.acceptDrops() != (not has_error):
             self.setAcceptDrops(not has_error)
 
+    def _init_drop_overlay(self, name, prompt):
+        self.drop_overlay = QFrame(self)
+        self.drop_overlay.setObjectName(name)
+        self.drop_overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.drop_overlay.setStyleSheet(
+            f"#{name} {{"
+            f" background: rgba(15, 118, 110, 0.08);"
+            f" border: 2px dashed {palette.ACCENT};"
+            f" border-radius: 12px;"
+            f"}}"
+        )
+        overlay_layout = QVBoxLayout(self.drop_overlay)
+        overlay_layout.setContentsMargins(24, 24, 24, 24)
+        self._drop_prompt = prompt
+        self._drop_overlay_label = QLabel(prompt, self.drop_overlay)
+        self._drop_overlay_label.setWordWrap(True)
+        self._drop_overlay_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._drop_overlay_label.setStyleSheet(
+            f"background: white; color: {palette.ACCENT_PRESSED};"
+            f" border: 1px solid {palette.ACCENT_BORDER}; border-radius: 10px;"
+            f" padding: 12px 22px; font-size: 14px; font-weight: 600;"
+        )
+        overlay_layout.addStretch(1)
+        overlay_layout.addWidget(self._drop_overlay_label, 0, Qt.AlignmentFlag.AlignCenter)
+        overlay_layout.addStretch(1)
+        self.drop_overlay.hide()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        overlay = getattr(self, "drop_overlay", None)
+        if overlay is not None:
+            overlay.setGeometry(self.rect().adjusted(10, 10, -10, -10))
+
     def dragEnterEvent(self, event):
-        """Accept TXT files or folders containing recognisable NEP model headers."""
-        if _dropped_models(event.mimeData()):
-            event.acceptProposedAction()
-        else:
+        paths = _local_drop_paths(event.mimeData())
+        if self._scan_task is not None or not paths:
             event.ignore()
+            return
+        if any(path.is_dir() for path in paths):
+            text = self._drop_prompt
+        else:
+            models, refs, _ = _discover_drop(paths, self._accept_references)
+            if not models and not refs:
+                event.ignore()
+                return
+            text = self._drop_prompt
+            if self._accept_references:
+                if refs and models:
+                    text = self.tr("Drop to add NEP models and import EXTXYZ validation datasets")
+                elif refs:
+                    text = self.tr("Drop EXTXYZ files or folders to import for validation (auto-detected)")
+                else:
+                    text = self.tr("Drop NEP model files to add for comparison")
+        event.acceptProposedAction()
+        self._show_drop_overlay(text)
+
+    def _show_drop_overlay(self, text):
+        self._drop_overlay_label.setText(text)
+        self.drop_overlay.setGeometry(self.rect().adjusted(10, 10, -10, -10))
+        self.drop_overlay.show()
+        self.drop_overlay.raise_()
+
+    def dragLeaveEvent(self, event):
+        if self._scan_task is None:
+            self.drop_overlay.hide()
+        super().dragLeaveEvent(event)
 
     def dropEvent(self, event):
-        """Route recognised models to the active page after the native drop."""
-        paths = _dropped_models(event.mimeData())
-        if not paths:
+        if self._scan_task is not None:
+            event.ignore()
+            return
+        self.drop_overlay.hide()
+        paths = _local_drop_paths(event.mimeData())
+        if any(path.is_dir() for path in paths):
+            event.acceptProposedAction()
+            self._scan_folders(paths)
+            return
+        models, refs, _ = _discover_drop(paths, self._accept_references)
+        if not models and not refs:
             event.ignore()
             return
         event.acceptProposedAction()
-        self.modelsDropped.emit(paths)
+        self._dispatch_drop(models, refs, False)
+
+    def _dispatch_drop(self, models, refs, from_folder):
+        if models:
+            self.modelsDropped.emit(models)
+        if refs:
+            self.referencesDropped.emit([str(path) for path in refs], from_folder)
+
+    def _scan_folders(self, paths):
+        if self._scan_task is not None:
+            return
+        task = BackgroundTask(QApplication.instance(), show_tip=False, auto_delete=True)
+        self._scan_task = task
+        self._show_drop_overlay(self.tr("Scanning folders…"))
+        self.statusSummaryChanged.emit()
+        task.finished.connect(self._finish_folder_scan)
+        self.destroyed.connect(task.stop_work)
+        task.start_work(_discover_drop, paths, self._accept_references, task.isInterruptionRequested)
+
+    @Slot()
+    def _finish_folder_scan(self):
+        task = self.sender()
+        if task is not self._scan_task:
+            return
+        self._scan_task = None
+        self.drop_overlay.hide()
+        self.statusSummaryChanged.emit()
+        if task.outcome == "failed":
+            MessageManager.send_error_message(translate_runtime_message(task.error_message))
+        elif task.outcome == "succeeded":
+            models, refs, from_folder = task.result
+            if models or refs:
+                self._dispatch_drop(models, refs, from_folder)
+            else:
+                MessageManager.send_info_message(self.tr("No supported files found in the selected folders."))
+
+    def hideEvent(self, event):
+        if self._scan_task is not None:
+            self._scan_task.stop_work()
+            self._scan_task = None
+            self.drop_overlay.hide()
+            self.statusSummaryChanged.emit()
+        super().hideEvent(event)
 
 
 def _library_open_error_message(error) -> str:
@@ -164,6 +259,7 @@ class ValidationPage(_ModelDropPage):
     inspectStructuresRequested = Signal(list, str)
     sendToMakeDatasetRequested = Signal(list, str)
     referencesDropped = Signal(list, bool)
+    _accept_references = True
 
     def __init__(self, parent=None, service: ValidationService | None = None):
         super().__init__(parent)
@@ -183,7 +279,7 @@ class ValidationPage(_ModelDropPage):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.library_widget)
         self.add_library_error_label()
-        self._init_drop_overlay()
+        self._init_drop_overlay("validationDropOverlay", self.tr("Drop EXTXYZ datasets or NEP model files here"))
         self.library_widget.toolbarContextChanged.connect(self.toolbarActionsChanged)
         self.library_widget.scorecardChanged.connect(self.scorecardChanged)
         self.library_widget.samplingWorkflowRequested.connect(self.samplingWorkflowRequested)
@@ -205,85 +301,6 @@ class ValidationPage(_ModelDropPage):
             self.library_widget.save_plan_action,
         ):
             action.changed.connect(self.toolbarActionsChanged)
-
-    def _init_drop_overlay(self) -> None:
-        self.drop_overlay = QFrame(self)
-        self.drop_overlay.setObjectName("validationDropOverlay")
-        self.drop_overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.drop_overlay.setStyleSheet(
-            f"#validationDropOverlay {{"
-            f" background: rgba(15, 118, 110, 0.08);"
-            f" border: 2px dashed {palette.ACCENT};"
-            f" border-radius: 12px;"
-            f"}}"
-        )
-        overlay_layout = QVBoxLayout(self.drop_overlay)
-        overlay_layout.setContentsMargins(24, 24, 24, 24)
-        self._drop_overlay_label = QLabel(
-            self.tr("Drop EXTXYZ datasets or NEP model files here"), self.drop_overlay
-        )
-        self._drop_overlay_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._drop_overlay_label.setStyleSheet(
-            f"background: white; color: {palette.ACCENT_PRESSED};"
-            f" border: 1px solid {palette.ACCENT_BORDER}; border-radius: 10px;"
-            f" padding: 12px 22px; font-size: 14px; font-weight: 600;"
-        )
-        overlay_layout.addStretch(1)
-        overlay_layout.addWidget(self._drop_overlay_label, 0, Qt.AlignmentFlag.AlignCenter)
-        overlay_layout.addStretch(1)
-        self.drop_overlay.hide()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        overlay = getattr(self, "drop_overlay", None)
-        if overlay is not None:
-            overlay.setGeometry(self.rect().adjusted(10, 10, -10, -10))
-
-    def dragEnterEvent(self, event):
-        models = _dropped_models(event.mimeData())
-        refs, _ = _dropped_reference_files(event.mimeData())
-        if models or refs:
-            event.acceptProposedAction()
-            overlay = getattr(self, "drop_overlay", None)
-            if overlay is not None:
-                if models and refs:
-                    self._drop_overlay_label.setText(
-                        self.tr("Drop to add NEP models and import EXTXYZ validation datasets")
-                    )
-                elif refs:
-                    self._drop_overlay_label.setText(
-                        self.tr("Drop EXTXYZ files or folders to import for validation (auto-detected)")
-                    )
-                else:
-                    self._drop_overlay_label.setText(
-                        self.tr("Drop NEP model files to add for comparison")
-                    )
-                overlay.setGeometry(self.rect().adjusted(10, 10, -10, -10))
-                overlay.show()
-                overlay.raise_()
-        else:
-            event.ignore()
-
-    def dragLeaveEvent(self, event):
-        overlay = getattr(self, "drop_overlay", None)
-        if overlay is not None:
-            overlay.hide()
-        super().dragLeaveEvent(event)
-
-    def dropEvent(self, event):
-        overlay = getattr(self, "drop_overlay", None)
-        if overlay is not None:
-            overlay.hide()
-        models = _dropped_models(event.mimeData())
-        refs, from_folder = _dropped_reference_files(event.mimeData())
-        if not models and not refs:
-            event.ignore()
-            return
-        event.acceptProposedAction()
-        if models:
-            self.modelsDropped.emit(models)
-        if refs:
-            self.referencesDropped.emit([str(p) for p in refs], from_folder)
 
     def open_library(self) -> bool:
         """Verify the shared model library is readable before showing the workbench."""
@@ -510,6 +527,18 @@ class DataManagerWidget(_ModelDropPage):
         if validation_page is not None:
             self.bind_validation_page(validation_page)
 
+    def status_summary_snapshot(self) -> dict[str, object]:
+        """Read the displayed scope and counts without opening either library page."""
+        view = self.data_item_widget
+        return {
+            "project": view.project_filter.currentText() or self.tr("All projects"),
+            "suite": view.suite_filter.currentText() if view.suite_filter.currentData() is not None else "",
+            "total": len(view.model_item_dict),
+            "visible": view.visible_count,
+            "selected": view.selected_count,
+            "scanning": self._scan_task is not None,
+        }
+
     def bind_validation_page(self, page: ValidationPage) -> None:
         """Connect this registry to an independent peer ``ValidationPage``."""
         if self._validation_page is page:
@@ -546,6 +575,9 @@ class DataManagerWidget(_ModelDropPage):
         return self.validation_page.library_widget
 
     def import_model_path(self, path):
+        if Path(path).is_dir():
+            self._scan_folders([Path(path)])
+            return
         paths = find_model_files(path)
         if not paths:
             MessageManager.send_error_message(
@@ -619,7 +651,6 @@ class DataManagerWidget(_ModelDropPage):
         try:
             database = get_library().database
             if self._db is not database:
-                prune_legacy_nep_data_project(database)
                 model_service = ModelService(database)
                 project_service = ProjectService(database)
                 self._db = database
@@ -766,9 +797,12 @@ class DataManagerWidget(_ModelDropPage):
         resolved = self.data_item_widget._resolve_model_open_path(model)
         if resolved is None:
             MessageManager.send_info_message(
+                self.tr("The saved snapshot is missing or damaged. Locate the original weights or import a new version.")
+                if model and model.content_hash else
                 self.tr("No readable local model file or library snapshot is available for this version.")
             )
             return False
+        self.data_item_widget._refresh_detail_card()
         self.openModelInShowNepRequested.emit(resolved, model)
         return True
 
@@ -991,6 +1025,7 @@ class DataManagerWidget(_ModelDropPage):
         view.project_filter.currentIndexChanged.connect(lambda _: self._select_project(
             self.project_widget.project_item_dict.get(view.project_filter.currentData())))
         view.suite_filter.currentIndexChanged.connect(self._update_suite_summary)
+        view.statusSummaryChanged.connect(self.statusSummaryChanged)
         view.manageProjectsRequested.connect(self.toggle_project_sidebar)
         view.open_validation.clicked.connect(self._open_registry_suite)
         view.roleRequested.connect(self._set_registry_role)
@@ -1008,60 +1043,9 @@ class DataManagerWidget(_ModelDropPage):
         self.content_splitter.setStretchFactor(0, 0)
         self.content_splitter.setStretchFactor(1, 1)
         self.gridLayout.addWidget(self.content_splitter)
-        self._init_drop_overlay()
+        self._init_drop_overlay("potentialDropOverlay", self.tr("Drop NEP model files or folders here to import"))
         self.data_item_widget.modelsChanged.connect(self._on_local_registry_changed)
         self.project_widget.projectsChanged.connect(self._on_local_registry_changed)
-
-    def _init_drop_overlay(self) -> None:
-        self.drop_overlay = QFrame(self)
-        self.drop_overlay.setObjectName("potentialDropOverlay")
-        self.drop_overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.drop_overlay.setStyleSheet(
-            f"#potentialDropOverlay {{"
-            f" background: rgba(15, 118, 110, 0.08);"
-            f" border: 2px dashed {palette.ACCENT};"
-            f" border-radius: 12px;"
-            f"}}"
-        )
-        overlay_layout = QVBoxLayout(self.drop_overlay)
-        overlay_layout.setContentsMargins(24, 24, 24, 24)
-        pill = QLabel(self.tr("Drop NEP model files or folders here to import"), self.drop_overlay)
-        pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        pill.setStyleSheet(
-            f"background: white; color: {palette.ACCENT_PRESSED};"
-            f" border: 1px solid {palette.ACCENT_BORDER}; border-radius: 10px;"
-            f" padding: 12px 22px; font-size: 14px; font-weight: 600;"
-        )
-        overlay_layout.addStretch(1)
-        overlay_layout.addWidget(pill, 0, Qt.AlignmentFlag.AlignCenter)
-        overlay_layout.addStretch(1)
-        self.drop_overlay.hide()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        overlay = getattr(self, "drop_overlay", None)
-        if overlay is not None:
-            overlay.setGeometry(self.rect().adjusted(10, 10, -10, -10))
-
-    def dragEnterEvent(self, event):
-        super().dragEnterEvent(event)
-        overlay = getattr(self, "drop_overlay", None)
-        if overlay is not None and event.isAccepted():
-            overlay.setGeometry(self.rect().adjusted(10, 10, -10, -10))
-            overlay.show()
-            overlay.raise_()
-
-    def dragLeaveEvent(self, event):
-        overlay = getattr(self, "drop_overlay", None)
-        if overlay is not None:
-            overlay.hide()
-        super().dragLeaveEvent(event)
-
-    def dropEvent(self, event):
-        overlay = getattr(self, "drop_overlay", None)
-        if overlay is not None:
-            overlay.hide()
-        _ModelDropPage.dropEvent(self, event)
 
     def _hide_project_sidebar(self) -> None:
         self.set_project_sidebar_open(False)

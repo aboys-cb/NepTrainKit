@@ -70,13 +70,14 @@ from NepTrainKit import palette
 from NepTrainKit.config import Config
 from NepTrainKit.core import MessageManager
 from NepTrainKit.core.validation import ValidationService
-from NepTrainKit.core.validation.dense_curve import build_dense_scan_plan, evaluate_dense_scan
+from NepTrainKit.core.validation.dense_curve import evaluate_dense_scan
 from NepTrainKit.core.validation.protocols import headline_metrics_for_set, protocol_for_set
+from NepTrainKit.core.validation.scorecard import item_verdict
 from NepTrainKit.core.validation.service import ModelDraft, parse_model_header
 from NepTrainKit.ui.messages import translate_runtime_message
 from NepTrainKit.ui.threads import BackgroundTask
 from NepTrainKit.ui.views.validation_controller import ValidationController
-from NepTrainKit.ui.views.validation_detail_panel import RunDetailPanel, format_metric
+from NepTrainKit.ui.views.validation_detail_panel import RunDetailPanel, compact_metric_label, format_metric
 from NepTrainKit.ui.views.validation_state import (
     StateSelectorProxy,
     StateToggleProxy,
@@ -726,6 +727,7 @@ class ValidationWorkspace(QWidget):
     """Navigation never mutates the independent set of checked run targets."""
 
     scorecardChanged = Signal()
+    statusSummaryChanged = Signal()
     toolbarContextChanged = Signal()
     samplingWorkflowRequested = Signal(object)
     inspectStructuresRequested = Signal(list, str)
@@ -737,6 +739,7 @@ class ValidationWorkspace(QWidget):
         self._color_rows = None
         self._workspace_suite = None
         self._items = []
+        self._job_status = {}
         self._topics = []
         self._detail_dirty = True
         self._curves_suspended = False
@@ -752,9 +755,9 @@ class ValidationWorkspace(QWidget):
         self._nav_row_for_id: dict[str, int] = {}
         self._item_row_for_id: dict[str, int] = {}
         self._dense_task = None
-        self._dense_request_id = 0
+        self._dense_task_key = None
+        self._dense_display_key = None
         self._dense_cache: dict[tuple, dict] = {}
-        self._dense_eligible_cache: dict[str, tuple[bool, str]] = {}
 
         self._state = ValidationWorkspaceState()
         self._controller = ValidationController(self, self._state, service=service)
@@ -866,10 +869,9 @@ class ValidationWorkspace(QWidget):
         self.dense_curve_button.setFixedHeight(28)
         self.dense_curve_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.dense_curve_button.setStyleSheet(toolbar_pill_style)
-        self.dense_curve_button.setToolTip(
-            self.tr("Interpolate intermediate structures along this 1D scan and draw smooth model trend lines (display only; metrics stay on DFT points)")
-        )
-        self.dense_curve_button.toggled.connect(self._on_dense_curve_toggled)
+        self._dense_hint = self.tr("Points are reference and model values. The interpolated line is for display only and does not affect scores.")
+        self.dense_curve_button.setToolTip(self._dense_hint)
+        self.dense_curve_button.toggled.connect(self._ensure_dense_curves)
         self.dense_curve_button.hide()
         tools.addWidget(self.dense_curve_button)
         self.eos_layout = QPushButton(self.tr("Overlay groups"), self.chart_tools)
@@ -1242,6 +1244,9 @@ class ValidationWorkspace(QWidget):
         body.addWidget(self.pages, 1)
         self.page_widgets = {}
         self.item_table = ComparisonTable(self)
+        self._overview_viewport = self.item_table.viewport()
+        self._overview_viewport.installEventFilter(self)
+        self.item_table.setHorizontalScrollMode(TableWidget.ScrollMode.ScrollPerPixel)
         self.item_table.setHorizontalHeader(_OverviewHeaderView(self.item_table))
         self._overview_check_delegate = _OverviewCheckDelegate(self.item_table)
         self.item_table.setColumnCount(7)
@@ -1276,16 +1281,22 @@ class ValidationWorkspace(QWidget):
         font.setPixelSize(13)
         font.setBold(True)
         self.matrix_title.setFont(font)
-        matrix_header = QHBoxLayout()
-        matrix_header.setSpacing(10)
+        matrix_header = FlowLayout(spacing=8)
+        self.matrix_title.setFixedHeight(28)
         matrix_header.addWidget(self.matrix_title)
+        self.job_summary = CaptionLabel(matrix_card)
+        self.job_summary.setFixedHeight(28)
+        self.job_summary.setStyleSheet(f"color:{palette.TEXT_SECONDARY};")
+        matrix_header.addWidget(self.job_summary)
+        self.run_pending_button = PushButton(FluentIcon.PLAY, self.tr("Run pending ({count})").format(count=0), matrix_card)
+        self.run_pending_button.setFixedHeight(28)
+        self.run_pending_button.clicked.connect(self._run_pending)
+        matrix_header.addWidget(self.run_pending_button)
 
         self.verdict_strip = QFrame(matrix_card)
         self.verdict_strip.setObjectName("overviewVerdictStrip")
         self.verdict_strip.setStyleSheet("#overviewVerdictStrip { background: transparent; border: none; }")
-        verdict_row = QHBoxLayout(self.verdict_strip)
-        verdict_row.setContentsMargins(0, 0, 0, 0)
-        verdict_row.setSpacing(6)
+        verdict_row = FlowLayout(self.verdict_strip, spacing=6)
         self._overview_verdict_pills = self._create_verdict_pills(self.verdict_strip, verdict_row)
         self.verdict_eval_pill = self._overview_verdict_pills["eval"]
         self.verdict_better_pill = self._overview_verdict_pills["better"]
@@ -1293,10 +1304,9 @@ class ValidationWorkspace(QWidget):
         self.verdict_same_pill = self._overview_verdict_pills["same"]
         self.verdict_pending_pill = self._overview_verdict_pills["pending"]
         self.verdict_strip.hide()
-        matrix_header.addWidget(self.verdict_strip)
-        matrix_header.addStretch(1)
 
         self.table_metric = ComboBox(matrix_card)
+        self.table_metric.setFixedHeight(28)
         self.table_metric.setAccessibleName(self.tr("Comparison metric"))
         self.table_metric.currentIndexChanged.connect(self._render_workspace)
         matrix_header.addWidget(self.table_metric)
@@ -1304,12 +1314,14 @@ class ValidationWorkspace(QWidget):
             FluentIcon.ADD, self.tr("Add benchmark / diagnostic"), matrix_card
         )
         self.add_benchmark_button.setMenu(self.add_benchmark_menu)
+        self.add_benchmark_button.setFixedHeight(28)
         self.add_benchmark_button.setToolTip(
             self.tr("Add a reference benchmark, error comparison, diagnostic, or sharing package")
         )
         self.add_benchmark_button.setAccessibleName(self.tr("Add benchmark / diagnostic"))
         matrix_header.addWidget(self.add_benchmark_button)
         matrix_layout.addLayout(matrix_header)
+        matrix_layout.addWidget(self.verdict_strip)
 
         matrix_layout.addWidget(self.item_table, 1)
 
@@ -1402,12 +1414,9 @@ class ValidationWorkspace(QWidget):
         self.gallery_verdict_strip = QFrame(self.gallery_page)
         self.gallery_verdict_strip.setObjectName("galleryVerdictStrip")
         self.gallery_verdict_strip.setStyleSheet("#galleryVerdictStrip { background: transparent; border: none; }")
-        gverdict_row = QHBoxLayout(self.gallery_verdict_strip)
-        gverdict_row.setContentsMargins(0, 0, 0, 0)
-        gverdict_row.setSpacing(6)
+        gverdict_row = FlowLayout(self.gallery_verdict_strip, spacing=6)
         self._gallery_verdict_pills = self._create_verdict_pills(self.gallery_verdict_strip, gverdict_row)
         self.gallery_verdict_strip.hide()
-        gallery_header.addWidget(self.gallery_verdict_strip)
         gallery_header.addStretch(1)
         self.gallery_hint = CaptionLabel(self.tr("Click any plot for interactive details"), self.gallery_page)
         self.gallery_hint.setMinimumWidth(0)
@@ -1421,6 +1430,7 @@ class ValidationWorkspace(QWidget):
         self.gallery_show_all_button.hide()
         gallery_header.addWidget(self.gallery_show_all_button)
         gallery_layout.addLayout(gallery_header)
+        gallery_layout.addWidget(self.gallery_verdict_strip)
         self.gallery = ValidationGallery(self._plot_thumbnail, self.gallery_page)
         self.gallery.itemOpened.connect(self._open_item_from_gallery)
         gallery_layout.addWidget(self.gallery, 1)
@@ -1745,13 +1755,11 @@ class ValidationWorkspace(QWidget):
         benchmark = next((i for i in self._items if i["id"] == set_id), None)
         if benchmark is None:
             return
-        models = self.selected_model_ids() or self.comparison_curve_ids()
+        models = self.comparison_curve_ids()
         if not models:
             self._open_role_dialog()
             return
-        jobs = self._pending_jobs_for([benchmark])
-        if not jobs:
-            jobs = self.run_jobs(model_ids=models, benchmarks=[benchmark])
+        jobs = [job for job in self._visible_pending() if job[1] == set_id]
         if jobs:
             self._run_validation(jobs=jobs)
 
@@ -1784,27 +1792,86 @@ class ValidationWorkspace(QWidget):
 
     # -- workspace UI & presentation ------------------------------------------
 
+    def status_summary_snapshot(self) -> dict[str, object]:
+        """All compatible jobs in this suite, independent of filters and checked rows."""
+        running = self._run_task is not None
+        return {
+            "suite_name": self.suite_combo.currentText(),
+            "models": len(self.cards),
+            "items": len(self._items),
+            "completed": sum(s == "succeeded" for s in self._job_status.values()),
+            "total": len(self._job_status),
+            "pending": sum(s in ("missing", "failed") for s in self._job_status.values()),
+            "running": running,
+            "run_done": len(self._run_records) if running else 0,
+            "run_total": self._run_total if running else 0,
+        }
+
+    def _visible_pending(self):
+        visible = self._item_row_for_id
+        return [job for job, status in self._job_status.items()
+                if job[1] in visible and status in ("missing", "failed")]
+
+    def _run_pending(self):
+        jobs = self._visible_pending()
+        if jobs and self._run_task is None:
+            self._run_validation(jobs=jobs)
+
     def _update_header(self, baseline):
         suite_name = self.suite_combo.currentText() or self.tr("Model validation")
         current = self.current_model_row()
         self._update_cards(baseline)
+        models = self.comparison_curve_ids()
+        jobs = self.run_jobs(model_ids=models, benchmarks=self._items) if models and self._items else []
+        statuses = {
+            (row["model_id"], col["set_id"]): cell["status"]
+            for row in self.model._rows if row["model_id"] in models
+            for col, cell in zip(self.model._columns, row["cells"])
+        }
+        self._job_status = {job: statuses.get(job, "missing") for job in jobs}
+        visible = [s for (_, sid), s in self._job_status.items() if sid in self._item_row_for_id]
+        pending = self._visible_pending()
+        self.job_summary.setVisible(bool(visible))
+        self.job_summary.setText(self.tr("All models · {done}/{total} jobs").format(
+            done=visible.count("succeeded"), total=len(visible)
+        ))
+        self.job_summary.setToolTip(self.tr("{models} models · {items} items · {runs} validations").format(
+            models=len(models), items=len(self._item_row_for_id), runs=len(visible)
+        ))
+        self.run_pending_button.setVisible(bool(pending))
+        self.run_pending_button.setEnabled(self._run_task is None)
+        if pending:
+            names = {row["model_id"]: row["name"] for row in self.model._rows}
+            items = {item["id"]: item["name"] for item in self._items}
+            targets = {mid for mid, _ in pending}
+            label = self.tr("Run pending ({count})").format(count=len(pending))
+            if len(targets) == 1:
+                label += " · " + self.run_pending_button.fontMetrics().elidedText(
+                    names[pending[0][0]], Qt.TextElideMode.ElideMiddle, 118
+                )
+            self.run_pending_button.setText(label)
+            preview = [self.tr("Run missing and failed jobs for the visible items and all displayed models, including the baseline")]
+            preview.extend(f"{names[mid]} · {items[sid]}" for mid, sid in pending[:10])
+            if len(pending) > 10:
+                preview.append("…")
+            self.run_pending_button.setToolTip("\n".join(preview))
+        self.statusSummaryChanged.emit()
 
-        done, compared, regressed, failed = set(), set(), set(), set()
+        done, failed, verdicts = set(), set(), {}
         for column, cell in zip(self.model._columns, current["cells"] if current else ()):
             key = column["set_id"]
             if cell.get("status") == "succeeded":
                 done.add(key)
-                if cell.get("verdict") in ("better", "same", "worse"):
-                    compared.add(key)
-                if cell.get("verdict") == "worse":
-                    regressed.add(key)
+                if column["better"] != "none":
+                    verdicts.setdefault(key, []).append(cell.get("verdict"))
             elif cell.get("status") == "failed":
                 failed.add(key)
         parts = [self.tr("Current model evaluated on {done} of {total} items").format(
             done=len(done), total=len(self._items)) if current else self.tr("No current model selected")]
+        compared = [item_verdict(values) for values in verdicts.values() if None not in values]
         if compared and baseline != self._state.current_model_id:
             parts.append(self.tr("{regressed} of {compared} comparable items regressed").format(
-                regressed=len(regressed), compared=len(compared)))
+                regressed=compared.count("worse"), compared=len(compared)))
         if failed:
             parts.append(self.tr("{count} failed").format(count=len(failed)))
         summary = "   ·   ".join(parts) if self._items else self.tr("No validation items")
@@ -1847,15 +1914,8 @@ class ValidationWorkspace(QWidget):
             if row is None:
                 continue
             is_current, is_base = key == primary, key == baseline
-            if is_current:
-                role = self.tr("Current model")
-                colors = (palette.INFO, palette.INFO_SOFT)
-            elif is_base:
-                role = self.tr("Baseline model")
-                colors = (palette.WARNING_STRONG, palette.WARNING_SOFT)
-            else:
-                role = self.tr("Comparison model")
-                colors = (palette.TEXT_SECONDARY, palette.SURFACE_SUBTLE)
+            role = self.tr("Current model") if is_current else self.tr("Baseline model") if is_base else self.tr("Comparison model")
+            colors = (palette.TEXT_PRIMARY, palette.SURFACE_HOVER) if is_current else (palette.TEXT_SECONDARY, palette.SURFACE_SUBTLE)
             title = " / ".join(filter(None, (row["project_name"], row["name"])))
             if key not in self.cards:
                 card = _ModelCard(self, key)
@@ -1866,7 +1926,7 @@ class ValidationWorkspace(QWidget):
             card.set_contents(title, short_title, role, colors, self._card_metrics(row), self.detail._series_pen(key).color())
             pin_color = QColor(Qt.GlobalColor.white) if is_base else palette.TEXT_SECONDARY
             card.pin.setIcon(FluentIcon.PIN.colored(pin_color, pin_color))
-            card.pin.setStyleSheet(f"QToolButton {{ background: {palette.WARNING_STRONG}; border: 0; border-radius: 5px; }}" if is_base else card.normal_pin_style)
+            card.pin.setStyleSheet(f"QToolButton {{ background: {palette.TEXT_SECONDARY}; border: 0; border-radius: 5px; }}" if is_base else card.normal_pin_style)
             label = self.tr("Baseline model") if is_base else self.tr("Set baseline model")
             card.pin.setAccessibleName(label)
             card.pin.setToolTip(self.tr("Save to a project to use as baseline") if row["temporary"] else label)
@@ -2095,7 +2155,7 @@ class ValidationWorkspace(QWidget):
         if next_base != base:
             same_curves = role == "baseline" and key in self.cards
             if same_curves:
-                self.detail.set_current_series(current)
+                self.detail.set_series_roles(current, next_base)
             self._load_scorecard(current, comparison_ids=selected, update_detail=not same_curves)
         else:
             self._set_current_model(current)
@@ -2156,6 +2216,8 @@ class ValidationWorkspace(QWidget):
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Type.Resize and obj is getattr(self, "main_panel", None):
             self._present_workspace()
+        elif event.type() == QEvent.Type.Resize and obj is getattr(self, "_overview_viewport", None):
+            self._fit_overview_model_columns()
         self._controller.handle_event_filter(obj, event)
         return super().eventFilter(obj, event)
 
@@ -2193,9 +2255,9 @@ class ValidationWorkspace(QWidget):
         self._type_filter_value = self.type_filter.currentData() or "all"
         self._refresh_filtered_items()
 
-    def _create_verdict_pills(self, parent: QWidget, layout: QHBoxLayout) -> dict[str, QWidget]:
+    def _create_verdict_pills(self, parent: QWidget, layout) -> dict[str, QWidget]:
         pills: dict[str, QWidget] = {}
-        for key in ("eval", "better", "worse", "same", "missing_base", "failed", "pending", "diag_fail"):
+        for key in ("eval", "better", "worse", "same", "missing_base", "failed", "unsupported", "pending", "diag_fail"):
             if key == "worse":
                 btn = QPushButton(parent)
                 btn.setCheckable(True)
@@ -2363,100 +2425,83 @@ class ValidationWorkspace(QWidget):
         }
         return mode_labels.get(mode, self._translate_chart_badge(item))
 
-    def _check_dense_eligible(self, benchmark: dict | None) -> tuple[bool, str]:
-        if not benchmark:
-            return False, ""
-        sid = benchmark.get("id")
-        if not sid:
-            return False, ""
-        if sid in self._dense_eligible_cache:
-            return self._dense_eligible_cache[sid]
-        protocol = benchmark.get("protocol")
-        summary = benchmark.get("summary") or {}
-        spec = summary.get("analysis") or {}
-        if protocol != "eos" and not (
-            protocol == "response"
-            and spec.get("mode") == "scan"
-            and not spec.get("second_axis")
-            and spec.get("quantity", "energy") == "energy"
-        ):
-            res = (False, "")
-            self._dense_eligible_cache[sid] = res
-            return res
-        try:
-            frames = self.service().set_frames(sid)
-            plan, reason = build_dense_scan_plan(benchmark, frames)
-            res = (plan is not None, reason)
-        except Exception as error:
-            res = (False, str(error))
-        self._dense_eligible_cache[sid] = res
-        return res
-
-    def _on_dense_curve_toggled(self, enabled: bool) -> None:
-        self.detail.set_dense_curve_enabled(enabled)
-        if enabled:
-            self._ensure_dense_curves()
-
-    def _ensure_dense_curves(self) -> None:
-        if not self.detail.dense_curve_enabled or not self.detail._groups:
-            return
-        benchmark = self.detail._active_benchmark()
-        if benchmark is None:
-            return
-        eligible, reason = self._check_dense_eligible(benchmark)
-        if not eligible:
-            if reason:
-                MessageManager.send_info_message(translate_runtime_message(reason))
-            with QSignalBlocker(self.dense_curve_button):
-                self.dense_curve_button.setChecked(False)
-            self.detail.set_dense_curve_enabled(False)
-            return
-        model_ids = [mid for mid in self.comparison_curve_ids() if mid is not None]
-        if not model_ids:
-            return
-        hashes = tuple(
-            (mid, (self.model.row(self.model.row_of_model(mid)) or {}).get("content_hash", ""))
-            for mid in model_ids
+    def _dense_key(self):
+        group = self.detail._active_group_tuple()
+        if self.dense_curve_button.isHidden() or not group:
+            return None
+        runs = tuple(
+            (mid, run["id"], details.get("model_sha256")) for mid, _, run, details in group[2]
+            if mid is not None and run and run["status"] == "succeeded" and details
         )
-        cache_key = (benchmark["id"], hashes)
-        if cache_key in self._dense_cache:
-            self.detail.set_dense_curves(benchmark["id"], self._dense_cache[cache_key])
+        if not runs:
+            return None
+        service = self.service()
+        return service.library.root, service.backend, group[1]["id"], runs
+
+    def _ensure_dense_curves(self):
+        button = self.dense_curve_button
+        key = self._dense_key()
+        button.setEnabled(key is not None)
+        if not button.isChecked():
+            key = None
+        if key and key == self._dense_display_key:
             return
+        button.setToolTip(self._dense_hint if button.isEnabled() else self.tr("Evaluate a model first."))
+        button.setText(self.tr("Dense curve"))
+        self._dense_display_key = None
+        if self.detail.dense_curve_enabled:
+            self.detail.dense_curves.clear()
+            self.detail.set_dense_curve_enabled(False)
+        if not key:
+            return
+        if key in self._dense_cache:
+            self._show_dense_curves(key, self._dense_cache[key])
+            return
+        button.setText(self.tr("Generating…"))
         if self._dense_task is not None:
+            return  # The finishing worker will pick up the latest visible selection.
+        self._dense_task_key = key
+        self._dense_task = BackgroundTask(QApplication.instance(), show_tip=False, auto_delete=True)
+        self._dense_task.finished.connect(self._on_dense_finished)
+        self._dense_task.start_work(
+            evaluate_dense_scan, self.service(), [mid for mid, _, _ in key[3]], self.detail._active_benchmark()
+        )
+
+    def _show_dense_curves(self, key, curves, error=""):
+        self._dense_display_key = key
+        self.detail.set_dense_curves(key[2], curves)
+        self.detail.set_dense_curve_enabled(True)
+        summary = self.tr("Dense curve generated for {done}/{total} models.").format(
+            done=len(curves), total=len(key[3])
+        )
+        self.dense_curve_button.setText(self.tr("Dense curve") + f" {len(curves)}/{len(key[3])}")
+        self.dense_curve_button.setToolTip("\n".join(filter(None, (self._dense_hint, summary, error))))
+        if error:
+            MessageManager.send_info_message(summary + "\n" + error)
+
+    def _on_dense_finished(self):
+        task, key = self._dense_task, self._dense_task_key
+        self._dense_task = self._dense_task_key = None
+        button = self.dense_curve_button
+        if not button.isChecked() or key != self._dense_key():
+            self._ensure_dense_curves()
             return
-        self._dense_request_id += 1
-        req_id = self._dense_request_id
-        target_set_id = benchmark["id"]
-        task = BackgroundTask(QApplication.instance(), show_tip=False)
-        self._dense_task = task
-
-        def _done(payload):
-            self._dense_task = None
-            curves, err = payload
-            if curves:
-                self._dense_cache[cache_key] = curves
-                # Ignore stale result if the user already navigated to another item.
-                active_bm = self.detail._active_benchmark()
-                if req_id == self._dense_request_id and active_bm and active_bm.get("id") == target_set_id:
-                    self.detail.set_dense_curves(target_set_id, curves)
-                    if len(curves) < len(model_ids):
-                        MessageManager.send_info_message(
-                            self.tr("Dense curve generated for {done}/{total} models.").format(
-                                done=len(curves), total=len(model_ids)
-                            )
-                        )
-            elif err:
-                MessageManager.send_info_message(translate_runtime_message(err))
-
-        def _failed(msg):
-            self._dense_task = None
-            if msg:
-                MessageManager.send_info_message(translate_runtime_message(msg))
-
-        task.succeeded.connect(_done)
-        task.failed.connect(_failed)
-        task.finished.connect(task.deleteLater)
-        task.start_work(evaluate_dense_scan, self.service(), model_ids, benchmark)
+        curves, error = task.result if task.outcome == "succeeded" else ({}, task.error_message)
+        if error:
+            lines = []
+            for line in error.splitlines():
+                name, separator, message = line.rpartition(": ")
+                lines.append(name + separator + translate_runtime_message(message))
+            error = "\n".join(lines)
+        if curves:
+            if len(curves) == len(key[3]):
+                self._dense_cache[key] = curves
+            self._show_dense_curves(key, curves, error)
+        else:
+            button.setChecked(False)
+            message = self.tr("Dense curve failed. Click to retry.")
+            button.setToolTip(message + "\n" + error)
+            MessageManager.send_info_message(message + "\n" + error)
 
     def _present_workspace(self):
         if not hasattr(self, "edit_models"):
@@ -2509,17 +2554,9 @@ class ValidationWorkspace(QWidget):
                 and ((active_bm.get("summary") or {}).get("analysis") or {}).get("quantity", "energy") == "energy"
             )
             self.dense_curve_button.setVisible(is_scan_protocol)
-            cached = self._dense_eligible_cache.get(active_bm.get("id", ""))
-            if cached is not None and not cached[0]:
-                self.dense_curve_button.setEnabled(False)
-                self.dense_curve_button.setToolTip(translate_runtime_message(cached[1]))
-            else:
-                self.dense_curve_button.setEnabled(True)
-                self.dense_curve_button.setToolTip(
-                    self.tr("Interpolate intermediate structures along this 1D scan and draw smooth model trend lines (display only; metrics stay on DFT points)")
-                )
         else:
             self.dense_curve_button.hide()
+        self._ensure_dense_curves()
         self.inspector_toggle.setVisible(on_result_item)
         self.inspector_toggle.setText(self.tr("Metrics & verdict") if width >= 580 else "")
         if on_result_item:
@@ -2607,14 +2644,17 @@ class ValidationWorkspace(QWidget):
             cat = chart_category(item)
             tone = "mae" if (cat == "states" and chart_badge_key(item) == "MAE") else cat
             metric = headline_metrics_for_set(item)[0]
-            display, cur_cell = self._headline_display_for_model(current, item, metric)
-            state = self._cell_status(current, item["id"]) if current is not None else {"status": "missing"}
+            state = self._cell_status(current, item["id"])
+            display, _ = self._headline_display_for_model(current, item, metric, state)
             if current is None or state["status"] == "missing":
                 metric_text = self.tr("Not run")
                 verdict = "pending"
             elif state["status"] in ("failed", "unsupported"):
                 metric_text = self._status_text(state["status"])
                 verdict = "worse" if state["status"] == "failed" else "pending"
+            elif state["incomplete"]:
+                metric_text = self.tr("Incomplete") + " · " + display
+                verdict = "pending"
             else:
                 metric_text = display if display != "—" else self.tr("Computed")
                 if state.get("worse"):
@@ -2729,20 +2769,6 @@ class ValidationWorkspace(QWidget):
         set_id = item.data(Qt.ItemDataRole.UserRole)
         if set_id:
             self.open_item(set_id)
-
-    def _run_item_missing(self, row, column):
-        if column != 0 or self._run_task is not None:
-            return
-        item = self.sidebar_item_list.item(row, 0)
-        key = item.data(Qt.ItemDataRole.UserRole) if item else None
-        if not key:
-            return
-        benchmark = next((i for i in self._items if i["id"] == key), None)
-        if benchmark:
-            jobs = [job for job in self.run_jobs(model_ids=self.comparison_curve_ids(), benchmarks=[benchmark])
-                    if self._cell_status(*job)["status"] in ("missing", "failed")]
-            if jobs:
-                self._run_validation(jobs=jobs)
 
     def _active_offset_checkbox(self):
         bm = self.detail._active_benchmark()
@@ -2950,29 +2976,18 @@ class ValidationWorkspace(QWidget):
         )
         first = pairs[0][1] if pairs else {"status": "missing", "error": ""}
         ranked = [(col, cell) for col, cell in pairs if col.get("better", "none") != "none"]
-        comparable_verdicts = [
-            cell.get("verdict")
-            for _, cell in ranked
-            if cell.get("verdict") in ("better", "worse", "same")
-        ]
+        verdicts = [cell.get("verdict") for _, cell in ranked]
+        verdict = (
+            item_verdict(verdicts)
+            if first.get("status") == "succeeded" and self._state.baseline_model_id not in (None, model_id)
+            else None
+        )
         worse_metrics = [
             QCoreApplication.translate("ScorecardTableModel", col["label"])
             for col, cell in ranked
             if cell.get("verdict") == "worse"
         ]
-        has_worse = bool(worse_metrics)
-        has_better = any(v == "better" for v in comparable_verdicts) and not has_worse
-        all_same = (
-            bool(ranked)
-            and len(comparable_verdicts) == len(ranked)
-            and all(v == "same" for v in comparable_verdicts)
-        )
-        missing_baseline = (
-            first.get("status") == "succeeded"
-            and bool(ranked)
-            and len(comparable_verdicts) < len(ranked)
-            and not has_worse
-        )
+        incomplete = verdict == "incomplete"
         diag_failures = 0
         for col, cell in pairs:
             if col.get("protocol") == "diagnostic" and col.get("metric") == "check_failures":
@@ -2981,17 +2996,19 @@ class ValidationWorkspace(QWidget):
                     diag_failures = int(round(float(val)))
         return dict(
             first,
-            worse=has_worse,
-            better=has_better,
-            same=all_same,
-            comparable=bool(comparable_verdicts) and len(comparable_verdicts) == len(ranked),
-            missing_baseline=missing_baseline,
+            verdict=verdict,
+            worse=verdict == "worse",
+            better=verdict == "better",
+            same=verdict == "same",
+            comparable=bool(ranked) and None not in verdicts,
+            incomplete=incomplete,
+            missing_baseline=incomplete and all(cell.get("value") is not None for _, cell in ranked),
             worse_metrics=worse_metrics,
             is_diagnostic=bool(pairs and pairs[0][0].get("protocol") == "diagnostic"),
             diag_failures=diag_failures,
         )
 
-    def _headline_display_for_model(self, model_id, item, metric):
+    def _headline_display_for_model(self, model_id, item, metric, state):
         """Return (formatted_text, cell_dict) for a model on a validation item."""
         column = next(
             (
@@ -3006,13 +3023,79 @@ class ValidationWorkspace(QWidget):
         value = cell["value"] if cell and cell.get("status") == "succeeded" else None
         if value is not None:
             display = format_metric(value, metric.better) + (" " + metric.unit if metric.unit else "")
-            if cell.get("verdict") == "better":
+            if state["better"] and cell.get("verdict") == "better":
                 display = self.tr("{value} ↓ Improved").format(value=display)
             elif cell.get("verdict") == "worse":
                 display = self.tr("{value} ↑ Regressed").format(value=display)
             return display, cell
         status = (cell or {}).get("status", "missing")
-        return ("—" if status in ("missing", "succeeded") else self._status_text(status)), cell
+        if status == "missing":
+            return self.tr("Not computed"), cell
+        return ("—" if status == "succeeded" else self._status_text(status)), cell
+
+    def _populate_item_result(self, row, item, metric, nav_item=None):
+        """Use identical metric, verdict and status presentation for initial and incremental results."""
+        sid = item["id"]
+        current = self._state.current_model_id
+        state = self._cell_status(current, sid)
+        for model_id, column in self._overview_model_columns.items():
+            model_state = state if model_id == current else self._cell_status(model_id, sid)
+            display, cell = self._headline_display_for_model(model_id, item, metric, model_state)
+            if model_state["incomplete"]:
+                display += " · " + self.tr("Incomplete")
+                color = palette.WARNING_STRONG
+            elif model_state["worse"]:
+                if not cell or cell.get("verdict") != "worse":
+                    display = self.tr("{value} · {metric} ↑ Regressed").format(
+                        value=display, metric=model_state["worse_metrics"][0]
+                    )
+                color = palette.DANGER
+            elif model_state["better"] and cell and cell.get("verdict") == "better":
+                color = palette.SUCCESS
+            elif model_state["status"] == "failed":
+                color = palette.DANGER
+            elif model_state["status"] == "unsupported":
+                color = palette.WARNING_STRONG
+            else:
+                color = palette.TEXT_SECONDARY if display == "—" or model_state["status"] == "missing" else palette.TEXT_PRIMARY
+            entry = QTableWidgetItem(display)
+            entry.setData(Qt.ItemDataRole.UserRole, sid)
+            entry.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            entry.setForeground(QColor(color))
+            label = QCoreApplication.translate("ScorecardTableModel", metric.label)
+            notes = [f"{label} · {display}"]
+            if model_state.get("error"):
+                notes.append(translate_runtime_message(model_state["error"]))
+            notes.extend(translate_runtime_message(w) for w in (item["summary"] or {}).get("warnings", []))
+            entry.setToolTip("\n".join(notes))
+            self.item_table.setItem(row, column, entry)
+
+        status = self.tr("Update needed") if state.get("previous_version") else self._status_text(state["status"])
+        if state["incomplete"]:
+            status = self.tr("Incomplete")
+        elif state["worse"]:
+            status = self.tr("Regressed")
+        elif state["diag_failures"]:
+            status = self.tr("Check failures {count}").format(count=state["diag_failures"])
+        ink, fill = palette.TEXT_SECONDARY, palette.SURFACE_SUBTLE
+        if state["status"] == "failed" or state["worse"] or state["diag_failures"]:
+            ink, fill = palette.DANGER, palette.DANGER_SOFT
+        elif state["status"] == "unsupported" or state["incomplete"] or state.get("previous_version"):
+            ink, fill = palette.WARNING_STRONG, palette.WARNING_SOFT
+        elif state["status"] == "succeeded":
+            ink, fill = palette.SUCCESS, palette.SUCCESS_SOFT
+        entry = QTableWidgetItem(status)
+        entry.setData(Qt.ItemDataRole.UserRole, sid)
+        entry.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        entry.setForeground(QColor(ink))
+        entry.setToolTip(translate_runtime_message(state["error"]) if state.get("error") else status)
+        self.item_table.setItem(row, 6, entry)
+        if nav_item is not None:
+            subtitle, badge = nav_item.data(Qt.ItemDataRole.UserRole + 1)[:2]
+            status = status if current is not None else ""
+            nav_item.setData(Qt.ItemDataRole.UserRole + 1, (subtitle, badge, status, ink, fill))
+            nav_item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, f"{subtitle} · {badge} · {status}")
+            nav_item.setToolTip(f"{item['name']}\n{subtitle} · {self.tr('Current model')}: {status}" if status else item["name"])
 
     def _render_workspace(self):
         if not self._workspace_ready or self._rendering:
@@ -3058,7 +3141,8 @@ class ValidationWorkspace(QWidget):
             self.item_table.setColumnCount(self.check_column + 1)
             if current is not None:
                 current_label = self._state.model_labels.get(current, "")
-                base_headers[5] = current_label.split(" / ")[-1]
+                base_headers[5] = self.tr("Current model") + " · " + current_label.split(" / ")[-1]
+                base_headers[6] = self.tr("Current status")
             self.item_table.setHorizontalHeaderLabels(base_headers + extra_headers + ["✓"])
             self.item_table.horizontalHeaderItem(self.check_column).setToolTip(
                 self.tr("Click to check or uncheck all visible items")
@@ -3172,77 +3256,22 @@ class ValidationWorkspace(QWidget):
                 summary = item["summary"] or {}
                 role = (summary.get("analysis") or {}).get("role", item.get("provenance", {}).get("role", "unknown"))
                 metric = protocol.metric(self.table_metric.currentData()) if choices else headline_metrics_for_set(item)[0]
-                display, cur_cell = self._headline_display_for_model(current, item, metric)
-                state = self._cell_status(current, item["id"])
-                other_regressed = bool(
-                    state.get("worse")
-                    and (cur_cell is None or cur_cell.get("verdict") != "worse")
-                    and state.get("worse_metrics")
-                )
-                if other_regressed:
-                    display = self.tr("{value} · {metric} ↑ Regressed").format(
-                        value=display, metric=state["worse_metrics"][0]
-                    )
-                status_label = self.tr("Update needed") if state.get("previous_version") else self._status_text(state["status"])
+
+                metric_label = QCoreApplication.translate("ScorecardTableModel", metric.label)
                 values = [
                     group_label,
-                    QCoreApplication.translate("ScorecardTableModel", metric.label)
-                    if choices
-                    else self._overview_type_label(item),
+                    compact_metric_label(metric.key, metric_label) if choices else self._overview_type_label(item),
                     roles.get(role, role),
                     str(summary.get("frames", len(summary.get("volumes", [])))),
-                    display,
-                    status_label,
                 ]
                 for c, value in enumerate(values, 1):
                     entry = QTableWidgetItem(str(value))
                     entry.setData(Qt.ItemDataRole.UserRole, item["id"])
                     entry.setToolTip(str(value))
                     if c == 2:
-                        entry.setForeground(QColor("#64748B"))
-                    elif c == 5:
-                        entry.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                        if value == "—" and cur_cell and cur_cell["status"] == "succeeded":
-                            entry.setToolTip("\n".join(translate_runtime_message(w) for w in summary.get("warnings", [])) or str(value))
-                        if other_regressed:
-                            entry.setForeground(QColor(palette.PLOT_REJECT))
-                        elif cur_cell and cur_cell.get("verdict") in ("better", "worse"):
-                            entry.setForeground(QColor(palette.PLOT_SHOW if cur_cell["verdict"] == "better" else palette.PLOT_REJECT))
-                        elif cur_cell and cur_cell.get("status") == "failed":
-                            entry.setForeground(QColor(palette.DANGER))
-                        elif cur_cell and cur_cell.get("status") == "unsupported":
-                            entry.setForeground(QColor(palette.WARNING_STRONG))
-                        elif value == "—":
-                            entry.setForeground(QColor("#94A3B8"))
-                    elif c == 6:
-                        entry.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                        if state.get("previous_version"):
-                            entry.setForeground(QColor(palette.WARNING_STRONG))
-                        elif state["status"] == "succeeded":
-                            entry.setForeground(QColor("#0F766E"))
-                        elif state["status"] == "failed":
-                            entry.setForeground(QColor(palette.DANGER))
-                        elif state["status"] == "unsupported":
-                            entry.setForeground(QColor(palette.WARNING_STRONG))
-                        else:
-                            entry.setForeground(QColor("#94A3B8"))
+                        entry.setToolTip(f"{self._overview_type_label(item)} · {metric_label}")
+                        entry.setForeground(QColor(palette.TEXT_SECONDARY))
                     self.item_table.setItem(row, c, entry)
-
-                for extra_idx, mid in enumerate(extra_models):
-                    extra_display, extra_cell = self._headline_display_for_model(mid, item, metric)
-                    extra_item = QTableWidgetItem(str(extra_display))
-                    extra_item.setData(Qt.ItemDataRole.UserRole, item["id"])
-                    extra_item.setToolTip(str(extra_display))
-                    extra_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                    if extra_cell and extra_cell.get("verdict") in ("better", "worse"):
-                        extra_item.setForeground(QColor(palette.PLOT_SHOW if extra_cell["verdict"] == "better" else palette.PLOT_REJECT))
-                    elif extra_cell and extra_cell.get("status") == "failed":
-                        extra_item.setForeground(QColor(palette.DANGER))
-                    elif extra_cell and extra_cell.get("status") == "unsupported":
-                        extra_item.setForeground(QColor(palette.WARNING_STRONG))
-                    elif extra_display == "—":
-                        extra_item.setForeground(QColor("#94A3B8"))
-                    self.item_table.setItem(row, 7 + extra_idx, extra_item)
 
                 if item["id"] in focused:
                     self.item_table.selectionModel().select(
@@ -3253,23 +3282,15 @@ class ValidationWorkspace(QWidget):
                 nav_item = QTableWidgetItem(short_title)
                 if marker:
                     nav_item.setIcon(name.icon())
-                status = status_label if current is not None else ""
-                ink, fill = palette.TEXT_SECONDARY, palette.SURFACE_SUBTLE
-                if state["status"] == "succeeded":
-                    ink, fill = palette.SUCCESS, palette.SUCCESS_SOFT
-                elif state["status"] == "failed":
-                    ink, fill = palette.DANGER, palette.DANGER_SOFT
-                elif state["status"] == "unsupported":
-                    ink, fill = palette.WARNING_STRONG, palette.WARNING_SOFT
+
                 count_label = self.tr("{count} frames").format(count=values[3])
                 if protocol.kind == "diagnostic":
                     count_label = self.tr("{count} scan points").format(count=len(summary.get("coordinates", [])))
                 subtitle = f"{values[0]} · {count_label}"
                 badge = self._translate_chart_badge(item)
-                nav_item.setData(Qt.ItemDataRole.UserRole + 1, (subtitle, badge, status, ink, fill))
-                nav_item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, f"{subtitle} · {badge} · {status}")
+                nav_item.setData(Qt.ItemDataRole.UserRole + 1, (subtitle, badge))
                 nav_item.setData(Qt.ItemDataRole.UserRole, item["id"])
-                nav_item.setToolTip(f"{item['name']}\n{subtitle} · {self.tr('Current model')}: {status}" if status else item["name"])
+                self._populate_item_result(row, item, metric, nav_item)
                 nav_entries.append((item, group_label, nav_item, QTableWidgetItem(check)))
 
             use_groups = bool(self._topics) and self.topic_id == "all" and bool(nav_entries)
@@ -3374,8 +3395,8 @@ class ValidationWorkspace(QWidget):
         self.matrix_title.setText(self.tr("Overview") + f"  ·  {len(items)}")
         self._fit_overview_table_columns()
         self._update_verdict_strip(items, current, baseline)
-        self._sync_sidebar_selection_bar(items)
         self._update_header(baseline)
+        self._sync_sidebar_selection_bar(items)
         if self.role_dialog is not None and self.role_dialog.isVisible():
             self._sync_role_dialog()
         self._management_state()
@@ -3386,7 +3407,7 @@ class ValidationWorkspace(QWidget):
         if not items or current is None:
             strip.hide()
             return
-        done = better = worse = same = missing_base = failed = pending = diag_fail = 0
+        done = better = worse = same = missing_base = failed = unsupported = pending = diag_fail = 0
         has_base = baseline is not None and baseline != current
         for item in items:
             state = self._cell_status(current, item["id"])
@@ -3402,10 +3423,12 @@ class ValidationWorkspace(QWidget):
                         better += 1
                     elif state.get("same"):
                         same += 1
-                    elif state.get("missing_baseline"):
+                    elif state.get("incomplete"):
                         missing_base += 1
             elif status == "failed":
                 failed += 1
+            elif status == "unsupported":
+                unsupported += 1
             elif status == "missing":
                 pending += 1
 
@@ -3428,7 +3451,7 @@ class ValidationWorkspace(QWidget):
 
         _style_pill(
             pills["eval"],
-            self.tr("Evaluated {done}/{total}").format(done=done, total=len(items)),
+            self.tr("Current model · {done}/{total} items").format(done=done, total=len(items)),
             palette.TEXT_PRIMARY,
             "#EEF2F6",
         )
@@ -3459,7 +3482,7 @@ class ValidationWorkspace(QWidget):
             if missing_base:
                 _style_pill(
                     pills["missing_base"],
-                    self.tr("No baseline {count}").format(count=missing_base),
+                    self.tr("Incomplete comparison {count}").format(count=missing_base),
                     palette.WARNING_STRONG,
                     palette.WARNING_SOFT,
                 )
@@ -3477,6 +3500,11 @@ class ValidationWorkspace(QWidget):
             )
         else:
             pills["failed"].hide()
+        if unsupported:
+            _style_pill(pills["unsupported"], f"{self.tr('Unsupported')} {unsupported}",
+                        palette.WARNING_STRONG, palette.WARNING_SOFT)
+        else:
+            pills["unsupported"].hide()
         if pending:
             _style_pill(
                 pills["pending"],
@@ -3514,10 +3542,8 @@ class ValidationWorkspace(QWidget):
         try:
             items = self.visible_items()
             items_by_id = {item["id"]: item for item in items}
-            models = self.comparison_curve_ids()
             current = self._state.current_model_id
             baseline = self._state.baseline_model_id
-            extra_models = [mid for mid in models if mid != current and mid is not None]
             kinds = {item["protocol"] for item in items}
             choose_metric = bool(
                 items and len(kinds) == 1 and presentation_for(items[0]["protocol"]).choose_table_metric
@@ -3535,82 +3561,14 @@ class ValidationWorkspace(QWidget):
                 if item is None:
                     continue
                 protocol = protocol_for_set(item)
-                summary = item["summary"] or {}
                 metric = (
                     protocol.metric(self.table_metric.currentData())
                     if choose_metric and self.table_metric.currentData()
                     else headline_metrics_for_set(item)[0]
                 )
-                display, cur_cell = self._headline_display_for_model(current, item, metric)
-                state = self._cell_status(current, set_id)
-                status_label = (
-                    self.tr("Update needed")
-                    if state.get("previous_version")
-                    else self._status_text(state["status"])
-                )
-                metric_item = self.item_table.item(row, 5)
-                if metric_item is not None:
-                    metric_item.setText(str(display))
-                    tooltip = (
-                        "\n".join(translate_runtime_message(w) for w in summary.get("warnings", [])) or str(display)
-                        if display == "—" and cur_cell and cur_cell["status"] == "succeeded"
-                        else str(display)
-                    )
-                    metric_item.setToolTip(tooltip)
-                    if cur_cell and cur_cell.get("verdict") in ("better", "worse"):
-                        metric_item.setForeground(
-                            QColor(palette.PLOT_SHOW if cur_cell["verdict"] == "better" else palette.PLOT_REJECT)
-                        )
-                    else:
-                        metric_item.setData(Qt.ItemDataRole.ForegroundRole, None)
-                status_item = self.item_table.item(row, 6)
-                if status_item is not None:
-                    status_item.setText(status_label)
-                    status_item.setToolTip(status_label)
-                for extra_idx, mid in enumerate(extra_models):
-                    col_idx = 7 + extra_idx
-                    if col_idx >= self.check_column:
-                        break
-                    extra_display, extra_cell = self._headline_display_for_model(mid, item, metric)
-                    extra_item = self.item_table.item(row, col_idx)
-                    if extra_item is not None:
-                        extra_item.setText(str(extra_display))
-                        extra_item.setToolTip(str(extra_display))
-                        if extra_cell and extra_cell.get("verdict") in ("better", "worse"):
-                            extra_item.setForeground(
-                                QColor(
-                                    palette.PLOT_SHOW
-                                    if extra_cell["verdict"] == "better"
-                                    else palette.PLOT_REJECT
-                                )
-                            )
-                        else:
-                            extra_item.setData(Qt.ItemDataRole.ForegroundRole, None)
                 nav_row = self._nav_row_for_id.get(set_id)
                 nav_item = self.sidebar_item_list.item(nav_row, 0) if nav_row is not None else None
-                if nav_item is not None:
-                    data = nav_item.data(Qt.ItemDataRole.UserRole + 1)
-                    if data:
-                        subtitle, badge, _, _, _ = data
-                        status = status_label if current is not None else ""
-                        ink, fill = palette.TEXT_SECONDARY, palette.SURFACE_SUBTLE
-                        if state["status"] == "succeeded":
-                            ink, fill = palette.SUCCESS, palette.SUCCESS_SOFT
-                        elif state["status"] == "failed":
-                            ink, fill = palette.DANGER, palette.DANGER_SOFT
-                        elif state["status"] == "unsupported":
-                            ink, fill = palette.WARNING_STRONG, palette.WARNING_SOFT
-                        nav_item.setData(Qt.ItemDataRole.UserRole + 1, (subtitle, badge, status, ink, fill))
-                        nav_item.setData(
-                            Qt.ItemDataRole.AccessibleDescriptionRole,
-                            f"{subtitle} · {badge} · {status}",
-                        )
-                        tip = (
-                            f"{item['name']}\n{subtitle} · {self.tr('Current model')}: {status}"
-                            if status
-                            else item["name"]
-                        )
-                        nav_item.setToolTip(tip)
+                self._populate_item_result(row, item, metric, nav_item)
             self.sidebar_item_list.viewport().update()
             self.item_table.viewport().update()
         finally:
@@ -3659,26 +3617,10 @@ class ValidationWorkspace(QWidget):
         self._sync_sidebar_selection_bar()
         self._update_run_scope()
 
-    def _pending_jobs_for(self, items: list[dict]) -> list[tuple[int, str]]:
-        """Unified compatible pending (missing or failed) jobs using active batch comparison models."""
-        model_ids = self.selected_model_ids()
-        if not model_ids or not items:
-            return []
-        jobs = self.run_jobs(model_ids=model_ids, benchmarks=items)
-        return [
-            job
-            for job in jobs
-            if self._cell_status(*job)["status"] in ("missing", "failed")
-        ]
-
     def _unrun_ids_for(self, items: list[dict]) -> list[str]:
-        unrun: list[str] = []
-        seen: set[str] = set()
-        for _mid, sid in self._pending_jobs_for(items):
-            if sid not in seen:
-                seen.add(sid)
-                unrun.append(sid)
-        return unrun
+        selected = set(self.selected_model_ids())
+        pending = {sid for mid, sid in self._visible_pending() if mid in selected}
+        return [item["id"] for item in items if item["id"] in pending]
 
     def _sync_sidebar_group_headers(self) -> None:
         self.sidebar_item_list.blockSignals(True)
@@ -4008,8 +3950,6 @@ class ValidationWorkspace(QWidget):
             if self._focused_reference and self.detail._args[0] and group_rows is None:
                 self.detail.title_label.setText(self.detail._args[0]["name"])
             self._present_workspace()
-            if self.detail.dense_curve_enabled and not self.dense_curve_button.isHidden():
-                self._ensure_dense_curves()
 
     def open_scorecard(self, suite_id, model_id=None, *, draft=None, expected_hash=None):
         self._controller.open_scorecard(
@@ -4058,7 +3998,7 @@ class ValidationWorkspace(QWidget):
             if it is not None:
                 extra = 22 if not it.icon().isNull() else 0
                 max_name_w = max(max_name_w, fm.horizontalAdvance(it.text()) + 28 + extra)
-        name_w = max(132, min(208, max_name_w))
+        name_w = max(92, min(208, max_name_w))
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
         self.item_table.setColumnWidth(0, name_w)
 
@@ -4073,13 +4013,22 @@ class ValidationWorkspace(QWidget):
 
         # Status column: compact fixed-feel width
         header.setSectionResizeMode(6, QHeaderView.ResizeMode.Interactive)
-        self.item_table.setColumnWidth(6, 78)
+        self.item_table.setColumnWidth(6, max(82, fm.horizontalAdvance(self.tr("Current status")) + 26))
+        self._fit_overview_model_columns()
 
-        # Model metric columns: share remaining space evenly so comparisons breathe
-        model_cols = sorted(set((getattr(self, "_overview_model_columns", None) or {0: 5}).values()))
+    def _fit_overview_model_columns(self):
+        table = self.item_table
+        model_cols = [col for col in getattr(self, "_overview_model_columns", {}).values()
+                      if col < table.columnCount() and not table.isColumnHidden(col)]
+        if not model_cols:
+            return
+        fixed = sum(table.columnWidth(c) for c in range(table.columnCount()) if c not in model_cols)
+        # Scroll instead of reducing measured values and units to ellipses.
+        minimum = table.fontMetrics().horizontalAdvance(self.tr("{value} ↓ Improved").format(value="1.23e+03 meV/atom")) + 26
+        width = max(minimum, (table.viewport().width() - fixed) // len(model_cols))
         for col in model_cols:
-            if col < cols and not self.item_table.isColumnHidden(col):
-                header.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
+            table.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
+            table.setColumnWidth(col, width)
 
     def _select_model_from_proxy(self, model_id):
         if not self._workspace_ready:

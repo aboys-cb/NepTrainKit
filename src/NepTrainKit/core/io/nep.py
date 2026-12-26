@@ -237,6 +237,28 @@ class NepTrainResultData(ResultData):
         self._validated_energy_array: npt.NDArray[Any] | None = None
         self._validated_force_array: npt.NDArray[Any] | None = None
         self._legacy_prediction_outputs: set[str] = set()
+        self._verified_prediction_hash: str | None = None
+        self._external_predictions = False
+
+    @property
+    def uses_imported_predictions(self) -> bool:
+        return self._external_predictions
+
+    @property
+    def prediction_source(self) -> str:
+        return "nep_external" if self._external_predictions else super().prediction_source
+
+    @property
+    def descriptor_model_path(self) -> Path | None:
+        return None if self._external_predictions else self.nep_txt_path
+
+    def _descriptor_model_identity(self) -> str:
+        # PCA is cached before _load_dataset publishes the prediction source.
+        # A neighbouring nep.txt cannot identify an external descriptor.out.
+        if getattr(self, "nep_calc", None) is None and not self._verified_prediction_hash:
+            return "none"
+        return super()._descriptor_model_identity()
+
     @property
     def datasets(self):
         """Return datasets exposed to the UI in display order."""
@@ -324,7 +346,9 @@ class NepTrainResultData(ResultData):
             selected = get_bundled_nep89_path()
             MessageManager.send_warning_message("No NEP model file found; the program will use nep89 instead.")
 
-        paths, has_charge, has_spin = cls._output_paths(dataset_path, selected or standard, outputs_only)
+        paths, has_charge, has_spin = cls._output_paths(
+            dataset_path, selected or standard, outputs_only, read_cache=cache_outputs is not False
+        )
         if not check_default and not outputs_only and cache_outputs is not False:
             paths["energy_out_path"].parent.mkdir(exist_ok=True)
         inst = cls(selected, dataset_path, **paths, charge_model=has_charge, spin_model=has_spin)
@@ -336,7 +360,7 @@ class NepTrainResultData(ResultData):
         return inst
 
     @staticmethod
-    def _output_paths(dataset_path: Path, nep_file: Path, outputs_only: bool = False):
+    def _output_paths(dataset_path: Path, nep_file: Path, outputs_only: bool = False, *, read_cache: bool = True):
         stem = dataset_path.stem
         directory = dataset_path.parent
         if nep_file.stem != "nep":
@@ -352,7 +376,7 @@ class NepTrainResultData(ResultData):
         charge = paths["charge_out_path"].is_file() and paths["bec_out_path"].is_file()
         if outputs_only:
             charge = paths["bec_out_path"].is_file()
-        elif not (base_outputs and (spin or charge or paths["stress_out_path"].is_file())):
+        elif not read_cache or not (base_outputs and (spin or charge or paths["stress_out_path"].is_file())):
             model_type = inspect_model(nep_file).model_type
             spin, charge = model_type == "spin", model_type == "charge"
         if not spin:
@@ -367,7 +391,9 @@ class NepTrainResultData(ResultData):
             return True
         selected = compatible_default_nep_model(self.nep_txt_path, self.structure.all_data)
         if selected != self.nep_txt_path:
-            paths, self.is_charge_model, self.is_spin_model = self._output_paths(self.data_xyz_path, selected)
+            paths, self.is_charge_model, self.is_spin_model = self._output_paths(
+                self.data_xyz_path, selected, read_cache=self.cache_outputs_enabled()
+            )
             for name, path in paths.items():
                 setattr(self, name, path)
             self.nep_txt_path = selected
@@ -440,6 +466,7 @@ class NepTrainResultData(ResultData):
     def _prediction_manifest_alignment_error(self) -> str | None:
         """Validate available NepTrainKit provenance without requiring a calculator."""
         self._legacy_prediction_outputs.clear()
+        self._verified_prediction_hash = None
         if not self.prediction_meta_path.exists():
             return None
         try:
@@ -470,14 +497,23 @@ class NepTrainResultData(ResultData):
             and recorded_model_hash != self._sha256(self.nep_txt_path)
         ):
             return "prediction.meta.json records a different NEP model"
+        # Reference alignment alone cannot identify the weights that generated an output.
+        verified_names = {item["name"] for item in record.get("outputs", []) if item.get("sha256")}
+        if (
+            recorded_model_hash
+            and self.nep_txt_path.is_file()
+            and record.get("dataset", {}).get("sha256")
+            and record["dataset"].get("structures") == len(self.atoms_num_list)
+            and record["dataset"].get("atoms") == int(np.sum(self.atoms_num_list))
+            and all(path.name in verified_names for path in self._prediction_output_paths() if path is not None)
+        ):
+            self._verified_prediction_hash = recorded_model_hash
         if (
             metadata.get("producer") == "NepTrainKit"
             and record.get("dataset", {}).get("sha256")
             and not record.get("preserves_missing_references")
         ):
-            self._legacy_prediction_outputs.update(
-                output["name"] for output in record.get("outputs", []) if output.get("sha256")
-            )
+            self._legacy_prediction_outputs.update(verified_names)
         return None
 
     def _restore_missing_cached_references(self, outputs) -> None:
@@ -554,7 +590,7 @@ class NepTrainResultData(ResultData):
 
     def _cached_descriptors_are_usable(self) -> bool:
         """Reject descriptors whenever the paired official outputs are stale."""
-        return not (self._force_recalculate_outputs or self._preserve_prediction_outputs)
+        return self.outputs_only or (self.cache_outputs_enabled() and not self._force_recalculate_outputs)
 
     def _load_descriptors(self) -> None:
         """Validate cached output alignment before loading paired descriptors."""
@@ -580,6 +616,7 @@ class NepTrainResultData(ResultData):
 
     def _load_dataset(self) -> None:
         """Populate plot datasets from cached outputs or by recalculating with NEP."""
+        self._external_predictions = False
         nep_in = {} if self.outputs_only else read_nep_in(self.data_xyz_path.with_name("nep.in"))
         bec_array = np.array([])
         charge_array = np.array([])
@@ -602,6 +639,8 @@ class NepTrainResultData(ResultData):
             else:
                 energy_array, force_array, virial_array, stress_array = results
         else:
+            self._external_predictions = self._verified_prediction_hash is None
+            self._loaded_model_hash = self._verified_prediction_hash
             storage_dtype = get_storage_float_dtype()
             energy_array = self._validated_energy_array
             if energy_array is None:

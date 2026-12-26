@@ -212,8 +212,6 @@ def draw_accuracy_cards(panel, benchmark, entries):
         panel.accuracy_compare.blockSignals(False)
     compare = panel.accuracy_compare.isChecked()
     all_values = []
-    panel._active_accuracy_frames = None
-    panel._active_accuracy_meta = None
     filter_label = combo.currentText() if combo.isVisible() else panel.tr("All configurations")
     if not targets:
         panel._layout_cards()

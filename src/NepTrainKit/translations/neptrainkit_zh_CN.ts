@@ -1983,7 +1983,12 @@ Required: Lattice + species/pos + total energy (eV) or forces (eV/Å). Optional:
         <source>Descriptor PC2</source>
         <translation>描述符 PC2</translation>
     </message>
-    </context>
+        <message>
+        <location filename="../ui/canvas/base/canvas.py" line="87" />
+        <source>Original frame index</source>
+        <translation>原始帧索引</translation>
+    </message>
+</context>
 <context>
     <name>CardCatalog</name>
     <message>
@@ -9506,6 +9511,36 @@ Required: Lattice + species/pos + total energy (eV) or forces (eV/Å). Optional:
         <source>Drop NEP model files or folders here to import</source>
         <translation>松开即可导入 NEP 势函数文件或目录</translation>
     </message>
+    <message>
+        <location filename="../ui/pages/data_manager.py" line="212" />
+        <source>Scanning folders…</source>
+        <translation>正在扫描文件夹…</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/data_manager.py" line="165" />
+        <source>Drop to add NEP models and import EXTXYZ validation datasets</source>
+        <translation>松开以添加 NEP 势并导入 EXTXYZ 验证集</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/data_manager.py" line="800" />
+        <source>The saved snapshot is missing or damaged. Locate the original weights or import a new version.</source>
+        <translation>快照缺失或损坏。请找回原始权重文件，或将新权重作为新版本导入。</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/data_manager.py" line="167" />
+        <source>Drop EXTXYZ files or folders to import for validation (auto-detected)</source>
+        <translation>松开以自动识别并导入 EXTXYZ 验证集</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/data_manager.py" line="169" />
+        <source>Drop NEP model files to add for comparison</source>
+        <translation>松开以添加 NEP 势进行对比</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/data_manager.py" line="233" />
+        <source>No supported files found in the selected folders.</source>
+        <translation>所选文件夹中没有可导入的文件。</translation>
+    </message>
 </context>
 <context>
     <name>DatasetSummaryMessageBox</name>
@@ -16534,6 +16569,36 @@ Baseline model: {baseline}</source>
         <source>The selected card and all downstream cards are disabled.</source>
         <translation>所选卡片及其所有下游卡片均已停用。</translation>
     </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="1427" />
+        <source>Replace structures</source>
+        <translation>更换结构</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="1429" />
+        <source>Build a workflow</source>
+        <translation>构建工作流</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="1430" />
+        <source>Drop structure files here or start with a template or a card.</source>
+        <translation>可以拖入结构文件、使用模板，也可以直接添加卡片。</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="1431" />
+        <source>Open structures</source>
+        <translation>打开结构</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="1419" />
+        <source>{count:,} seed structures ready</source>
+        <translation>已载入 {count:,} 个种子结构</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/makedata.py" line="1423" />
+        <source>Source indices: {frames}</source>
+        <translation>来源帧索引为 {frames}</translation>
+    </message>
 </context>
 <context>
     <name>MakeDataWorkspace</name>
@@ -16585,6 +16650,21 @@ Baseline model: {baseline}</source>
     <message>
         <source>Select a workflow step to edit its parameters.</source>
         <translation type="vanished">选择一个工作流步骤以编辑其参数。</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="1237" />
+        <source>Build a workflow</source>
+        <translation>构建工作流</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="1248" />
+        <source>Open structures</source>
+        <translation>打开结构</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/docker.py" line="1250" />
+        <source>Use a template</source>
+        <translation>使用模板</translation>
     </message>
 </context>
 <context>
@@ -17492,6 +17572,16 @@ All child items will also be deleted.</source>
         <source>Advanced search (periodic table &amp; tags)</source>
         <translation>高级搜索（元素周期表 / 标签逻辑）</translation>
     </message>
+    <message>
+        <location filename="../ui/views/dataset_widget.py" line="432" />
+        <source>Clear filters</source>
+        <translation>清除筛选</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/dataset_widget.py" line="610" />
+        <source>Snapshot missing</source>
+        <translation>快照缺失</translation>
+    </message>
 </context>
 <context>
     <name>ModelLibraryWidget</name>
@@ -18193,11 +18283,6 @@ Done {done}    Pending {pending}    Failed {failed}    Unsupported {unsupported}
         <translation>编辑信息</translation>
     </message>
     <message>
-        <location filename="../ui/views/toolbar.py" line="193" />
-        <source>Export structure descriptor</source>
-        <translation>导出结构描述符</translation>
-    </message>
-    <message>
         <location filename="../ui/views/toolbar.py" line="201" />
         <source>Energy baseline shift</source>
         <translation>能量基线平移</translation>
@@ -18222,6 +18307,16 @@ Done {done}    Pending {pending}    Failed {failed}    Unsupported {unsupported}
         <location filename="../ui/views/toolbar.py" line="207" />
         <source>Send selected structures to Make Dataset</source>
         <translation>将所选结构发送到构建数据集</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/toolbar.py" line="96" />
+        <source>More selection, analysis and editing tools</source>
+        <translation>更多选择、分析和编辑工具</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/toolbar.py" line="256" />
+        <source>Send to Make Dataset</source>
+        <translation>发送到构建数据集</translation>
     </message>
 </context>
 <context>
@@ -18718,6 +18813,41 @@ Do you want to continue?</source>
     <message>
         <source>Potential Library</source>
         <translation>势函数库</translation>
+    </message>
+    <message>
+        <location filename="../main.py" line="600" />
+        <source>Scanning folders…</source>
+        <translation>正在扫描文件夹…</translation>
+    </message>
+    <message>
+        <location filename="../main.py" line="587" />
+        <source>{models} models · {items} items</source>
+        <translation>{models} 个势 · {items} 个验证项</translation>
+    </message>
+    <message>
+        <location filename="../main.py" line="588" />
+        <source>Completed {completed}/{total}</source>
+        <translation>已完成 {completed}/{total}</translation>
+    </message>
+    <message>
+        <location filename="../main.py" line="596" />
+        <source>Showing {visible}/{total}</source>
+        <translation>已显示 {visible}/{total}</translation>
+    </message>
+    <message>
+        <location filename="../main.py" line="597" />
+        <source>Selected {selected}</source>
+        <translation>已选 {selected}</translation>
+    </message>
+    <message>
+        <location filename="../main.py" line="589" />
+        <source>Running {run_done}/{run_total}</source>
+        <translation>本次运行 {run_done}/{run_total}</translation>
+    </message>
+    <message>
+        <location filename="../main.py" line="590" />
+        <source>Pending {pending}</source>
+        <translation>待补算 {pending}</translation>
     </message>
 </context>
 <context>
@@ -22297,6 +22427,41 @@ Dataset SHA-256: {data}</source>
         <source>Dense curve is display-only (reference points shown)</source>
         <translation>加密曲线仅供视觉预览（表中仅列参考点）</translation>
     </message>
+    <message>
+        <location filename="../ui/views/validation_detail_panel.py" line="828" />
+        <source>Unavailable</source>
+        <translation>不可用</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_detail_panel.py" line="821" />
+        <source>No successful evaluations</source>
+        <translation>尚无成功的评估</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_detail_panel.py" line="1062" />
+        <source>Inspect all frames</source>
+        <translation>查看全部帧</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_detail_panel.py" line="1063" />
+        <source>Open the entire reference dataset</source>
+        <translation>打开完整参考数据集</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_detail_panel.py" line="1065" />
+        <source>No frame errors available for this selection</source>
+        <translation>当前选择没有可用的逐帧误差</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_detail_panel.py" line="1237" />
+        <source>Comparison incomplete · {done}/{total} metrics</source>
+        <translation>对比不完整 · {done}/{total} 项指标可比</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_detail_panel.py" line="1214" />
+        <source>Fit failed</source>
+        <translation>拟合失败</translation>
+    </message>
 </context>
 <context>
     <name>RuntimeMessage</name>
@@ -24050,6 +24215,58 @@ Dataset SHA-256: {data}</source>
         <location filename="../ui/messages.py" line="431" />
         <source>VisPy 3D structure canvas failed to initialize; switched to read-only placeholder. Try enabling Software OpenGL rendering in Settings.</source>
         <translation>VisPy 三维结构画布初始化失败，已切换为只读占位视图。可尝试在设置中开启软件 OpenGL 渲染后重启。</translation>
+    </message>
+    <message>
+        <source>Dense curve interpolation is only available for 1D energy scans and EOS curves.</source>
+        <translation>仅一维能量扫描和状态方程曲线支持加密。</translation>
+    </message>
+    <message>
+        <source>Frames in this scan have different periodic boundary conditions.</source>
+        <translation>各帧的周期性边界条件不一致。</translation>
+    </message>
+    <message>
+        <source>Frames in this scan do not share the same atom ordering.</source>
+        <translation>各帧的原子顺序不一致。</translation>
+    </message>
+    <message>
+        <source>Scan contains non-periodic or degenerate cells.</source>
+        <translation>扫描中含有非周期或退化的晶胞。</translation>
+    </message>
+    <message>
+        <source>Adjacent frames contain strictly antiparallel spins (180° rotation path is ambiguous); dense curve disabled.</source>
+        <translation>相邻帧中存在反平行自旋，无法唯一确定 180° 旋转路径，已停用加密曲线。</translation>
+    </message>
+    <message>
+        <source>Interpolated cell became degenerate.</source>
+        <translation>插值后晶胞退化。</translation>
+    </message>
+    <message>
+        <source>Interpolated intermediate structures have overlapping atoms; dense curve disabled.</source>
+        <translation>中间结构存在原子重叠，已停用加密曲线。</translation>
+    </message>
+    <message>
+        <source>No eligible 1D scan branch found.</source>
+        <translation>没有可加密的一维扫描分支。</translation>
+    </message>
+    <message>
+        <location filename="../ui/messages.py" line="453" />
+        <source>Missing model snapshot.</source>
+        <translation>模型快照缺失。</translation>
+    </message>
+    <message>
+        <location filename="../ui/messages.py" line="454" />
+        <source>Invalid predicted energies.</source>
+        <translation>预测能量数量不符或含非有限值。</translation>
+    </message>
+    <message>
+        <location filename="../ui/messages.py" line="456" />
+        <source>Minimum outside the sampled interior; fit unavailable.</source>
+        <translation>最低能量出现在采样区间端点，无法拟合。</translation>
+    </message>
+    <message>
+        <location filename="../ui/messages.py" line="457" />
+        <source>Unphysical or unbracketed fit</source>
+        <translation>拟合结果不符合物理约束，或平衡体积超出采样范围。</translation>
     </message>
 </context>
 <context>
@@ -26052,6 +26269,22 @@ Marked bad: {rejected}</source>
         <translation>导出当前保留结构（{active}）…</translation>
     </message>
     <message>
+        <location filename="../ui/pages/show_nep.py" line="429" />
+        <location filename="../ui/views/show_nep/actions.py" line="263" />
+        <source>Export Selected Descriptors ({selected})…</source>
+        <translation>导出所选结构描述符（{selected}）…</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/show_nep.py" line="1199" />
+        <source>Export Selected Descriptors</source>
+        <translation>导出所选结构描述符</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/show_nep.py" line="1202" />
+        <source>Exporting descriptors</source>
+        <translation>正在导出描述符</translation>
+    </message>
+    <message>
         <source>Check current dataset</source>
         <translation type="vanished">评估当前数据集</translation>
     </message>
@@ -26535,6 +26768,21 @@ Do you want to load the new working path?</source>
     <message>
         <source>Use the comparison menu on a saved model in Potential Library to add it to this list.</source>
         <translation>在“势函数库”中打开已保存势函数的对比菜单，可将其添加到此列表。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/show_nep/validation_bridge.py" line="141" />
+        <source>Unverified .out</source>
+        <translation>未核验 .out</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/show_nep/validation_bridge.py" line="141" />
+        <source>External NEP outputs. The generating model is unverified. Choose a potential to recalculate in memory without overwriting the files.</source>
+        <translation>外部 NEP 输出，无法核实生成预测的势函数。选择势函数可在内存中重算，保留原文件。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/show_nep/validation_bridge.py" line="517" />
+        <source>Recalculate in memory · {name}</source>
+        <translation>在内存中重算 · {name}</translation>
     </message>
 </context>
 <context>
@@ -33164,6 +33412,26 @@ Magnetic: {magnetic}</source>
         <source>Calculating multi-element SRO</source>
         <translation>正在计算多元短程序</translation>
     </message>
+    <message>
+        <location filename="../ui/pages/training_set_audit.py" line="340" />
+        <source>Training Set Audit failed</source>
+        <translation>训练集评估失败</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/findings_renderer.py" line="666" />
+        <source>Review queue ({count}) · {affected:,} affected structures</source>
+        <translation>复核队列（{count}）· 涉及 {affected:,} 个结构</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/overview_renderer.py" line="224" />
+        <source>View missing {label} ({count:,})</source>
+        <translation>查看缺少 {label} 的结构（{count:,}）</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/audit/overview_renderer.py" line="234" />
+        <source>{elements} · {count:,} structures · 1 element set</source>
+        <translation>{elements} · {count:,} 个结构 · 1 种元素组合</translation>
+    </message>
 </context>
 <context>
     <name>TrainingSetAuditWindow</name>
@@ -34977,6 +35245,16 @@ Baseline model: {baseline}</source>
         <source>{category} · {count} cards</source>
         <translation>{category} · {count} 张卡片</translation>
     </message>
+    <message>
+        <location filename="../ui/widgets/workflow_library.py" line="444" />
+        <source>New workflow</source>
+        <translation>新工作流</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/workflow_library.py" line="452" />
+        <source>No cards yet</source>
+        <translation>尚未添加卡片</translation>
+    </message>
 </context>
 <context>
     <name>WorkflowStepItem</name>
@@ -35842,6 +36120,10 @@ Type: {kind} · Elements: {elements}</source>
         <location filename="../ui/widgets/reference_batch.py" line="266" />
         <source>Ready</source>
         <translation>就绪</translation>
+    </message>
+    <message>
+        <source>No supported files found in the selected folders.</source>
+        <translation>所选文件夹中没有可导入的文件。</translation>
     </message>
 </context>
 <context>
@@ -36813,6 +37095,76 @@ Type: {kind} · Elements: {elements}</source>
         <source>Dense curve generated for {done}/{total} models.</source>
         <translation>已为 {done}/{total} 个势生成加密曲线。</translation>
     </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="872" />
+        <source>Points are reference and model values. The interpolated line is for display only and does not affect scores.</source>
+        <translation>散点表示参考值和原始预测值。加密预测线仅用于观察趋势，不参与评分。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="1294" />
+        <source>Run missing and failed jobs for the visible items and all displayed models, including the baseline</source>
+        <translation>补算当前可见验证项中所有已展示势的缺失和失败任务，包含基准势</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="2449" />
+        <source>Generating…</source>
+        <translation>生成中…</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="2486" />
+        <source>Dense curve failed. Click to retry.</source>
+        <translation>加密曲线生成失败，可点击重试。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="2640" />
+        <source>Incomplete</source>
+        <translation>对比不完整</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="2438" />
+        <source>Evaluate a model first.</source>
+        <translation>请先完成至少一个势的评估。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="3059" />
+        <source>Regressed</source>
+        <translation>退化</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="3999" />
+        <source>Current status</source>
+        <translation>当前状态</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="1846" />
+        <source>Run pending ({count})</source>
+        <translation>补算缺项（{count}）</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="1838" />
+        <source>All models · {done}/{total} jobs</source>
+        <translation>全部势 · {done}/{total} 项任务</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="1841" />
+        <source>{models} models · {items} items · {runs} validations</source>
+        <translation>{models} 个势 · {items} 个验证项 · {runs} 次评估</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="3437" />
+        <source>Current model · {done}/{total} items</source>
+        <translation>当前势 · {done}/{total} 项</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="3468" />
+        <source>Incomplete comparison {count}</source>
+        <translation>对比不完整 {count}</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="3017" />
+        <source>Not computed</source>
+        <translation>未计算</translation>
+    </message>
 </context>
 <context>
     <name>ModelColorButton</name>
@@ -37346,6 +37698,16 @@ Validation records to delete: {runs}</source>
         <source>Success load {count} structures.</source>
         <translation>已加载 {count} 个结构。</translation>
     </message>
+    <message>
+        <location filename="../ui/pages/data_manager.py" line="212" />
+        <source>Scanning folders…</source>
+        <translation>正在扫描文件夹…</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/data_manager.py" line="233" />
+        <source>No supported files found in the selected folders.</source>
+        <translation>所选文件夹中没有可导入的文件。</translation>
+    </message>
 </context>
 <context>
     <name>NumericFilterEditor</name>
@@ -37548,6 +37910,11 @@ Validation records to delete: {runs}</source>
         <source>Born Effective Charge Parity</source>
         <translation>玻恩有效电荷对比</translation>
     </message>
+    <message>
+        <location filename="../ui/widgets/plot_stage_chrome.py" line="896" />
+        <source>{property} · Prediction only (no reference)</source>
+        <translation>{property} · 仅预测（无参考）</translation>
+    </message>
 </context>
 <context>
     <name>OutlierCalloutPill</name>
@@ -37570,6 +37937,78 @@ Validation records to delete: {runs}</source>
     <message>
         <source>Click to return to Smart Focus (99.5% core data cluster).</source>
         <translation>点击返回智能聚焦（99.5% 核心数据区）。</translation>
+    </message>
+</context>
+<context>
+    <name>PropertySparkCard</name>
+    <message>
+        <location filename="../ui/widgets/plot_stage_chrome.py" line="2279" />
+        <source>Click the title to open this plot. Click a point to inspect its frame.</source>
+        <translation>单击标题或按回车切换主图。单击数据点定位结构。</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/plot_stage_chrome.py" line="2269" />
+        <source>Prediction only</source>
+        <translation>仅预测</translation>
+    </message>
+    <message>
+        <source>Energy</source>
+        <translation>能量</translation>
+    </message>
+    <message>
+        <source>Force</source>
+        <translation>力</translation>
+    </message>
+    <message>
+        <source>Virial</source>
+        <translation>维里</translation>
+    </message>
+    <message>
+        <source>Stress</source>
+        <translation>应力</translation>
+    </message>
+    <message>
+        <source>Descriptor</source>
+        <translation>描述符</translation>
+    </message>
+    <message>
+        <source>MForce</source>
+        <translation>磁力</translation>
+    </message>
+    <message>
+        <source>Spin</source>
+        <translation>自旋</translation>
+    </message>
+    <message>
+        <source>BEC</source>
+        <translation>玻恩有效电荷</translation>
+    </message>
+    <message>
+        <source>Dipole</source>
+        <translation>偶极矩</translation>
+    </message>
+    <message>
+        <source>Polar Diag</source>
+        <translation>极化率对角元</translation>
+    </message>
+    <message>
+        <source>Polar NoDiag</source>
+        <translation>极化率非对角元</translation>
+    </message>
+    <message>
+        <source>Polar</source>
+        <translation>极化率</translation>
+    </message>
+</context>
+<context>
+    <name>_ModelDropPage</name>
+    <message>
+        <source>Scanning folders…</source>
+        <translation>正在扫描文件夹…</translation>
+    </message>
+    <message>
+        <source>No supported files found in the selected folders.</source>
+        <translation>所选文件夹中没有可导入的文件。</translation>
     </message>
 </context>
 </TS>

@@ -32,7 +32,7 @@ def test_viewer_cache_requires_current_dataset_and_weights(tmp_path, reason):
     data_path.touch()
     structure = SimpleNamespace(now_indices=[0, 1])
     cached = SimpleNamespace(nep_txt_path=path, data_xyz_path=data_path, structure=structure,
-                             _loaded_model_hash=sha256_file(path), apply_selection=Mock())
+                             _loaded_model_hash=sha256_file(path), select_index={0})
     current = SimpleNamespace(nep_txt_path=tmp_path / "nep_other.txt", data_xyz_path=data_path,
                               structure=structure, _loaded_model_hash="other", select_index=[1], reject_index={0})
     if reason in {"weights", "same_model"}:
@@ -47,12 +47,15 @@ def test_viewer_cache_requires_current_dataset_and_weights(tmp_path, reason):
     viewer = SimpleNamespace(nep_result_data=current, _available_nep_files=[path], _load_relay=None,
         _updating_nep_combo=False, _update_default_model_button=Mock(), _select_loaded_model=Mock(),
         _nep_result_cache={path.resolve(): cached}, _checked_potential=lambda path: path,
-        struct_index_spinbox=SimpleNamespace(value=lambda: 1), set_dataset=Mock(), _reload_with_nep_file=Mock())
+        struct_index_spinbox=SimpleNamespace(value=lambda: 1),
+        set_dataset=Mock(side_effect=lambda **_: cached.select_index.clear()),
+        _restore_selection=lambda selected: viewer.nep_result_data.select_index.update(selected),
+        _reload_with_nep_file=Mock())
     show_nep.ShowNepWidget._on_nep_model_changed(viewer, 0)
     if reason == "unchanged":
         assert viewer.nep_result_data is cached
         viewer.set_dataset.assert_called_once_with(frame_index=1)
-        cached.apply_selection.assert_called_once_with([1], "replace")
+        assert cached.select_index == {1}
         assert cached.reject_index == {0}
         viewer._reload_with_nep_file.assert_not_called()
     else:

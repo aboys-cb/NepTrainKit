@@ -763,6 +763,51 @@ def test_preserved_selection_stays_visible_after_replot():
         canvas.close()
 
 
+def test_switching_models_keeps_active_property_when_layout_changes():
+    canvas = vispy_canvas.VispyCanvas()
+    try:
+        canvas.set_main_only_mode(True)
+        canvas.init_axes(5)
+        standard = ("energy", "force", "stress", "virial", "descriptor")
+        spin = ("energy", "force", "virial", "mforce", "descriptor")
+        for titles in (standard, spin, standard[:4], spin):
+            datasets = [NepPlotData(np.arange(8.).reshape(4, 2), title=t) for t in titles]
+            canvas.set_nep_result_data(_make_result_data(datasets))
+            canvas.plot_nep_result()
+            if titles == standard:
+                canvas.activate_dataset_by_index(3)
+            assert canvas.get_axes_dataset(canvas.current_axes).title == "virial"
+            assert len(canvas.axes_list) == len(titles)
+    finally:
+        canvas.close()
+
+
+def test_unlabelled_force_uses_original_indices_in_plot_and_highlights():
+    rows = np.column_stack((np.arange(12.).reshape(4, 3), np.full((4, 3), np.nan)))
+    dataset = NepPlotData(rows, title="force", group_list=[1, 1, 2])
+    dataset.remove([1])
+    np.testing.assert_array_equal(dataset.x, [0] * 3 + [2] * 6)
+    assert dataset_axis_labels(dataset)[0] == "Original frame index"
+    canvas = vispy_canvas.VispyCanvas()
+    try:
+        canvas.init_axes(1)
+        canvas.set_nep_result_data(_make_result_data([dataset]))
+        canvas.plot_nep_result()
+        assert not canvas.current_axes.parity_mode
+        assert canvas.get_dataset_metrics(dataset)["prediction_only"]
+        px, py, _ = canvas._dataset_cache.arrays(dataset)
+        np.testing.assert_array_equal(px, [0] * 3 + [1] * 3 + [2] * 6)
+        np.testing.assert_array_equal(py, np.arange(12.))
+        x, y = canvas._current_point_coords_for_dataset(dataset, 2)
+        np.testing.assert_array_equal(x, [2] * 6)
+        np.testing.assert_array_equal(y, np.arange(6., 12.))
+        np.testing.assert_array_equal(
+            canvas._overlay_positions_for_indices(dataset, {2}), np.column_stack((x, y))
+        )
+    finally:
+        canvas.close()
+
+
 def test_switching_results_releases_old_scatter_and_dataset_caches():
     canvas = vispy_canvas.VispyCanvas()
     try:

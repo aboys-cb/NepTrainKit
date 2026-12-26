@@ -55,7 +55,11 @@ from NepTrainKit.core import MessageManager
 from NepTrainKit.core.validation import SetRejectedError, SetTooLargeError, ValidationService
 from NepTrainKit.core.validation.accuracy import compare_frame_errors
 from NepTrainKit.core.validation.protocols import protocol_for_set
-from NepTrainKit.core.validation.scorecard import DEFAULT_TOLERANCE, compare as compare_scorecard_metric
+from NepTrainKit.core.validation.scorecard import (
+    DEFAULT_TOLERANCE,
+    compare as compare_scorecard_metric,
+    summarize_row_completeness,
+)
 from NepTrainKit.core.validation.service import (
     ModelDraft,
     ModelRemovedDuringValidation,
@@ -825,6 +829,7 @@ class ValidationController:
         if not self.state.curves_expanded:
             return False  # Do not read result files or instantiate charts for an overview.
         host.detail.baseline_id = self.state.baseline_model_id
+        host.detail.tolerance = self.state.tolerance
         benchmarks = host.metrics_model.benchmarks
         if not benchmarks:
             host.detail.show_runs(None, [])
@@ -1191,33 +1196,34 @@ class ValidationController:
             return benchmark, [], benchmark["name"]
         if frame_indices is not None:
             chosen: list[int] = []
+            seen = set()
             for raw in frame_indices:
                 try:
                     idx = int(raw)
                 except (TypeError, ValueError):
                     continue
-                if 0 <= idx < len(all_frames) and idx not in chosen:
+                if 0 <= idx < len(all_frames) and idx not in seen:
+                    seen.add(idx)
                     chosen.append(idx)
         elif sep and branch_suffix:
+            from NepTrainKit.core.validation.response_plot import exchange_plot_view
             from NepTrainKit.ui.widgets.reference_response_plot import response_branches
 
-            branches = response_branches(benchmark)
+            summary = benchmark["summary"]
+            view = exchange_plot_view(summary, self.host.detail.response_kind)
+            branches = response_branches(dict(benchmark, summary=view))
             matched = next((b for b in branches if b[0] == set_id), None)
-            if matched is not None:
-                rows_meta = (benchmark.get("summary") or {}).get("rows") or []
-                chosen = []
-                for ri in matched[2]:
-                    if 0 <= ri < len(rows_meta) and rows_meta[ri].get("terms"):
-                        for fi, _coeff in rows_meta[ri]["terms"]:
-                            idx = int(fi)
-                            if 0 <= idx < len(all_frames) and idx not in chosen:
-                                chosen.append(idx)
-                    elif 0 <= ri < len(all_frames) and ri not in chosen:
-                        chosen.append(ri)
-            else:
-                chosen = self._select_worst_frame_indices(
-                    service, benchmark, all_frames, max_frames=max_frames
-                )
+            if matched is None:
+                raise ValueError(f"Unknown scan branch: {set_id}")
+            # Rotation plots can add a synthetic zero; its frame already occurs in the signed terms.
+            indices = [i for i in matched[2] if i is not None]
+            if "source_rows" in view:
+                indices = [r for i in indices for r in view["source_rows"][i]]
+            scan = summary["analysis"]["mode"] == "scan"
+            chosen = list(dict.fromkeys(
+                fi for i in indices for fi, coefficient in summary["rows"][i]["terms"]
+                if (not scan or coefficient > 0) and 0 <= fi < len(all_frames)
+            ))
         else:
             chosen = self._select_worst_frame_indices(
                 service, benchmark, all_frames, max_frames=max_frames
@@ -1493,15 +1499,8 @@ class ValidationController:
                     host,
                     _tr("Select reference dataset folder"),
                 )
-                paths = (
-                    sorted(
-                        p
-                        for p in Path(directory).rglob("*")
-                        if p.suffix.lower() in (".xyz", ".extxyz") and p.is_file()
-                    )
-                    if directory
-                    else []
-                )
+                # The batch dialog discovers and inspects the files on its worker.
+                paths = [directory] if directory else []
             else:
                 paths, _ = run_native_file_dialog(
                     QFileDialog.getOpenFileNames,
@@ -1907,24 +1906,10 @@ class ValidationController:
 
         for row_idx in affected_rows:
             row = rows[row_idx]
-            by_set: dict[str, str] = {}
-            for col, cell in zip(columns, row["cells"]):
-                by_set.setdefault(col["set_id"], cell.get("status", "missing"))
-            row["completed_sets"] = sum(s == "succeeded" for s in by_set.values())
-            row["failed_sets"] = sum(s == "failed" for s in by_set.values())
-            row["regressions"] = sum(cell.get("verdict") == "worse" for cell in row["cells"])
-            row["complete"] = bool(by_set) and all(
-                s in ("succeeded", "unsupported") for s in by_set.values()
-            )
-            if baseline_row is not None and not row.get("is_baseline"):
-                comparable = [
-                    cell
-                    for col, cell in zip(columns, row["cells"])
-                    if col["better"] != "none" and cell.get("status") == "succeeded"
-                ]
-                row["comparison_complete"] = row["complete"] and all(
-                    cell.get("verdict") is not None for cell in comparable
-                )
+            row.update(summarize_row_completeness(
+                row["cells"], baseline_row["cells"] if baseline_row else None,
+                columns, total_sets=row["total_sets"],
+            ))
 
         min_row, max_row = min(affected_rows), max(affected_rows)
         min_col, max_col = min(matching_cols) + 1, max(matching_cols) + 1

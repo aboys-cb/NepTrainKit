@@ -662,6 +662,12 @@ def update_review_summary(owner: Any) -> None:
             groups=duplicate_groups
         )
     owner.review_summary_label.setText(summary)
+    owner.overview_review_button.setText(
+        _tr("Review queue ({count}) · {affected:,} affected structures").format(
+            count=len(owner._topics), affected=affected
+        )
+    )
+    owner.overview_review_button.setToolTip(summary)
     select_btn = getattr(owner, "select_excluded_review_button", None)
     if select_btn is not None and callable(getattr(owner, "_excluded_review_indices", None)):
         translate = resolve_tr(owner)

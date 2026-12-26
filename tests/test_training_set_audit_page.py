@@ -1642,6 +1642,36 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
             hint.heightForWidth(hint.width()),
         )
 
+    def test_audit_failure_offers_retry_and_resets_on_loading(self):
+        widget = TrainingSetAuditWidget()
+        requests = []
+        widget.rerunAuditSignal.connect(lambda: requests.append(True))
+        widget.set_loading("a.xyz")
+        widget.set_error("read failed")
+        self.assertEqual(widget.no_dataset_hint.text(), "read failed")
+        self.assertFalse(widget.retry_audit_button.isHidden())
+        widget.retry_audit_button.click()
+        self.assertEqual(requests, [True])
+        widget.set_loading("a.xyz")
+        self.assertTrue(widget.retry_audit_button.isHidden())
+
+    def test_overview_missing_labels_keep_source_indices_and_review_navigation(self):
+        from NepTrainKit.core.audit.result import AuditScope, AuditScopeKind
+
+        widget = TrainingSetAuditWidget()
+        base = self._dashboard_result()
+        base.overview_metrics["label_ranges"]["missing_indices"] = {"force": (17,)}
+        result = replace(base, scope=AuditScope(AuditScopeKind.CUSTOM, (4, 9, 17), 18))
+        selected = []
+        widget.selectStructuresSignal.connect(selected.append)
+        widget.set_result(result)
+        self.assertTrue(widget.label_gap_buttons["energy"].isHidden())
+        widget.label_gap_buttons["force"].click()
+        widget.label_gap_buttons["virial"].click()
+        self.assertEqual(selected, [[17], [4, 9, 17]])
+        widget.overview_review_button.click()
+        self.assertEqual(widget.page_tabs.currentIndex(), 2)
+
     def test_empty_state_open_action_requests_dataset_picker(self):
         widget = TrainingSetAuditWidget()
         requests = []

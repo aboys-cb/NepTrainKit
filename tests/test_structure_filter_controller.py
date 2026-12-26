@@ -149,6 +149,13 @@ def test_validation_error_keeps_previous_result_but_marks_it_stale(monkeypatch):
     controller.set_dataset(_dataset())
     good = _spec("good")
     bad = _spec("bad")
+    context = MagicMock()
+    controller.set_plot_context_provider(context)
+    bar = StructureFilterBar()
+    viewer = SimpleNamespace(structure_filter_bar=bar)
+    controller.stateChanged.connect(lambda state: ShowNepWidget._on_structure_filter_state_changed(viewer, state))
+    controller.previewReady.connect(lambda result: bar.set_result(len(result.indices), result.active_count, result.elapsed_ms))
+    controller.previewFailed.connect(bar.set_error)
 
     controller.set_spec(good)
     monkeypatch.setattr(
@@ -174,6 +181,14 @@ def test_validation_error_keeps_previous_result_but_marks_it_stale(monkeypatch):
     assert controller.state.error is error
     assert controller.state.stale
     assert not controller.result_is_current()
+    context.assert_not_called()
+    assert bar.match_button.text() == bar.tr("Error")
+    assert bar.match_button.toolTip() == "Invalid regex"
+    bar.open_editor = MagicMock()
+    bar.match_button.click()
+    bar.open_editor.assert_called_once_with("bad")
+    assert bar._result_tip is None
+    bar.deleteLater()
 
 
 def test_dataset_version_change_invalidates_cached_result(monkeypatch):

@@ -315,6 +315,7 @@ class ShowNepWidget(QWidget):
                     self.export_selected_action,
                     self.export_removed_action,
                     self.export_current_action,
+                    self.export_descriptor_action,
                 ),
             )
 
@@ -360,6 +361,7 @@ class ShowNepWidget(QWidget):
                     self.export_selected_action,
                     self.export_removed_action,
                     self.export_current_action,
+                    self.export_descriptor_action,
                 ),
             )
 
@@ -420,6 +422,14 @@ class ShowNepWidget(QWidget):
             lambda _checked=False: defer_if_popup_active(
                 lambda: self.export_active_structures()
             )
+        )
+
+        self.export_descriptor_action = Action(
+            QIcon(":/images/src/images/export.svg"),
+            self.tr("Export Selected Descriptors ({selected})…").format(selected=0),
+        )
+        self.export_descriptor_action.triggered.connect(
+            lambda _checked=False: defer_if_popup_active(self.export_selected_descriptors)
         )
 
         self._refresh_export_actions()
@@ -1019,8 +1029,8 @@ class ShowNepWidget(QWidget):
     def _invalidate_background_jobs(self) -> None:
         _loader.invalidate_background_jobs(self)
 
-    def _reload_with_nep_file(self, xyz_path, nep_file):
-        _loader.reload_with_nep_file(self, xyz_path, nep_file)
+    def _reload_with_nep_file(self, xyz_path, nep_file, *, recalculate=False):
+        _loader.reload_with_nep_file(self, xyz_path, nep_file, recalculate=recalculate)
 
     def _restore_selection(self, indices):
         _loader.restore_selection(self, indices)
@@ -1178,6 +1188,19 @@ class ShowNepWidget(QWidget):
     def export_removed_structures(self):
         """Export removed structures."""
         self._export_structures("removed")
+
+    def export_selected_descriptors(self):
+        """Keep the selection that was active when the export menu was used."""
+        if not self.export_descriptor_action.isEnabled() or not self._validate_export_scope("selected"):
+            return
+        data = self.nep_result_data
+        indices = tuple(data.select_index)
+        path = call_path_dialog(
+            self, self.tr("Export Selected Descriptors"), "file", default_filename="export_descriptor_data.out"
+        )
+        if path:
+            task = BackgroundTask(self, show_tip=True, title=self.tr("Exporting descriptors"))
+            task.start_work(data.export_descriptor_data, path, indices=indices)
 
     def _export_structures(self, scope: str):
         _actions.export_structures(self, scope)

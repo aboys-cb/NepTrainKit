@@ -228,9 +228,8 @@ class NepTrainKitMainWindow(FluentWindow):
         self.stackedWidget.currentChanged.connect(self._refresh_page_actions)
         self.stackedWidget.currentChanged.connect(self._audit_on_page_entry)
         self.stackedWidget.currentChanged.connect(self._refresh_app_status_bar)
-        self.show_nep_interface.statusSummaryChanged.connect(
-            self._refresh_app_status_bar
-        )
+        for page in (self.show_nep_interface, self.data_manager_interface, self.validation_page.library_widget):
+            page.statusSummaryChanged.connect(self._refresh_app_status_bar)
         self._refresh_page_actions()
         self._refresh_app_status_bar()
 
@@ -578,20 +577,33 @@ class NepTrainKitMainWindow(FluentWindow):
         page_titles = getattr(self, "_page_titles", {})
         page_title = str(page_titles.get(current, "") or "")
 
-        dataset_snap = (
-            show_nep.status_summary_snapshot()
-            if show_nep is not None and callable(getattr(show_nep, "status_summary_snapshot", None))
-            else {
-                "loaded": False,
-                "source_name": "",
-                "total": 0,
-                "active": 0,
-                "selected": 0,
-                "removed": 0,
-                "rejected": 0,
-                "current_frame": 0,
-            }
-        )
+        self.app_status_detail_label.clear()
+        self._app_status_sep.setVisible(current is not self.setting_interface)
+        if current in (self.validation_page, self.data_manager_interface):
+            if current is self.validation_page:
+                snap = current.library_widget.status_summary_snapshot()
+                scope = snap["suite_name"]
+                counts = [
+                    self.tr("{models} models · {items} items").format(**snap),
+                    self.tr("Completed {completed}/{total}").format(**snap),
+                    self.tr("Running {run_done}/{run_total}").format(**snap) if snap["running"]
+                    else self.tr("Pending {pending}").format(**snap),
+                ]
+            else:
+                snap = current.status_summary_snapshot()
+                scope = " · ".join(filter(None, (snap["project"], snap["suite"])))
+                counts = [
+                    self.tr("Showing {visible}/{total}").format(**snap),
+                    self.tr("Selected {selected}").format(**snap),
+                ]
+                if snap["scanning"]:
+                    counts.append(self.tr("Scanning folders…"))
+            self.app_status_context_label.setText(" · ".join(filter(None, (page_title, scope))))
+            pills = [(part, colors.TEXT_SECONDARY, colors.SURFACE_SUBTLE, colors.BORDER_SUBTLE)
+                     for part in counts]
+            pills[1] = (counts[1], colors.ACCENT_PRESSED, colors.ACCENT_SOFT, colors.ACCENT_BORDER)
+            self._set_app_status_pills(pills, fallback_text="", tooltip=" · ".join(counts))
+            return
 
         if current is make_ws and make_ws is not None:
             tab_title, seeds, cards, outputs = self._make_dataset_summary_snapshot()
@@ -629,18 +641,14 @@ class NepTrainKitMainWindow(FluentWindow):
                 fallback_text=metrics_text,
                 tooltip=metrics_text,
             )
-            if dataset_snap["loaded"]:
-                self.app_status_detail_label.setText(
-                    self.tr("Dataset: {total:,} frames · Sel {selected:,} · #{frame}").format(
-                        total=int(dataset_snap["total"]),
-                        selected=int(dataset_snap["selected"]),
-                        frame=int(dataset_snap["current_frame"]),
-                    )
-                )
-            else:
-                self.app_status_detail_label.setText("")
             return
 
+        if current is not self.training_set_audit_host:
+            self.app_status_context_label.setText(page_title)
+            self._set_app_status_pills([], fallback_text="", tooltip="")
+            return
+
+        dataset_snap = show_nep.status_summary_snapshot()
         if dataset_snap["loaded"]:
             source_name = str(dataset_snap["source_name"] or "")
             context_text = (
@@ -1051,7 +1059,15 @@ class NepTrainKitMainWindow(FluentWindow):
             return
         if getattr(self, "_training_set_audit_thread", None) is not None:
             return
-        QTimer.singleShot(0, self.open_training_set_audit)
+
+        def open_if_current():
+            if (self.stackedWidget.currentWidget() is self.training_set_audit_host
+                    and not self.training_set_audit_window.is_detached
+                    and getattr(self, "_training_set_audit_thread", None) is None
+                    and self.show_nep_interface.nep_result_data is not None):
+                self.open_training_set_audit()
+
+        QTimer.singleShot(0, open_if_current)
 
     def _refresh_page_actions(self, *_args) -> None:
         """Enable global actions only when the active page implements them."""
@@ -1455,6 +1471,7 @@ class NepTrainKitMainWindow(FluentWindow):
         *,
         initial_section: str = "summary",
         force: bool = False,
+        activate: bool = True,
     ) -> None:
         """Build and show Training Set Audit for ``result_data`` or the current dataset."""
         if getattr(getattr(self, "_thread_shutdown", None), "closing", False):
@@ -1477,7 +1494,8 @@ class NepTrainKitMainWindow(FluentWindow):
             and getattr(self, "_audited_result_signature", None) == signature
         ):
             self._training_set_audit_thread = None
-            self.training_set_audit_interface.set_result(cached_result)
+            if getattr(self.training_set_audit_interface, "_result", None) is not cached_result:
+                self.training_set_audit_interface.set_result(cached_result)
             if getattr(cached_result, "phase_inventory", None) is not None:
                 self.show_nep_interface.set_phase_inventory(
                     cached_result.phase_inventory,
@@ -1490,21 +1508,30 @@ class NepTrainKitMainWindow(FluentWindow):
             )
             if initial_section == "distribution":
                 self.training_set_audit_interface.show_distribution_explorer()
-            self._show_training_set_audit_surface()
+            if activate:
+                self._show_training_set_audit_surface()
             self._schedule_training_set_structure_evidence()
             return
         self.training_set_audit_interface.set_distribution_context(data=None)
         self.training_set_audit_interface.set_loading(dataset_id)
-        self._show_training_set_audit_surface()
+        if activate:
+            self._show_training_set_audit_surface()
+
+        def still_current() -> bool:
+            if token is not self._training_set_audit_token:
+                return False
+            self._training_set_audit_thread = None
+            if self.show_nep_interface.nep_result_data is not data:
+                self.training_set_audit_interface._set_empty_state()
+                self._audit_on_page_entry()
+                return False
+            if self._training_set_audit_signature(data) != signature:
+                self.open_training_set_audit(data, initial_section=initial_section, force=True, activate=False)
+                return False
+            return True
 
         def apply_result(result) -> None:
-            if token is not self._training_set_audit_token:
-                return
-            self._training_set_audit_thread = None
-            if getattr(self.show_nep_interface, "nep_result_data", None) is not data:
-                return
-            if self._training_set_audit_signature(data) != signature:
-                self.open_training_set_audit(data, initial_section=initial_section, force=True)
+            if not still_current():
                 return
             self._audited_result_data = data
             self._audited_result_signature = signature
@@ -1517,13 +1544,12 @@ class NepTrainKitMainWindow(FluentWindow):
             )
             if initial_section == "distribution":
                 self.training_set_audit_interface.show_distribution_explorer()
-            self._show_training_set_audit_surface()
             self._schedule_training_set_structure_evidence()
 
         def report_error(message: str) -> None:
-            if token is not self._training_set_audit_token:
+            if not still_current():
                 return
-            self._training_set_audit_thread = None
+            self.training_set_audit_interface.set_error(message)
             MessageManager.send_warning_message(
                 self.tr("Training Set Audit failed: {message}").format(message=message)
             )
@@ -1706,7 +1732,7 @@ def set_light_theme(app: QApplication) -> None:
     palette.setColor(QPalette.ColorRole.Text, QColor(colors.TEXT_PRIMARY))
     palette.setColor(QPalette.ColorRole.Button, QColor(colors.SURFACE_SUBTLE))
     palette.setColor(QPalette.ColorRole.ButtonText, QColor(colors.TEXT_PRIMARY))
-    palette.setColor(QPalette.ColorRole.Highlight, QColor(colors.ACCENT))
+    palette.setColor(QPalette.ColorRole.Highlight, QColor(colors.ACCENT_PRESSED))
     palette.setColor(QPalette.ColorRole.HighlightedText, Qt.GlobalColor.white)
     palette.setColor(QPalette.ColorRole.ToolTipBase, QColor(colors.SURFACE))
     palette.setColor(QPalette.ColorRole.ToolTipText, QColor(colors.TEXT_PRIMARY))
@@ -1763,7 +1789,7 @@ def configure_app(app: QApplication) -> None:
     """Apply the same theme, font, stylesheet, and translator used by the desktop app."""
     _try_import_src_rc()
     _register_gui_integrations()
-    setThemeColor(colors.ACCENT, save=False)
+    setThemeColor(colors.ACCENT_PRESSED, save=False)
     set_light_theme(app)
     app.setApplicationName("NepTrainKit")
     install_translator(app)
@@ -1795,7 +1821,7 @@ def create_app(argv: list[str] | None = None) -> QApplication:
     """Create or configure the shared Qt application instance."""
     apply_startup_opengl_preference(config=Config)
     setTheme(Theme.LIGHT)
-    setThemeColor(colors.ACCENT, save=False)
+    setThemeColor(colors.ACCENT_PRESSED, save=False)
     app = QApplication.instance()
     if app is None:
         app = QApplication(sys.argv if argv is None else argv)

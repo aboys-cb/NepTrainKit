@@ -445,7 +445,7 @@ class NepResultPlotWidget(QWidget):
         canvas = getattr(self, "canvas", None)
         result_data = getattr(canvas, "nep_result_data", None) if canvas is not None else None
         datasets = list(getattr(result_data, "datasets", None) or [])
-        if len(datasets) <= 1:
+        if len(datasets) <= 1 or getattr(canvas, "is_placeholder", False):
             strip.clear()
             strip.hide()
             return
@@ -505,7 +505,7 @@ class NepResultPlotWidget(QWidget):
         strip.show()
 
     def _on_spark_card_activated(self, dataset_index: int) -> None:
-        """Promote a double-clicked spark card's dataset into the main plot."""
+        """Promote the activated spark card's dataset into the main plot."""
         canvas = getattr(self, "canvas", None)
         if canvas is None:
             return
@@ -680,7 +680,7 @@ class NepResultPlotWidget(QWidget):
         canvas = getattr(self, "canvas", None)
         result_data = getattr(canvas, "nep_result_data", None) if canvas is not None else None
         datasets = list(getattr(result_data, "datasets", None) or [])
-        if not datasets:
+        if not datasets or getattr(canvas, "is_placeholder", False):
             if header is not None:
                 header.clear()
                 header.hide()
@@ -718,6 +718,8 @@ class NepResultPlotWidget(QWidget):
         thumbnail_dock = getattr(canvas, "thumbnail_dock", None)
 
         if header is not None:
+            if metrics and getattr(result_data, "prediction_source", "") == "nep_external":
+                metrics = dict(metrics, unverified_output=True)
             header.update_metrics(
                 metrics,
                 range_mode=str(range_mode) if range_mode is not None else None,
@@ -855,6 +857,7 @@ class NepResultPlotWidget(QWidget):
         tool_bar = getattr(self, "tool_bar", None)
         if tool_bar is None:
             return
+        tool_bar.set_plot_available(not getattr(canvas, "is_placeholder", False))
         tool_bar.panSignal.connect(canvas.pan)
         tool_bar.resetSignal.connect(canvas.auto_range)
         tool_bar.resetSignal.connect(self.refresh_stage_chrome)
@@ -905,7 +908,6 @@ class NepResultPlotWidget(QWidget):
         """
         self.tool_bar: NepDisplayGraphicsToolBar = tool
         self._connect_canvas_toolbar(self.canvas)
-        self.tool_bar.exportSignal.connect(self.export_descriptor_data)
         self.tool_bar.findMaxSignal.connect(self.find_max_error_point)
         self.tool_bar.discoverySignal.connect(self.find_non_physical_structures)
         self.tool_bar.sparseSignal.connect(self.sparse_point)
@@ -1264,17 +1266,6 @@ class NepResultPlotWidget(QWidget):
             return
 
         data.update_structure_metadata(box.remove_tag, box.new_tag_info, box.rename_tag_map)
-
-    def export_descriptor_data(self):
-        """Prompt for a destination file and export the selected descriptor rows."""
-        data = self.canvas.nep_result_data
-        if data is None:
-            MessageManager.send_info_message("NEP data has not been loaded yet!")
-            return
-        path = call_path_dialog(self, "Choose a file save ", "file", default_filename="export_descriptor_data.out")
-        if path:
-            thread = BackgroundTask(self, show_tip=True, title="Exporting descriptor data")
-            thread.start_work(data.export_descriptor_data, path)
 
     def _build_shift_energy_dialog(
         self,
@@ -1903,10 +1894,12 @@ class NepResultPlotWidget(QWidget):
             Loaded NEP result container exposing descriptors and structures.
         """
         self._enable_external_chrome(self.canvas)
+        self.canvas.set_nep_result_data(dataset)
         if self.last_figure_num != len(dataset.datasets):
-            self.canvas.init_axes(len(dataset.datasets))
+            # A bound VisPy canvas rebuilds its axes after matching the old property order.
+            if len(self.canvas.axes_list) != len(dataset.datasets):
+                self.canvas.init_axes(len(dataset.datasets))
             self.last_figure_num = len(dataset.datasets)
 
-        self.canvas.set_nep_result_data(dataset)
         self.canvas.plot_nep_result()
         self.refresh_stage_chrome()

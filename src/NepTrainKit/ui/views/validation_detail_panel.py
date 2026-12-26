@@ -9,6 +9,7 @@ from PySide6.QtCore import (
     QCoreApplication,
     QEvent,
     QModelIndex,
+    QSignalBlocker,
     QSize,
     Qt,
     QTimer,
@@ -47,6 +48,7 @@ from qfluentwidgets import (
 
 from NepTrainKit import palette
 from NepTrainKit.core.validation.protocols import headline_metrics_for_set, protocol_for_set
+from NepTrainKit.core.validation.scorecard import DEFAULT_TOLERANCE, compare as compare_metric, item_verdict
 from NepTrainKit.ui.canvas.curve_factory import create_curve_plot
 from NepTrainKit.ui.messages import translate_runtime_message
 from NepTrainKit.ui.plot_style import mkPen
@@ -81,6 +83,11 @@ def format_metric(value: float | None, better: str) -> str:
     if value is None:
         return ""
     return f"{value:+.2f}" if better == "closer-to-zero" else f"{value:.3g}"
+
+
+def compact_metric_label(key: str, label: str) -> str:
+    """Keep the full offset convention in tooltips and the metric selector."""
+    return label.partition("（")[0].partition(" (")[0].strip() if key == "shape_rmse" else label
 
 
 class ScorecardTableModel(QAbstractTableModel):
@@ -368,6 +375,9 @@ class RunDetailPanel(QWidget):
         self._series_styles = {}
         self.model_colors = {}
         self.baseline_id = None
+        self.tolerance = None
+        self._active_accuracy_frames = None
+        self._active_accuracy_meta = None
         self._current_key = None
         self.response_kind = "response"
         self.response_view_changed = self._redraw
@@ -685,20 +695,17 @@ class RunDetailPanel(QWidget):
         return grp[1] if grp is not None else None
 
     def _emit_active_inspect(self) -> None:
-        from NepTrainKit.ui.widgets.reference_response_plot import is_magnetic_eos
-
         benchmark = self._active_benchmark()
         if not (benchmark and benchmark.get("id")):
             return
-        if uses_accuracy_cards(benchmark) and getattr(self, "_active_accuracy_frames", None) is not None:
-            self.inspectFramesRequested.emit(benchmark["id"], list(self._active_accuracy_frames))
+        if uses_accuracy_cards(benchmark):
+            frames = self._active_accuracy_frames
+            if frames is None:
+                frames = range(benchmark["summary"]["frames"])
+            self.inspectFramesRequested.emit(benchmark["id"], list(frames))
             return
-        target_id = (
-            self.eos_current_id
-            if is_magnetic_eos(benchmark) and self.eos_current_id
-            else benchmark["id"]
-        )
-        self.inspectFramesRequested.emit(target_id, None)
+        target_id = self.eos_current_id if self.magnetic_selection else benchmark["id"]
+        self.inspectFramesRequested.emit(target_id or benchmark["id"], None)
 
     def _emit_active_sampling(self) -> None:
         from NepTrainKit.ui.widgets.reference_response_plot import is_magnetic_eos
@@ -714,12 +721,14 @@ class RunDetailPanel(QWidget):
             )
             self.samplingRequested.emit(target_id)
             return
-        if uses_accuracy_cards(benchmark) and getattr(self, "_active_accuracy_frames", None) is not None:
-            self.sendFramesToMakeDatasetRequested.emit(
-                benchmark["id"], list(self._active_accuracy_frames)
-            )
+        if uses_accuracy_cards(benchmark):
+            if self._active_accuracy_frames:
+                self.sendFramesToMakeDatasetRequested.emit(
+                    benchmark["id"], list(self._active_accuracy_frames)
+                )
             return
-        self.sendFramesToMakeDatasetRequested.emit(benchmark["id"], None)
+        target_id = self.eos_current_id if self.magnetic_selection else benchmark["id"]
+        self.sendFramesToMakeDatasetRequested.emit(target_id or benchmark["id"], None)
 
     def _emit_active_run(self) -> None:
         benchmark = self._active_benchmark()
@@ -765,7 +774,9 @@ class RunDetailPanel(QWidget):
         groups = self._groups if self._groups is not None else [("", *self._args)] if self._args[0] else []
         self._diagnostic_charts = []
         diagnostic = bool(groups and groups[0][1]["protocol"] == "diagnostic")
-        self.accuracy_tools.setVisible(bool(groups and uses_accuracy_cards(groups[0][1])))
+        # Unrun items skip the plot renderer, so invalidate the last selection before any early return.
+        self._active_accuracy_frames = None
+        self._active_accuracy_meta = None
         exchange = groups[0][1].get("summary", {}).get("exchange", {}) if groups else {}
         self.exchange_picker.setVisible(bool(exchange.get("projections")))
         for key in ("symmetric", "d_projection"):
@@ -790,6 +801,10 @@ class RunDetailPanel(QWidget):
         missing_count = sum(1 for _, _, run, _ in active_entries if run is None)
         has_succeeded = any(run and run.get("status") == "succeeded" for _, _, run, _ in active_entries)
         is_accuracy = bool(active_benchmark is not None and uses_accuracy_cards(active_benchmark))
+        self.accuracy_tools.setVisible(is_accuracy and has_succeeded)
+        if not is_accuracy or not has_succeeded:
+            with QSignalBlocker(self.accuracy_filter):
+                self.accuracy_filter.clear()
         show_unrun_card = bool(
             active_benchmark is not None
             and not has_succeeded
@@ -804,13 +819,20 @@ class RunDetailPanel(QWidget):
         )
         if show_unrun_card:
             if active_entries:
-                self.unrun_card_title.setText(self.tr("Not evaluated yet"))
+                pending = missing_count + sum(
+                    1 for _, _, run, _ in active_entries if run and run.get("status") == "failed"
+                )
+                self.unrun_card_title.setText(
+                    self.tr("No successful evaluations")
+                    if any(run is not None for _, _, run, _ in active_entries)
+                    else self.tr("Not evaluated yet")
+                )
                 self.unrun_card_desc.setText(
                     self.tr("Click below to evaluate {count} selected model(s) on {name}.").format(
-                        count=len(active_entries), name=active_benchmark["name"]
-                    )
+                        count=pending, name=active_benchmark["name"]
+                    ) if pending else self.tr("Unavailable")
                 )
-                self.unrun_card_button.show()
+                self.unrun_card_button.setVisible(bool(pending))
             else:
                 self.unrun_card_title.setText(self.tr("Select a potential to evaluate"))
                 self.unrun_card_desc.setText(
@@ -1017,7 +1039,10 @@ class RunDetailPanel(QWidget):
 
         protocol_kind = benchmark.get("protocol", "eos")
         is_eos_sampling = protocol_kind == "eos" or is_magnetic_eos(benchmark)
-        acc_meta = getattr(self, "_active_accuracy_meta", None) if uses_accuracy_cards(benchmark) else None
+        accuracy = uses_accuracy_cards(benchmark)
+        acc_meta = self._active_accuracy_meta if accuracy else None
+        self.inspector_sample_button.setEnabled(not accuracy or bool(self._active_accuracy_frames))
+        self.inspector_inspect_button.setEnabled(not accuracy or self._active_accuracy_frames != [])
         if is_eos_sampling:
             self.inspector_inspect_button.setText(self.tr("Inspect frames"))
             self.inspector_inspect_button.setToolTip(
@@ -1038,6 +1063,11 @@ class RunDetailPanel(QWidget):
                 self.tr("Send {count} seeds").format(count=count)
             )
             self.inspector_sample_button.setToolTip(scope_tip)
+        elif accuracy:
+            self.inspector_inspect_button.setText(self.tr("Inspect all frames"))
+            self.inspector_inspect_button.setToolTip(self.tr("Open the entire reference dataset"))
+            self.inspector_sample_button.setText(self.tr("Send seeds"))
+            self.inspector_sample_button.setToolTip(self.tr("No frame errors available for this selection"))
         else:
             self.inspector_inspect_button.setText(self.tr("Inspect frames"))
             self.inspector_inspect_button.setToolTip(
@@ -1054,8 +1084,6 @@ class RunDetailPanel(QWidget):
             self.inspector_panel.hide()
             return
         self.inspector_panel.setVisible(self._inspector_expanded)
-        from NepTrainKit.core.validation.scorecard import DEFAULT_TOLERANCE, compare as compare_metric
-
         active = self._active_group_tuple()
         tag, benchmark, entries = active if active is not None else groups[0]
         protocol_kind = benchmark.get("protocol", "eos")
@@ -1100,7 +1128,6 @@ class RunDetailPanel(QWidget):
             p.drawEllipse(0, 0, 8, 8)
             p.end()
             hdr_item.setIcon(QIcon(pix))
-        self._fit_inspector_table_columns()
         rows_data = []
         metric_labels = {
             "shape_rmse": QCoreApplication.translate("ScorecardTableModel", "Curve RMSE (offset removed)"),
@@ -1132,25 +1159,29 @@ class RunDetailPanel(QWidget):
         verdict_notes: list[str] = []
         regressed_notes: list[str] = []
         improved_notes: list[str] = []
-        comparable_count = 0
+        ranked = {m.key for m in headline_metrics_for_set(benchmark, protocol) if m.better != "none"}
+        tolerance = self.tolerance if self.tolerance is not None else DEFAULT_TOLERANCE
+        verdicts = []
         for metric in protocol.metrics:
             values = []
             for _, _, run, _ in entries:
                 value = (run.get("metrics") or {}).get(metric.key) if run and run["status"] == "succeeded" else None
                 values.append(format_metric(value, metric.better) if value is not None else "—")
-            if metric.headline or any(v != "—" for v in values):
+            if metric.key in ranked or any(v != "—" for v in values) or (metric.headline and metric.better == "none"):
                 name_text = metric_labels.get(metric.key, self.tr(metric.label))
-                short_name_text = name_text.replace("（去除常数偏移）", "").replace(" (offset removed)", "").strip()
+                short_name_text = compact_metric_label(metric.key, name_text)
                 label = f"{short_name_text} ({metric.unit})" if metric.unit else short_name_text
-                rows_data.append((label, name_text + (f" ({metric.unit})" if metric.unit else ""), values))
-            if metric.headline and metric.better != "none" and cur_entry and base_entry:
+                rows_data.append((metric.key, label, name_text + (f" ({metric.unit})" if metric.unit else ""), values))
+            if metric.key in ranked and cur_entry and base_entry:
                 cv = cur_metrics.get(metric.key)
                 bv = base_metrics.get(metric.key)
-                verdict = compare_metric(cv, bv, metric.better, DEFAULT_TOLERANCE, metric.abs_tolerance)
+                verdict = compare_metric(cv, bv, metric.better, tolerance, metric.abs_tolerance)
+                verdicts.append(verdict)
                 if verdict is not None:
-                    comparable_count += 1
-                    diff = float(cv) - float(bv)
+                    diff = abs(cv) - abs(bv) if metric.better == "closer-to-zero" else cv - bv
                     mname = metric_labels.get(metric.key, self.tr(metric.label))
+                    if metric.better == "closer-to-zero":
+                        mname = f"|{mname}|"
                     unit_suffix = f" {metric.unit}" if metric.unit else ""
                     if verdict == "worse":
                         regressed_notes.append(f"{mname} {diff:+.3g}{unit_suffix}")
@@ -1162,22 +1193,30 @@ class RunDetailPanel(QWidget):
                 fits = [(details or {}).get("model_fit") or {} for _, _, _, details in entries]
                 ref = (summary.get("fit") or {}).get(key)
                 if ref is not None:
-                    label = f"{sym} ({self.tr('Ref')} {ref:.3g})"
+                    label = f"{sym} ({unit}) · {self.tr('Ref')} {ref:.3g}"
                     full_label = f"{sym} ({unit}) · {self.tr('Reference')} {ref:.3g}"
                 else:
                     label = f"{sym} ({unit})"
                     full_label = label
-                rows_data.append((label, full_label, [format(fit[key], ".4g") if key in fit else "—" for fit in fits]))
+                rows_data.append((key, label, full_label, [format(fit[key], ".4g") if key in fit else "—" for fit in fits]))
 
         self.multi_model_table.setRowCount(len(rows_data))
-        for r_idx, (metric_label, tooltip_label, values) in enumerate(rows_data):
+        for r_idx, (key, metric_label, tooltip_label, values) in enumerate(rows_data):
             label_item = QTableWidgetItem(metric_label)
             label_item.setToolTip(tooltip_label)
             self.multi_model_table.setItem(r_idx, 0, label_item)
             for c_idx, val_text in enumerate(values, 1):
                 item = QTableWidgetItem(str(val_text))
+                if val_text == "—" and key in ("v0", "b0_gpa", "v0_error", "b0_error"):
+                    _, _, run, details = entries[c_idx - 1]
+                    fit = (details or {}).get("model_fit") or {}
+                    if run and run["status"] == "succeeded" and fit.get("reason"):
+                        item.setText(self.tr("Fit failed") if key in ("v0", "b0_gpa") else self.tr("Unavailable"))
+                        item.setToolTip(translate_runtime_message(fit["reason"]))
+                        item.setForeground(QColor(palette.WARNING_STRONG))
                 item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 self.multi_model_table.setItem(r_idx, c_idx, item)
+        self._fit_inspector_table_columns()
         fit_h = 34 + max(1, len(rows_data)) * 34 + 6
         self.multi_model_table.setMinimumHeight(min(fit_h, 280))
         self.multi_model_table.setMaximumHeight(max(fit_h, 120))
@@ -1189,23 +1228,30 @@ class RunDetailPanel(QWidget):
         card_border = "#E2E8F0"
         if cur_entry and base_entry:
             base_short = base_entry[1].split(" / ")[-1]
-            if regressed_notes:
+            verdict = item_verdict(verdicts)
+            if verdict == "worse":
                 heading_text = self.tr("Regressed vs {base}").format(base=base_short)
                 heading_color = palette.DANGER
                 card_bg = "#FEF2F2"
                 card_border = "#FECACA"
                 verdict_notes.append(" · ".join(regressed_notes))
-            elif improved_notes:
+            elif verdict == "better":
                 heading_text = self.tr("Improved vs {base}").format(base=base_short)
                 heading_color = palette.SUCCESS
                 card_bg = "#ECFDF5"
                 card_border = "#A7F3D0"
                 verdict_notes.append(" · ".join(improved_notes))
-            elif comparable_count > 0:
+            elif verdict == "same":
                 heading_text = self.tr("Within tolerance vs {base}").format(base=base_short)
                 heading_color = palette.TEXT_SECONDARY
-            elif cur_metrics and not base_metrics:
-                heading_text = self.tr("Baseline not evaluated on this item")
+            elif verdict == "incomplete" and cur_metrics:
+                heading_text = (
+                    self.tr("Comparison incomplete · {done}/{total} metrics").format(
+                        done=len(verdicts) - verdicts.count(None), total=len(verdicts)
+                    )
+                    if base_metrics else self.tr("Baseline not evaluated on this item")
+                )
+                verdict_notes.extend(improved_notes)
                 heading_color = palette.WARNING_STRONG
                 card_bg = "#FFFBEB"
                 card_border = "#FDE68A"
@@ -1221,9 +1267,10 @@ class RunDetailPanel(QWidget):
                 msg = f"{mname.split(' / ')[-1]}: {translate_runtime_message(w)}"
                 if msg not in all_warnings:
                     all_warnings.append(msg)
-            if run and run.get("status") == "failed" and run.get("error"):
+            if run and run.get("status") in ("failed", "unsupported"):
                 has_failed_run = True
-                msg = f"{mname.split(' / ')[-1]}: {translate_runtime_message(run['error'])}"
+                reason = translate_runtime_message(run.get("error") or "") or self.tr("Unavailable")
+                msg = f"{mname.split(' / ')[-1]}: {reason}"
                 if msg not in all_warnings:
                     all_warnings.append(msg)
 
@@ -1411,12 +1458,16 @@ class RunDetailPanel(QWidget):
         if self._groups or (self._args and self._args[0]):
             self._update_inspector(self._groups or [("", *self._args)])
 
-    def set_current_series(self, key):
-        previous = self._current_key
-        if previous == key:
+    def set_series_roles(self, key, baseline_id):
+        previous, old_base = self._current_key, self.baseline_id
+        if (previous, old_base) == (key, baseline_id):
             return
         self._current_key = key
-        for model in (previous, key):
+        self.baseline_id = baseline_id
+        if self._groups and uses_accuracy_cards(self._groups[0][1]):
+            self._redraw()
+            return
+        for model in {previous, key, old_base, baseline_id}:
             if model is not None:
                 for curve in self._curves.get(model, ()):
                     if curve.opts["pen"] is not None and not (curve.property("auxiliary") or curve.property("fixedStyle")):
@@ -1474,26 +1525,26 @@ class RunDetailPanel(QWidget):
         avail = self.multi_model_table.viewport().width()
         if avail < 260:
             avail = max(340, self.inspector_panel.width() - 28)
-        if n_models <= 3:
-            metric_min = 172 if n_models <= 2 else 170
-            val_w = max(58, min(88, (avail - metric_min) // n_models))
+        # Fit actual values and translated failure reasons before allocating the metric column.
+        default_width = max(58, min(88, (avail - 192) // n_models))
+        body_fm = self.multi_model_table.fontMetrics()
+        widths = []
+        for col in range(1, cols):
+            cells = (self.multi_model_table.item(row, col) for row in range(self.multi_model_table.rowCount()))
+            widest = max((body_fm.horizontalAdvance(cell.text()) for cell in cells if cell), default=0)
+            widths.append(max(default_width, widest + 18))
+        if avail - sum(widths) >= 168:
             header_view.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-            for col in range(1, cols):
-                header_view.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
-                self.multi_model_table.setColumnWidth(col, val_w)
-            self.multi_model_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         else:
-            val_w = 68
             header_view.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
-            self.multi_model_table.setColumnWidth(0, 140)
-            for col in range(1, cols):
-                header_view.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
-                self.multi_model_table.setColumnWidth(col, val_w)
-            self.multi_model_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            self.multi_model_table.setColumnWidth(0, 192)
+        self.multi_model_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         fm = header_view.fontMetrics()
         col_names = getattr(self, "_inspector_col_names", ())
-        text_budget = max(28, val_w - 24)
-        for col in range(1, cols):
+        for col, val_w in enumerate(widths, 1):
+            header_view.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
+            self.multi_model_table.setColumnWidth(col, val_w)
+            text_budget = max(28, val_w - 24)
             hdr_item = self.multi_model_table.horizontalHeaderItem(col)
             if hdr_item is not None and (col - 1) < len(col_names):
                 hdr_item.setText(fm.elidedText(col_names[col - 1], Qt.TextElideMode.ElideRight, text_budget))

@@ -12,7 +12,7 @@ import re
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QCoreApplication, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from NepTrainKit import palette
+from NepTrainKit.core.io.selection import is_parity_plot, plot_x_coordinates
 from NepTrainKit.ui.canvas.sampling import plot_sample_indices
 
 
@@ -172,7 +173,7 @@ def _humanize_plot_title(title: str, display_title: str) -> str:
 
 
 def _extract_xy_arrays(dataset: Any) -> tuple[np.ndarray | None, np.ndarray | None]:
-    """Extract reference (x) and predicted (y) arrays safely from a dataset."""
+    """Use the same axes as the main plot, including DeepMD and unlabelled frames."""
     if dataset is None:
         return None, None
     try:
@@ -181,8 +182,11 @@ def _extract_xy_arrays(dataset: Any) -> tuple[np.ndarray | None, np.ndarray | No
         if cols > 0 and now_data is not None:
             arr = np.asarray(now_data, dtype=np.float64)
             if arr.ndim == 2 and arr.shape[0] > 0 and arr.shape[1] >= 2 * cols:
-                y_vals = arr[:, :cols].ravel()
-                x_vals = arr[:, cols : 2 * cols].ravel()
+                y_vals = arr[:, getattr(dataset, "y_cols", slice(None, cols))].ravel()
+                if hasattr(dataset, "x_cols"):
+                    x_vals = plot_x_coordinates(dataset, arr)
+                else:
+                    x_vals = arr[:, cols : 2 * cols].ravel()
                 return x_vals, y_vals
     except Exception:
         pass
@@ -242,9 +246,8 @@ def compute_fallback_dataset_metrics(dataset: Any) -> dict[str, Any]:
     key = title.lower()
     is_descriptor = key == "descriptor"
     prediction_only = bool(getattr(dataset, "prediction_only", False))
-    parity_mode = bool(getattr(dataset, "parity_mode", not is_descriptor))
-    show_rmse = bool(getattr(dataset, "show_rmse", parity_mode and not is_descriptor))
-    parity = bool(parity_mode and not is_descriptor)
+    parity = is_parity_plot(dataset) and not is_descriptor
+    show_rmse = bool(getattr(dataset, "show_rmse", parity))
 
     unit_info = _CANONICAL_UNITS.get(key)
     if unit_info is None and "polar" in key:
@@ -253,12 +256,13 @@ def compute_fallback_dataset_metrics(dataset: Any) -> dict[str, Any]:
     metric_unit = unit_info[1] if unit_info is not None else display_unit
     metric_scale = unit_info[2] if unit_info is not None else 1.0
 
-    if not parity or not show_rmse or prediction_only:
+    if not parity or not show_rmse:
         return {
             "title": title,
             "display_title": display_title,
             "unit": display_unit,
             "parity": parity,
+            "prediction_only": prediction_only,
             "has_metrics": False,
             "rmse": float("nan"),
             "rmse_text": "",
@@ -843,7 +847,7 @@ class PlotStageHeaderBar(QFrame):
                 self.range_mode_control.set_compact(True)
                 self.thumbnail_dock_control.set_compact(True)
                 self._controls_layout.setSpacing(6)
-                if available < 420 and layout is not None:
+                if layout is not None:
                     layout.setContentsMargins(8, 0, 8, 0)
                     layout.setSpacing(4)
 
@@ -888,6 +892,12 @@ class PlotStageHeaderBar(QFrame):
         raw_unit = str(metrics.get("unit") or "").strip()
 
         title_text, unit_text = self._resolve_title_and_unit(raw_title, raw_display, raw_unit)
+        if metrics.get("prediction_only"):
+            title_text = self.tr("{property} · Prediction only (no reference)").format(
+                property=_spark_card_title(metrics, raw_title)
+            )
+        if metrics.get("unverified_output"):
+            title_text += " · " + QCoreApplication.translate("ShowNepWidget", "Unverified .out")
         self._unit_text = unit_text
         self.title_label.setText(title_text)
         self.title_label.setToolTip(f"{title_text} ({unit_text})" if unit_text else title_text)
@@ -1165,7 +1175,7 @@ def _spark_card_title(metrics: Mapping[str, Any] | None, raw_title: str) -> str:
     canonical = _SPARK_CARD_TITLES.get(key)
     if canonical is not None:
         if not display or display.lower() in {key, canonical.lower()}:
-            return canonical
+            return QCoreApplication.translate("PropertySparkCard", canonical)
         return display
     return _humanize_plot_title(title, display)
 
@@ -1262,8 +1272,7 @@ def _extract_positions_for_structure_indices(dataset: Any, indices: set[int]) ->
             if row_idx.size == 0:
                 return _EMPTY_POS_2D
             rows = np.asarray(all_data)[row_idx]
-            x_slice = y_cols if bool(getattr(dataset, "prediction_only", False)) else x_cols
-            px = rows[:, x_slice].ravel()
+            px = plot_x_coordinates(dataset, rows, row_idx)
             py = rows[:, y_cols].ravel()
             return np.column_stack([px, py]).astype(np.float32, copy=False)
     except Exception:
@@ -1406,7 +1415,7 @@ def _build_fallback_spark_payloads(canvas: Any) -> list[dict[str, Any]]:
     for idx in slot_indices:
         ds = datasets[idx]
         raw_title = str(getattr(ds, "title", "") or "").strip()
-        parity_mode = bool(getattr(ds, "parity_mode", raw_title.lower() != "descriptor"))
+        parity_mode = is_parity_plot(ds)
 
         metrics = None
         if callable(get_metrics_fn):
@@ -2130,7 +2139,7 @@ class _SparkScatterView(QWidget):
 
 
 class PropertySparkCard(QFrame):
-    """Native rounded Qt KPI spark-card with single-click picking and double-click switch."""
+    """Use the heading or keyboard to switch plots and the scatter area to pick frames."""
 
     activated = Signal(int)
     pointPickRequested = Signal(int, float, float, float, float)
@@ -2138,6 +2147,7 @@ class PropertySparkCard(QFrame):
     def __init__(self, dataset_index: int = 0, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("propertySparkCard")
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.setMouseTracking(True)
@@ -2258,7 +2268,10 @@ class PropertySparkCard(QFrame):
         raw_title = str(payload.get("title") or metrics.get("title") or "").strip()
 
         title_text = _spark_card_title(metrics, raw_title)
-        badge_text = _compact_spark_badge_text(metrics, raw_title)
+        badge_text = (
+            self.tr("Prediction only") if metrics.get("prediction_only")
+            else _compact_spark_badge_text(metrics, raw_title)
+        )
         self.title_label.setText(title_text)
         if badge_text:
             self.metric_badge.setText(badge_text)
@@ -2268,7 +2281,10 @@ class PropertySparkCard(QFrame):
             self.metric_badge.hide()
 
         tooltip = f"{title_text} · {badge_text}" if badge_text else title_text
-        self.setToolTip(tooltip)
+        hint = self.tr("Click the title to open this plot. Click a point to inspect its frame.")
+        self.setToolTip(f"{tooltip}\n{hint}")
+        self.setAccessibleName(tooltip)
+        self.setAccessibleDescription(hint)
 
         self.set_active(bool(payload.get("active", False)))
         self.scatter_view.set_payload(payload)
@@ -2283,9 +2299,26 @@ class PropertySparkCard(QFrame):
         self.update()
         super().leaveEvent(event)
 
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt override
+        if event.key() in (Qt.Key.Key_Enter, Qt.Key.Key_Return, Qt.Key.Key_Space):
+            if not event.isAutoRepeat():
+                self._emit_activated()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt override
+        if event.button() == Qt.MouseButton.LeftButton and event.position().y() < self.scatter_view.parentWidget().y():
+            self._emit_activated()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 - Qt override
         if event.button() == Qt.MouseButton.LeftButton:
-            self._emit_activated()
+            # The first press already switched the header's slot to the previous plot.
+            if event.position().y() >= self.scatter_view.parentWidget().y():
+                self._emit_activated()
             event.accept()
             return
         super().mouseDoubleClickEvent(event)
@@ -2320,8 +2353,8 @@ class PropertySparkCard(QFrame):
                 card_path.addRoundedRect(rect, 8.0, 8.0)
 
                 painter.fillPath(card_path, QColor("#FFFFFF"))
-                border_color = QColor(palette.ACCENT_BORDER if self._hovered else palette.BORDER_STRONG)
-                painter.setPen(QPen(border_color, 1.0))
+                border_color = palette.ACCENT_BORDER if self._hovered else palette.BORDER_STRONG
+                painter.setPen(QPen(QColor(palette.ACCENT), 2.0) if self.hasFocus() else QPen(QColor(border_color), 1.0))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawPath(card_path)
         finally:

@@ -166,7 +166,9 @@ class MakeDataWidget(QWidget):
         self._undo_tx_before: dict | None = None
         self.init_action()
         self.init_ui()
-        self.dataset=None
+        self.dataset = None
+        self._seed_source = ""
+        self._refresh_structure_preview()
         self._last_recorded_snapshot = self._snapshot_workflow_config()
 
     def _snapshot_workflow_config(self) -> dict:
@@ -555,6 +557,7 @@ class MakeDataWidget(QWidget):
         self.setting_group.viewOutputSignal.connect(self.request_selected_outputs)
         self.setting_group.viewAllOutputsSignal.connect(self.request_all_outputs)
         self.workspace_card_widget.set_command_bar(self.setting_group)
+        self.workspace_card_widget.open_seeds_button.clicked.connect(self.open_file)
 
         self.path_label = HyperlinkLabel(self)
         self.path_label.setFixedHeight(30)
@@ -1185,7 +1188,8 @@ class MakeDataWidget(QWidget):
         if len(structures_list)==0:
             return
         self._invalidate_workflow_results()
-        self.dataset=structures_list
+        self.dataset = structures_list
+        self._seed_source = ", ".join(Path(path).name for path in paths)
         self._refresh_sampling_context()
         self._refresh_input_count_previews()
         self._refresh_structure_preview()
@@ -1241,6 +1245,7 @@ class MakeDataWidget(QWidget):
 
         self._invalidate_workflow_results()
         self.dataset = converted if converted else None
+        self._seed_source = title
         if title or workflow is not None:
             self._set_active_workflow(
                 None,
@@ -1408,7 +1413,25 @@ class MakeDataWidget(QWidget):
 
     def _refresh_structure_preview(self) -> None:
         """Keep the right inspector's collapsible 3D preview synced with dataset state."""
-        guidance_panel = getattr(self.workspace_card_widget, "guidance_panel", None)
+        area = self.workspace_card_widget
+        if not area.cards:
+            area.guidance_panel.preview_section.setVisible(bool(self.dataset))
+            if self.dataset:
+                area.start_title.setText(self.tr("{count:,} seed structures ready").format(count=len(self.dataset)))
+                source = self._seed_source or ""
+                sample = self.dataset[:8]
+                if all("validation_source_frame" in getattr(atom, "info", {}) for atom in sample):
+                    frames = ", ".join(str(atom.info["validation_source_frame"]) for atom in sample)
+                    source += " · " + self.tr("Source indices: {frames}").format(frames=frames)
+                    if len(self.dataset) > 8:
+                        source += "…"
+                area.empty_label.setText(source)
+                area.open_seeds_button.setText(self.tr("Replace structures"))
+            else:
+                area.start_title.setText(self.tr("Build a workflow"))
+                area.empty_label.setText(self.tr("Drop structure files here or start with a template or a card."))
+                area.open_seeds_button.setText(self.tr("Open structures"))
+        guidance_panel = area.guidance_panel
         setter = getattr(guidance_panel, "set_preview_datasets", None)
         if not callable(setter):
             return

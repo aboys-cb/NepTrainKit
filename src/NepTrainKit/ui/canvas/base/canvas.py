@@ -84,7 +84,7 @@ def dataset_axis_labels(dataset) -> tuple[str | None, str | None]:
     labels = _parity_axis_labels(raw_title)
     if getattr(dataset, "prediction_only", False):
         label = labels[1] if labels else _tr("Predicted value")
-        return label, label
+        return _tr("Original frame index"), label
     return labels if labels is not None else (None, None)
 
 

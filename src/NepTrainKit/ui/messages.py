@@ -442,7 +442,19 @@ def translate_runtime_message(message) -> str:
 
 def _runtime_message_catalog() -> None:
     """Literal catalog for lupdate; runtime translations are applied centrally."""
+    QCoreApplication.translate("RuntimeMessage", "Dense curve interpolation is only available for 1D energy scans and EOS curves.")
+    QCoreApplication.translate("RuntimeMessage", "Frames in this scan have different periodic boundary conditions.")
+    QCoreApplication.translate("RuntimeMessage", "Frames in this scan do not share the same atom ordering.")
+    QCoreApplication.translate("RuntimeMessage", "Scan contains non-periodic or degenerate cells.")
+    QCoreApplication.translate("RuntimeMessage", "Adjacent frames contain strictly antiparallel spins (180° rotation path is ambiguous); dense curve disabled.")
+    QCoreApplication.translate("RuntimeMessage", "Interpolated cell became degenerate.")
+    QCoreApplication.translate("RuntimeMessage", "Interpolated intermediate structures have overlapping atoms; dense curve disabled.")
+    QCoreApplication.translate("RuntimeMessage", "No eligible 1D scan branch found.")
+    QCoreApplication.translate("RuntimeMessage", "Missing model snapshot.")
+    QCoreApplication.translate("RuntimeMessage", "Invalid predicted energies.")
     QCoreApplication.translate("RuntimeMessage", "__language_probe__")
+    QCoreApplication.translate("RuntimeMessage", "Minimum outside the sampled interior; fit unavailable.")
+    QCoreApplication.translate("RuntimeMessage", "Unphysical or unbracketed fit")
     QCoreApplication.translate(
         "RuntimeMessage", "Raw structure descriptors are required for structured balanced FPS."
     )

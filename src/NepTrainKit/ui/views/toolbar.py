@@ -1,8 +1,8 @@
 """Toolbar widgets that expose plotting and structure manipulation actions."""
 
 from PySide6.QtCore import Signal, QSize
-from PySide6.QtGui import QAction, QIcon, QActionGroup
-from qfluentwidgets import CommandBar, Action, CommandBarView
+from PySide6.QtGui import QIcon, QActionGroup
+from qfluentwidgets import Action, CommandBarView
 
 
 class KitToolBarBase(CommandBarView):
@@ -72,7 +72,6 @@ class NepDisplayGraphicsToolBar(KitToolBarBase):
     deleteSignal = Signal()
     editInfoSignal = Signal()
     revokeSignal = Signal()
-    exportSignal = Signal()
     shiftEnergySignal = Signal()
     inverseSignal = Signal()
     selectIndexSignal = Signal()
@@ -91,19 +90,26 @@ class NepDisplayGraphicsToolBar(KitToolBarBase):
 
     def init_actions(self):
         """Populate toolbar actions for interacting with NEP plots."""
+        self._plot_available = True
+        self._reference_only = False
+        self.bar.moreButton.setToolTip(self.tr("More selection, analysis and editing tools"))
         # View and pointer modes.
-        self.addButton(self.tr("Reset View"), QIcon(":/images/src/images/init.svg"), self.resetSignal)
+        self.addButton(
+            self.tr("Reset View"), QIcon(":/images/src/images/init.svg"), self.resetSignal, action_key="reset"
+        )
         pan_action = self.addButton(
             self.tr("Pan View"),
             QIcon(":/images/src/images/pan.svg"),
             self.pan,
             True,
+            action_key="pan",
         )
         pen_action = self.addButton(
             self.tr("Mouse Selection"),
             QIcon(":/images/src/images/pen.svg"),
             self.pen,
             True,
+            action_key="lasso",
         )
         self.action_group = QActionGroup(self)
         self.action_group.setExclusive(True)
@@ -123,6 +129,7 @@ class NepDisplayGraphicsToolBar(KitToolBarBase):
             self.tr("Select by Range"),
             QIcon(":/images/src/images/data_range.svg"),
             self.rangeSignal,
+            action_key="range",
         )
         self.addButton(
             self.tr("Select by Lattice"),
@@ -171,19 +178,22 @@ class NepDisplayGraphicsToolBar(KitToolBarBase):
             self.tr("Undo selection"),
             QIcon(":/images/src/images/undo_selection.svg"),
             self.undoSelectionSignal,
+            action_key="undo_selection",
         )
         self.addButton(
             self.tr("Undo delete"),
             QIcon(":/images/src/images/undo_delete.svg"),
             self.revokeSignal,
+            action_key="revoke",
         )
         self.addButton(
             self.tr("Delete selected items"),
             QIcon(":/images/src/images/delete.svg"),
             self.deleteSignal,
+            action_key="delete",
         )
 
-        # Dataset-level analysis and export.
+        # Dataset-level actions.
         self.addSeparator()
         self.addButton(
             self.tr("Training Set Audit"),
@@ -196,12 +206,6 @@ class NepDisplayGraphicsToolBar(KitToolBarBase):
             QIcon(":/images/src/images/edit_info.svg"),
             self.editInfoSignal,
             action_key="edit_info",
-        )
-        self.addButton(
-            self.tr("Export structure descriptor"),
-            QIcon(":/images/src/images/export.svg"),
-            self.exportSignal,
-            action_key="export_descriptor",
         )
         self.addButton(
             self.tr("Send selected structures to Make Dataset"),
@@ -225,6 +229,26 @@ class NepDisplayGraphicsToolBar(KitToolBarBase):
             action_key="dft_d3",
         )
 
+    def set_plot_available(self, available: bool) -> None:
+        self._plot_available = available
+        if not available:
+            self.reset()
+            self._actions["delete"].setEnabled(False)
+        for key in ("reset", "pan", "lasso", "range", "revoke"):
+            self._actions[key].setEnabled(available)
+        self.set_reference_only(self._reference_only)
+
+    def set_frame_scope(self, ready: bool, selected: int) -> None:
+        self._actions["undo_selection"].setEnabled(ready)
+        delete = self._actions["delete"]
+        delete.setEnabled(self._plot_available and ready and selected > 0)
+        suffix = f" ({selected})" if selected else ""
+        delete.setText(self.tr("Delete selected items") + suffix)
+        delete.setToolTip(delete.text())
+        send = self._actions["send_to_make_dataset"]
+        send.setText(self.tr("Send to Make Dataset") + suffix)
+        send.setToolTip(self.tr("Send selected structures to Make Dataset") + suffix)
+
     def set_training_set_check_enabled(self, enabled: bool) -> None:
         """Enable the dataset-wide Training Set Audit entry."""
         action = self._actions.get("training_set_check")
@@ -238,8 +262,10 @@ class NepDisplayGraphicsToolBar(KitToolBarBase):
             action.setEnabled(bool(enabled))
 
     def set_reference_only(self, reference_only: bool) -> None:
+        self._reference_only = reference_only
+        self._actions["find_max_error"].setEnabled(self._plot_available and not reference_only)
         for key in (
-            "find_max_error", "sparse_samples", "export_descriptor", "energy_baseline_shift", "dft_d3", "edit_info",
+            "sparse_samples", "energy_baseline_shift", "dft_d3", "edit_info",
         ):
             self._actions[key].setEnabled(not reference_only)
 
@@ -327,7 +353,14 @@ class StructureToolBar(KitToolBarBase):
             self.tr("Drop all bad"),
             QIcon(":/images/src/images/delete.svg"),
             self.dropRejectSignal,
-        )
+            action_key="drop_rejected",
+        ).setEnabled(False)
+
+    def set_reject_count(self, count: int) -> None:
+        action = self._actions["drop_rejected"]
+        action.setEnabled(count > 0)
+        action.setText(self.tr("Drop all bad") + f" ({count})")
+        action.setToolTip(action.text())
 
     def _reject_changed(self, checked: bool) -> None:
         """Emit the reject toggle state for the current structure."""

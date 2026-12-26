@@ -161,7 +161,7 @@ class StructureFilterController(QObject):
         self._running_job_id = job_id
         self._busy = True
         dataset_id = id(dataset)
-        plot_context = self._resolve_plot_context()
+        plot_context = self._resolve_plot_context() if self.uses_plot_coordinates() else None
         plot_key = self._plot_context_key(plot_context)
         self.state.running = True
         self.state.error = None

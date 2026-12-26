@@ -7,6 +7,8 @@ from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
+from test_validation_ui import _wait_until
+
 from NepTrainKit.core.validation import Library, ValidationService
 from NepTrainKit.core.validation.service import find_model_files
 from NepTrainKit.ui.pages import data_manager
@@ -51,7 +53,7 @@ def test_find_models_prefers_valid_nep_then_detects_other_txt_headers(tmp_path):
     assert find_model_files(tmp_path) == [first]
     second = write_model(tmp_path / "second.txt", "nep4_spin 1 Fe\n")
     assert find_model_files(tmp_path) == [first, second]
-    assert data_manager._dropped_models(mime_for(tmp_path, first)) == [first, second]
+    assert data_manager._discover_drop([tmp_path, first], False) == ([first, second], [], False)
 
 
 @pytest.fixture
@@ -109,7 +111,7 @@ def test_valid_drop_is_prefilled_and_one_confirmation_saves_snapshot(
     page.dropEvent(event)
     returned_from_drop = True
     assert event.isAccepted()
-    QCoreApplication.sendPostedEvents(page, QEvent.Type.MetaCall)
+    assert _wait_until(lambda: bool(service.models()))
     saved, = service.models()
     assert saved["name"] == "training-run" and saved["dataset_ref"] == {}
     assert all(saved[key] is None for key in ("energy", "force", "virial", "data_size"))

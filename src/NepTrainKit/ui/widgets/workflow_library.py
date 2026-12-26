@@ -27,6 +27,7 @@ from qfluentwidgets import (
     setFont,
 )
 
+from NepTrainKit import palette
 from NepTrainKit.core.workflow_library import WorkflowEntry
 
 _ENTRY_ROLE = int(Qt.ItemDataRole.UserRole)
@@ -440,16 +441,19 @@ class WorkflowLibraryPanel(QFrame):
         self.current_caption.setText(
             self.tr("PREVIEW") if template_preview else self.tr("CURRENT")
         )
-        self.current_label.setText(name or self.tr("Unsaved workflow"))
+        self.current_label.setText(name or self.tr("New workflow"))
         if template_preview:
             status_text = self.tr("Not modified")
+        elif dirty:
+            status_text = self.tr("Unsaved changes")
+        elif workflow_id:
+            status_text = self.tr("All changes saved")
         else:
-            status_text = (
-                self.tr("Unsaved changes") if dirty else self.tr("All changes saved")
-            )
+            status_text = self.tr("Unsaved workflow") if has_cards else self.tr("No cards yet")
+        self.save_button.setEnabled(has_cards)
         self.dirty_label.setText(status_text)
         self.dirty_label.setStyleSheet(
-            "color: #b36b00;" if dirty else "color: #718087;"
+            "color: #925700;" if dirty else f"color: {palette.TEXT_SECONDARY};"
         )
         self.save_button.setText(
             self.tr("Save workflow")

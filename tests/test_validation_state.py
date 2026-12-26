@@ -250,8 +250,8 @@ def test_split_classes_preserve_qt_i18n_contexts(scored):
 
         panel = detail_panel_module.RunDetailPanel()
         assert panel.inspector_title.text() == "定量指标"
-        assert panel.verdict_heading.text() == "分层诊断与比较结论"
-        assert panel.inspector_sample_button.text() == "送入卡片工作流补采样"
+        assert panel.verdict_heading.text() == "对比结论"
+        assert panel.inspector_sample_button.text() == "发送种子"
         panel.close()
         panel.deleteLater()
 

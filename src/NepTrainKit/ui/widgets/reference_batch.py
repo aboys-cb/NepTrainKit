@@ -1,5 +1,6 @@
 """Review multiple independent reference datasets without running model predictions."""
 
+import os
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Slot
@@ -24,6 +25,35 @@ from NepTrainKit.core.validation.protocols.response import suggest_response_sett
 from NepTrainKit.core.validation.recognition import AUTO_EOS_GROUP, eos_scan_groups
 from NepTrainKit.ui.messages import translate_runtime_message
 from NepTrainKit.ui.threads import BackgroundTask
+
+
+def reference_files_in_folder(directory, stopped):
+    """Discover visible EXTXYZ sources without walking hidden subtrees."""
+    found = []
+    for root, dirs, files in os.walk(directory):
+        if stopped():
+            break
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for name in files:
+            if stopped():
+                break
+            if not name.startswith(".") and name.lower().endswith((".xyz", ".extxyz")):
+                path = Path(root) / name
+                if path.is_file():
+                    found.append(path.resolve())
+    return sorted(found)
+
+
+def _inspect_sources(paths, stopped):
+    files = set()
+    for path in map(Path, paths):
+        if stopped():
+            return []
+        if path.is_dir():
+            files.update(reference_files_in_folder(path, stopped))
+        else:
+            files.add(path.resolve())
+    return inspect_references(sorted(files), stopped)
 
 
 def inspect_references(paths, stopped=lambda: False):
@@ -148,9 +178,9 @@ class ReferenceBatchDialog(QDialog):
         self.suite = EditableComboBox(top_card)
         self.suite.setMinimumWidth(260)
         self.suite.addItems([s["name"] for s in service.suites()])
-        default_suite = suite_name.strip() or (
-            Path(paths[0]).parent.name if paths else ""
-        ) or self.tr("Default validation suite")
+        source = Path(paths[0]) if paths else None
+        folder = source if source and source.is_dir() else source.parent if source else None
+        default_suite = suite_name.strip() or (folder.name if folder else "") or self.tr("Default validation suite")
         self.suite.setText(default_suite)
         self.suite.setPlaceholderText(self.tr("Choose or name a validation suite"))
         self.directory_groups = CheckBox(self.tr("Use source folders as topics"), top_card)
@@ -229,9 +259,7 @@ class ReferenceBatchDialog(QDialog):
         task.finished.connect(self._finished)
         task.finished.connect(task.deleteLater)
         self.destroyed.connect(task.stop_work)
-        task.start_work(
-            inspect_references, sorted({str(Path(p).resolve()) for p in paths}), task.isInterruptionRequested
-        )
+        task.start_work(_inspect_sources, paths, task.isInterruptionRequested)
 
     @Slot(object)
     def _loaded(self, rows):
@@ -243,6 +271,7 @@ class ReferenceBatchDialog(QDialog):
         self.table.blockSignals(False)
         self.status.setText(
             self.tr("Review detected validation types before importing. Invalid files are unchecked automatically.")
+            if rows else self.tr("No supported files found in the selected folders.")
         )
         self.edit.setEnabled(bool(rows))
 

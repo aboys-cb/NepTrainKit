@@ -423,7 +423,7 @@ def _draw_response_curves(panel, benchmark, entries):
                     dense_branch = (
                         model_dense.get(f"{benchmark['id']}::{label}")
                         or model_dense.get(branch_key)
-                        or (next(iter(model_dense.values())) if len(model_dense) == 1 else None)
+                        or (next(iter(model_dense.values())) if len(branches) == len(model_dense) == 1 else None)
                     )
                 if dense_branch is not None and x and y:
                     d_xs, d_vals = dense_branch

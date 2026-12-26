@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: NepTrainKit \n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-25 09:59+0800\n"
+"POT-Creation-Date: 2026-12-26 13:35+0800\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -19,67 +19,63 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Generated-By: Babel 2.18.0\n"
 
-#: ../../source/module/data-management.md:1 4035a85138b24d9f8f743976f4bf3f49
-msgid "项目与数据管理（Projects）"
-msgstr "Projects & Data Management"
+#: ../../source/module/data-management.md:1 a441974382f348939b1fd8377cca4167
+msgid "势函数库（Potential Library）"
+msgstr "Potential Library"
 
-#: ../../source/module/data-management.md:3 423d8e5c0a8941aca1b18392d89a8c2c
+#: ../../source/module/data-management.md:3 8c0f312ca78641b99316e9c5dbb33b43
 msgid ""
-"左侧的 `项目` "
-"页（也称数据管理）用来整理不同材料体系和不同训练轮次的模型版本、数据路径和备注。它不负责生成结构，也不负责训练模型；当你的硬盘里已经攒下十几版 "
-"`nep.txt` 和几十个候选池时，这一页帮你把“哪个模型是用哪份数据练的、当时改了什么”记清楚，并一键送去 [模型验证](model-"
-"validation.md) 做对比。"
+"左侧的 `势函数库` "
+"页用来整理、检索和对比不同材料体系与不同训练轮次的势函数版本、关联训练数据路径和备注。它不负责生成结构，也不负责训练模型；当你的硬盘里已经攒下十几版"
+" `nep.txt` 时，这一页帮你把“每个势函数的类型、元素、来源目录、训练数据、历史精度和备注”记清楚，并支持多选一键送去 [模型验证"
+"](model-validation.md) 做横向对比。"
 msgstr ""
-"The `Projects` page (also referred to as Data Management) organizes model"
-" versions, dataset paths, and notes across material systems and training "
-"rounds. It does not generate structures or train potentials; once you "
-"have a dozen `nep.txt` files and candidate pools on disk, it helps you "
-"remember which dataset trained which model and send saved models straight"
-" to [Model Validation](model-validation.md)."
+"Open `Potential Library` in the sidebar to organize, find and compare "
+"potential versions across material systems and training rounds. For each "
+"`nep.txt`, you can track the model type, elements, source folder, "
+"training data, past errors and notes. Select several versions to compare "
+"them side by side in [Model Validation](model-validation.md). Structure "
+"generation and model training take place separately."
 
 #: ../../source/module/data-management.md:5 c6a659d87fd5478ea91f79db489e205d
 msgid "什么时候值得用"
 msgstr "When to use it"
 
-#: ../../source/module/data-management.md:7 103b379204cf43b3b5b7cfff3531aaec
-msgid "下面这些情况建议开始建项目记录："
-msgstr "Start a project record when:"
+#: ../../source/module/data-management.md:7 0b995a39d514479b952881d7bf5f5538
+msgid "下面这些情况建议开始登记势函数："
+msgstr "Consider registering your potentials in any of these situations."
 
 #: ../../source/module/data-management.md:9 8ab6ca66ef17411a8e216c97b56bdc6e
 msgid "同一个材料体系已经推进到多轮主动学习；"
-msgstr "You have run multiple active-learning rounds on the same material system;"
+msgstr "You have run multiple active-learning rounds on the same material system."
 
-#: ../../source/module/data-management.md:10 1125511b993e4a528415effe33f69f06
-msgid "每一轮都有候选结构、清洗结果、DFT 数据、训练权重和测试输出；"
+#: ../../source/module/data-management.md:10 fad4889a124942208941ac8e8d1139b2
+msgid "你需要按项目、元素或标签快速筛选、对比多版 `nep.txt` 的误差和适用范围；"
 msgstr ""
-"Each round produces its own candidate pool, cleaned subset, DFT labels, "
-"weights, and test outputs;"
+"You need to filter `nep.txt` versions by project, element or tag and "
+"compare their errors and ranges of applicability."
 
-#: ../../source/module/data-management.md:11 fa0e571e43f54f098daa4e20d6e6c18b
-msgid "你需要对比多版 `nep.txt` 的误差、备注和适用范围；"
+#: ../../source/module/data-management.md:11 25a1b52952d549b6b52a1aca34588de8
+msgid "你经常回头找“上周那个效果最好的模型在哪个目录、对应哪份 `train.xyz`”。"
 msgstr ""
-"You need to compare errors, notes, and intended operating ranges across "
-"`nep.txt` versions;"
+"You often need to find the folder containing last week’s best model and "
+"its corresponding `train.xyz`."
 
-#: ../../source/module/data-management.md:12 0450d733a716403c887edf6aacb9767c
-msgid "你经常回头找“上周那个效果最好的模型在哪个目录”。"
-msgstr "You keep hunting for whichever folder holds last week's best model."
+#: ../../source/module/data-management.md:13 499f30b161714666b39d6e8dc6e862d3
+msgid "如果只是临时试一张卡片，不必急着入库。"
+msgstr "If you are just trying out a card, you can skip registration."
 
-#: ../../source/module/data-management.md:14 58a0aed9ff0c450dbd9bbfb62575e2e7
-msgid "如果只是临时试一张卡片，不必急着建项目。"
-msgstr "If you are only trying out a single card, you can skip creating a project."
-
-#: ../../source/module/data-management.md:16 5e43ad94f3a442e88732ab2a0a82dec6
+#: ../../source/module/data-management.md:15 5e43ad94f3a442e88732ab2a0a82dec6
 msgid "推荐记录方式"
 msgstr "Recommended record structure"
 
-#: ../../source/module/data-management.md:18 9dba1108cb7c4073bc50e2268b4ab56c
+#: ../../source/module/data-management.md:17 9dba1108cb7c4073bc50e2268b4ab56c
 msgid "按材料体系或课题建立 `Project`，再把每一轮迭代作为 `Model(version)` 记在下面。例如："
 msgstr ""
 "Create one `Project` per material system or study, and log each round "
 "under it as a `Model(version)`, for example:"
 
-#: ../../source/module/data-management.md:20 d6d407bff76143278aa391bcb10d3630
+#: ../../source/module/data-management.md:19 d6d407bff76143278aa391bcb10d3630
 msgid ""
 "Project: TiH2 surface defects\n"
 "  v001: 初始 bulk + surface 数据\n"
@@ -93,71 +89,94 @@ msgstr ""
 "  v003: clean, sample with FPS, and complete DFT labels\n"
 "  v004: inspect training errors and add high-force structures\n"
 
-#: ../../source/module/data-management.md:28 e559a45303634f548c917fa48d179f09
+#: ../../source/module/data-management.md:27 e559a45303634f548c917fa48d179f09
 msgid "每个版本建议顺手填好四项信息："
 msgstr "Four quick details are worth jotting down for each version:"
 
-#: ../../source/module/data-management.md:30 f90986c7a26b42429b2b2c3b1b4b6175
+#: ../../source/module/data-management.md:29 f90986c7a26b42429b2b2c3b1b4b6175
 msgid "模型或训练输出目录路径；"
 msgstr "Path to the model or training output folder;"
 
-#: ../../source/module/data-management.md:31 b37df5cd093b46d99528e87016e14e6a
+#: ../../source/module/data-management.md:30 b37df5cd093b46d99528e87016e14e6a
 msgid "对应的训练集来源；"
 msgstr "Where the matching training set came from;"
 
-#: ../../source/module/data-management.md:32 1b1524aa243f4763b772e7aa63555a16
+#: ../../source/module/data-management.md:31 1b1524aa243f4763b772e7aa63555a16
 msgid "简短备注：这一轮补了什么构型、删了什么异常、适合什么温度或压力范围；"
 msgstr ""
 "A brief note on what structures were added, what outliers were dropped, "
 "and what temperature or pressure range the model targets;"
 
-#: ../../source/module/data-management.md:33 08556454b8934eed862b9aadf37f7456
+#: ../../source/module/data-management.md:32 08556454b8934eed862b9aadf37f7456
 msgid "标签：例如 `surface`、`defect`、`magnetic`、`failed`、`baseline`。"
 msgstr "Tags such as `surface`, `defect`, `magnetic`, `failed`, or `baseline`."
 
-#: ../../source/module/data-management.md:35 93b326de38c14403ae2aa2fbbc08b3e9
+#: ../../source/module/data-management.md:34 93b326de38c14403ae2aa2fbbc08b3e9
 msgid "更适合放在每轮训练结束后登记，这样留下的都是有实际意义的检查点，而不是一堆中间草稿。"
 msgstr ""
 "Logging versions at the end of each training round keeps your history "
 "focused on meaningful checkpoints rather than throwaway drafts."
 
-#: ../../source/module/data-management.md:37 25fa3f06542544beaee16b73506a33cc
+#: ../../source/module/data-management.md:36 25fa3f06542544beaee16b73506a33cc
 msgid "常用操作"
 msgstr "Common operations"
 
-#: ../../source/module/data-management.md:39 58df7683b59d4121a272c244a305de50
-msgid "**管理项目与版本**：新建、编辑、删除 `Project` 和 `Model(version)`，也可以直接打开模型对应的本地目录或参考链接。"
+#: ../../source/module/data-management.md:38 d9dbdb661fad480faf5ece1a7cf822c5
+msgid "**管理项目与版本**：点击左上角「项目」可平滑展开/收起左侧项目分组卡片；点击任意势函数行时底部自动展示详情栏（完整备注、架构与元素、帧数、快照状态、模型/训练数据目录一键打开与路径复制）。"
 msgstr ""
-"**Manage projects and versions**: create, edit, or delete a `Project` or "
-"`Model(version)`, and jump straight to its local folder or reference URL."
+"**Manage projects and versions.** Click `Projects` at the top left to "
+"show or hide the project sidebar. Select a potential to see its notes, "
+"architecture, elements, frame count and snapshot status in the details "
+"panel below the table. From there you can open the model and training "
+"data folders or copy the model path."
 
-#: ../../source/module/data-management.md:40 47df8ef41e60499abd387470855ae611
-msgid "**筛选与搜索**：在势函数库按项目筛选，或用快捷键搜项目名和版本名；按标签或备注筛选时，使用「更多操作 → 搜索」。"
+#: ../../source/module/data-management.md:39 53d30da5b6184bbbb439b3709bc2d476
+msgid "**筛选与搜索**：主工具栏内置关键词搜索（支持输入名称、项目、元素、标签或备注，空格分隔多词同时匹配）、搜索框右侧的高级筛选入口（支持元素周期表精确多元素与标签包含/排除逻辑）、标签下拉以及对比中快捷筛选「仅看对比」；侧边栏收起时显示项目下拉。高级筛选条件和窄窗口放不下的已启用条件会显示在筛选栏下方，可点「清除筛选」恢复列表。筛选后只保留仍可见的选中项，批量操作前可在状态栏核对所选数量。"
 msgstr ""
-"**Filter and search**: filter the model list by project or use the Find "
-"shortcut to match project and version names; use `More actions → Search` "
-"to filter by tags or notes."
+"**Filter and search.** Search by version name, project, element, tag or "
+"note. Separate keywords with spaces to require all of them. Open "
+"`Advanced search` to the right of the search box to select multiple "
+"elements from the periodic table and include or exclude tags. You can "
+"also filter by tag or click `Comparing` to see only the potentials in the"
+" comparison. A project menu appears when the sidebar is closed. The row "
+"below the filters shows advanced criteria and any active filters hidden "
+"by a narrow window. Click `Clear filters` to restore the list. Filtering "
+"deselects hidden rows. Check the selection count in the status bar before"
+" a batch action."
 
-#: ../../source/module/data-management.md:41 e9fe4feeed1c4a579d6dfc7912d5d8ae
+#: ../../source/module/data-management.md:40 0e2420cc6ce44886aaf160c113ac425c
 msgid ""
-"**按验证指标排序**：选好验证套件后，用「选择指标」挑一项具体指标，表格就会并排显示各模型的值、单位和相对基准势的差值（默认按数值升序，缺值排在末尾）。点表头切换排序，清除排序后恢复版本树。E、F、V"
-" 列显示登记模型时保存的 RMSE。"
+"**导入模型或扫描目录**：直接把 `.txt` 或训练目录拖进页面即可高亮导入，也可以点右上角 `+ 新建模型` "
+"旁的下拉箭头选择「导入模型文件」或「扫描文件夹导入」。"
 msgstr ""
-"**Sort by validation metrics**: pick a suite and choose a metric via "
-"`Choose metric` to display each model's cached value, unit, and delta "
-"against the baseline (sorted ascending by default, missing values last). "
-"Click a column header to reverse or clear sorting back to the version "
-"tree. The E, F, and V columns show the RMSE recorded at registration."
+"**Import a model or scan a folder.** Drag a `.txt` file or training "
+"folder onto the highlighted area. You can also click the arrow beside "
+"`New model` at the top right and choose `Import model file…` or `Scan "
+"folder to import…`."
 
-#: ../../source/module/data-management.md:42 1eeee4a19f854032a13111c3ab375f61
+#: ../../source/module/data-management.md:41 914526ab7a914cd7a719030bc9340cd3
 msgid ""
-"**直接带入模型验证**：在模型行尾点「加入对比」或右侧箭头指定当前势／基准势（选中行按空格也能打开角色菜单），再点「打开验证」就会直接跳到 "
-"[模型验证](model-validation.md) 看曲线和总览。"
+"**按验证指标排序**：存在验证套件时，工具栏自动显示「验证套件」与「选择指标」；选好指标后表格并排显示各模型的值、单位和相对基准势的差值（默认按数值升序，缺值排在末尾）。E、F、V"
+" 列显示登记模型时保存的 RMSE。未记录的全零占位值显示为 `—`，整列缺失的历史指标和标签会自动隐藏。"
 msgstr ""
-"**Send models to validation**: click `Compare` at the end of a row or use"
-" the arrow menu (or press Space on a selected row) to assign the current "
-"or baseline role, then click `Open validation` to jump straight into "
-"[Model Validation](model-validation.md)."
+"**Sort by a validation metric.** When validation suites are available, "
+"use `Validation suite` and `Choose metric` in the toolbar. The table "
+"shows each model’s value, unit and difference from the baseline. By "
+"default, values appear in ascending order with missing values last. The "
+"E, F and V columns show the RMSE saved at registration. All-zero "
+"placeholders for unrecorded errors appear as `—`. The table hides empty "
+"historical metric and tag columns."
+
+#: ../../source/module/data-management.md:42 34b6615fe4374f42937467986ef1cdcc
+msgid ""
+"**多选一键对比与批量整理**：按住 Ctrl/Cmd 或 Shift 多选多个势函数后，工具栏和右键菜单自动切换为多选操作：一键「对比所选」送入"
+" [模型验证](model-validation.md)，或通过「批量操作」一次性移动到其他项目、批量加标签、批量安全删除。"
+msgstr ""
+"**Compare or organize several potentials.** Hold Ctrl (Cmd on macOS) or "
+"Shift to select multiple rows. The toolbar and context menu switch to "
+"selection actions. Click `Compare selected` to open the models in [Model "
+"Validation](model-validation.md), or use `Batch actions` to move them to "
+"another project, add tags or review and confirm a deletion."
 
 #: ../../source/module/data-management.md:44 4d028275189245c7b23a78b92ac5bb43
 msgid "拖拽导入 NEP 模型"
@@ -179,16 +198,17 @@ msgstr ""
 " otherwise checks only top-level `.txt` files in that folder without "
 "recursing into subdirectories. Plain text notes are skipped."
 
-#: ../../source/module/data-management.md:49 dd50d264f9734449a66007e161ca771a
+#: ../../source/module/data-management.md:49 22f21267769f470f98a1e2eb272f0854
 msgid ""
 "识别成功后弹出确认窗口，列出实际路径、模型类型和元素；项目默认沿用当前选中或上次保存的项目（都没有时预填 "
-"`Inbox`），项目和版本名都可以修改。多个候选可以在同一个窗口里勾选后一次导入；点取消不会写任何记录。"
+"`Inbox`），项目和版本名都可以修改。有多个候选时，在下拉框中选定本次要保存的文件。点取消不会写任何记录。"
 msgstr ""
-"Once recognized, a confirmation dialog shows the resolved path, model "
-"type, and elements. The project defaults to the current selection, then "
-"the last saved project, and finally `Inbox`; both project and version "
-"name can be edited. When multiple candidates are found, select the ones "
-"you want in the same dialog. Clicking Cancel writes nothing."
+"The confirmation dialog shows the resolved file path, model type and "
+"elements. The project defaults to the selected project, then the last "
+"saved project, or `Inbox` if neither is available. You can edit the "
+"project and version names. If the scan finds several candidates, choose "
+"one file from the drop-down menu for this import. Click `Cancel` to leave"
+" the library unchanged."
 
 #: ../../source/module/data-management.md:50 e4ac10a15dc34c46bc7d9dd99087ef88
 msgid ""
@@ -207,11 +227,20 @@ msgstr ""
 "accuracy and do not substitute for formal runs in [Model Validation"
 "](model-validation.md)."
 
-#: ../../source/module/data-management.md:52 b96f8c8966bc4c82b82b9944928c0d8a
+#: ../../source/module/data-management.md:52 102339f1e6474cc6ab67384015c41c32
+msgid "从势函数库打开「数据集展示」时，软件会核对已登记的权重快照。如果快照丢失，只有原文件内容和登记时完全一致才能恢复。若原路径已经被训练任务覆盖，请找回原权重或单独登记新版本。快照文件损坏时请从备份恢复。"
+msgstr ""
+"When you open a model in `NEP Dataset Display` from `Potential Library`, "
+"NepTrainKit checks the saved weights. It can restore a missing snapshot "
+"only if the original file still matches the registered weights exactly. "
+"If a training run has overwritten the file, recover the original weights "
+"or register a new version. Restore a damaged snapshot from a backup."
+
+#: ../../source/module/data-management.md:54 b96f8c8966bc4c82b82b9944928c0d8a
 msgid "删除保护与事务回滚"
 msgstr "Safe deletion and atomic writes"
 
-#: ../../source/module/data-management.md:54 0179f5defff44b29aacaa88c2ad52ff7
+#: ../../source/module/data-management.md:56 0179f5defff44b29aacaa88c2ad52ff7
 msgid "删除项目或版本前，确认窗口会列出受影响的项目数、版本数和验证记录数。如果还有其他版本保存了同一份权重，共享的验证记录会保留下来。"
 msgstr ""
 "Before deleting a project or version, the confirmation dialog lists how "
@@ -219,7 +248,7 @@ msgstr ""
 "validation records stay intact as long as another version still holds the"
 " same weights."
 
-#: ../../source/module/data-management.md:55 1ed7db44f4bb4b77875b4bbd74733546
+#: ../../source/module/data-management.md:57 1ed7db44f4bb4b77875b4bbd74733546
 msgid "删除版本会一并删除同一项目内的派生版本，但其他项目里的派生版本会保留并解除父子关联；删除项目会连同子项目一起删除。正在参与运行任务的模型需等当前验证结束后再删除。"
 msgstr ""
 "Deleting a version removes its child versions within the same project "
@@ -228,32 +257,32 @@ msgstr ""
 "currently used by an active validation task can be deleted once that run "
 "finishes."
 
-#: ../../source/module/data-management.md:56 df6195aa97d44586bd42c46c00a533d9
+#: ../../source/module/data-management.md:58 df6195aa97d44586bd42c46c00a533d9
 msgid "批量导入目录、创建验证套件或导入验证集时，数据库写入按完整事务提交：中途任何一步失败都会整体回滚，不会留下空方案或半截记录。"
 msgstr ""
 "Directory imports, suite creation, and benchmark imports commit as single"
 " database transactions: if any step fails, the whole operation rolls back"
 " cleanly without leaving empty suites or partial records."
 
-#: ../../source/module/data-management.md:58 0e19a8786b8848b599ff79152bb7829f
+#: ../../source/module/data-management.md:60 0e19a8786b8848b599ff79152bb7829f
 msgid "存储位置与迁移"
 msgstr "Storage location and backup"
 
-#: ../../source/module/data-management.md:60 05a54fc2072e4da1a35a2f66e635e140
-msgid "`项目` 和 `模型验证` 共用同一个**库目录**，默认位于用户配置目录下："
+#: ../../source/module/data-management.md:62 6ddbdd8b490449d7a3dafcbac323dd26
+msgid "`势函数库` 和 `模型验证` 共用同一个**库目录**，默认位于用户配置目录下："
 msgstr ""
-"`Projects` and `Model Validation` share a single **library folder** under"
-" your user configuration directory by default:"
+"By default, `Potential Library` and `Model Validation` share a **library "
+"folder** in your user configuration directory."
 
-#: ../../source/module/data-management.md:62 eac47f9d3f194cd7ba7538d8e1d5209c
+#: ../../source/module/data-management.md:64 eac47f9d3f194cd7ba7538d8e1d5209c
 msgid "Windows：`C:\\Users\\<You>\\AppData\\Local\\NepTrainKit\\library\\`"
 msgstr "Windows: `C:\\Users\\<You>\\AppData\\Local\\NepTrainKit\\library\\`"
 
-#: ../../source/module/data-management.md:63 834773945777479d9982753d95185c0e
+#: ../../source/module/data-management.md:65 834773945777479d9982753d95185c0e
 msgid "macOS / Linux：`~/.config/NepTrainKit/library/`"
 msgstr "macOS / Linux: `~/.config/NepTrainKit/library/`"
 
-#: ../../source/module/data-management.md:65 fcbf2cd2d4c74a078fb91694a0a0a646
+#: ../../source/module/data-management.md:67 fcbf2cd2d4c74a078fb91694a0a0a646
 msgid ""
 "目录里包含索引数据库 "
 "`library.db`、按内容哈希去重保存的模型与验证集快照（`objects/`）、预测缓存（`cache/predictions/`）和评估结果（`results/`）。数据库内部只保存相对路径，直接把整个"
@@ -268,7 +297,14 @@ msgstr ""
 "`NEPTRAINKIT_LIBRARY` to point to a different directory on a cluster or "
 "in scripts."
 
-#: ../../source/module/data-management.md:67 c70aa5f5b12a4d03b76fb54008962e6d
+#: ../../source/module/data-management.md:69 c7f43e25c9e94a009e408a4babfe7b24
+msgid "新库不再预装 NEP-Data 项目。升级后，已有的 NEP-Data 项目及其中的备注、标签和历史精度会保留，需要移除时可在项目侧栏手动删除。"
+msgstr ""
+"New libraries no longer include the NEP-Data project. Upgrading preserves"
+" an existing NEP-Data project along with its notes, tags and historical "
+"error metrics. You can remove it manually from the project sidebar."
+
+#: ../../source/module/data-management.md:71 c70aa5f5b12a4d03b76fb54008962e6d
 msgid ""
 "首次启动时，旧版 `mlpman.db` "
 "会自动**复制**进库目录，原文件保持不动。库目录只复制体积小且结果依赖的文件（`nep.txt`、封存的验证集）；庞大的训练集只记录路径和指纹，不会悄悄复制占满磁盘。"

@@ -259,14 +259,23 @@ def refresh_export_actions(viewer: Any) -> None:
     viewer.export_current_action.setText(
         _tr("Export Active ({active})…").format(active=active)
     )
+    viewer.export_descriptor_action.setText(
+        _tr("Export Selected Descriptors ({selected})…").format(selected=selected)
+    )
 
     viewer.export_all_action.setEnabled(ready and not busy)
     viewer.export_selected_action.setEnabled(ready and (selected > 0) and not busy)
     viewer.export_removed_action.setEnabled(ready and (removed > 0) and not busy)
     viewer.export_current_action.setEnabled(ready and (active > 0) and not busy)
+    descriptor = getattr(viewer.nep_result_data, "descriptor", None) if ready and not busy else None
+    viewer.export_descriptor_action.setEnabled(
+        selected > 0 and descriptor is not None and descriptor.all_data.size > 0
+    )
     toolbar = getattr(viewer, "graph_toolbar", None)
     if toolbar is not None:
         toolbar.set_training_set_check_enabled(ready and not busy)
+        if hasattr(toolbar, "set_frame_scope"):
+            toolbar.set_frame_scope(ready and not busy, selected)
         if hasattr(toolbar, "set_send_to_make_dataset_enabled"):
             toolbar.set_send_to_make_dataset_enabled(ready and (selected > 0) and not busy)
 
@@ -1157,7 +1166,8 @@ def update_structure_filter_suggestions(viewer: Any) -> None:
         active_count = int(getattr(getattr(data, "structure", None), "num", 0) or 0)
         enriched = dict(expr_suggestions)
         enriched.setdefault("index", active_count)
-        if active_plot_query_context(viewer) is not None:
+        canvas = getattr(getattr(viewer, "graph_widget", None), "canvas", None)
+        if getattr(canvas, "current_axes", None) is not None:
             enriched.setdefault("x", active_count)
             enriched.setdefault("y", active_count)
         suggestions[SearchType.EXPRESSION] = enriched
@@ -1222,7 +1232,7 @@ def preview_structure_filter(viewer: Any) -> None:
 def on_structure_filter_state_changed(viewer: Any, state) -> None:
     """Sync filter bar running/stale indicators with controller state."""
     viewer.structure_filter_bar.set_running(bool(state.running))
-    if state.stale:
+    if state.stale and not state.running and state.error is None:
         viewer.structure_filter_bar.set_stale()
 
 
@@ -1482,6 +1492,9 @@ def update_dataset_info(viewer: Any) -> None:
         rej = len(viewer._active_reject_indices())
     except Exception:
         rej = 0
+    toolbar = getattr(viewer, "structure_toolbar", None)
+    if hasattr(toolbar, "set_reject_count"):
+        toolbar.set_reject_count(rej)
     now = int(viewer.nep_result_data.structure.now_data.shape[0])
     selected = int(len(viewer.nep_result_data.select_index))
     counts = dict(

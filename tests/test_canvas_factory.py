@@ -222,7 +222,7 @@ class TestCanvasFactory(unittest.TestCase):
         self.assertTrue(canvas_factory.supports_structure_arrows(_ArrowCapable()))
         self.assertFalse(canvas_factory.supports_structure_arrows(_ArrowMissing()))
 
-    def test_unlabelled_mforce_uses_prediction_coordinates_in_vispy_canvas(self):
+    def test_unlabelled_mforce_uses_frame_and_prediction_in_vispy_canvas(self):
         predictions = np.arange(9, dtype=np.float32).reshape(3, 3)
         dataset = NepPlotData(
             np.column_stack([predictions, np.full_like(predictions, np.nan)]),
@@ -231,11 +231,11 @@ class TestCanvasFactory(unittest.TestCase):
         )
         vispy = canvas_factory._create_vispy_result_canvas(None)
         x, y, groups = vispy._dataset_cache.arrays(dataset)
-        np.testing.assert_array_equal(x, predictions.ravel())
-        np.testing.assert_array_equal(y, x)
+        np.testing.assert_array_equal(x, groups)
+        np.testing.assert_array_equal(y, predictions.ravel())
         np.testing.assert_array_equal(groups, [0] * 6 + [1] * 3)
         positions = vispy._overlay_positions_for_indices(dataset, {1})
-        np.testing.assert_array_equal(positions, np.column_stack([predictions[2]] * 2))
+        np.testing.assert_array_equal(positions, np.column_stack([np.ones(3), predictions[2]]))
 
     def test_full_replot_clears_selection_through_notifying_data_api(self):
         canvas = canvas_factory._create_vispy_result_canvas(None)

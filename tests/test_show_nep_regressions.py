@@ -501,6 +501,50 @@ def test_export_snapshot_freezes_frames_masks_labels_and_type_map(small_data, tm
         assert frames[0].get_potential_energy() == (2. if scope == "removed" else 1.)
 
 
+def test_descriptor_menu_exports_only_the_rows_selected_when_triggered(small_data, tmp_path):
+    from qfluentwidgets import RoundMenu
+
+    host = QWidget()
+    host.save_menu = RoundMenu(parent=host)
+    viewer = show_nep.ShowNepWidget(host)
+    try:
+        viewer.showEvent(None)
+        action = viewer.export_descriptor_action
+        assert host.save_menu.actions()[-1] is action
+        assert not action.isEnabled()
+        viewer.nep_result_data = small_data
+        small_data.load_flag = True
+        small_data._descriptor_dataset = NepPlotData([])
+        viewer._refresh_export_actions()
+        assert not action.isEnabled()
+        small_data._descriptor_dataset = NepPlotData([[1., 2.], [3., 4.]])
+        small_data.select_index.clear()
+        viewer._refresh_export_actions()
+        assert not action.isEnabled()
+        small_data.select_index.add(1)
+        viewer._initial_loading = True
+        viewer._refresh_export_actions()
+        assert not action.isEnabled()
+        viewer._initial_loading = False
+        viewer._refresh_export_actions()
+        assert action.isEnabled() and "(1)" in action.text()
+        path = tmp_path / "selected.out"
+        with (
+            patch.object(show_nep, "call_path_dialog", return_value=str(path)),
+            patch.object(show_nep, "BackgroundTask") as worker,
+        ):
+            action.trigger()
+        small_data.select_index.clear()
+        small_data.select_index.add(0)
+        call = worker.return_value.start_work.call_args
+        writer, *args = call.args
+        writer(*args, **call.kwargs)
+        np.testing.assert_array_equal(np.loadtxt(path, ndmin=2), [[3., 4.]])
+    finally:
+        viewer.hideEvent(None)
+        host.deleteLater()
+
+
 def test_current_xyz_callback_keeps_original_dataset_and_frame(small_data, tmp_path):
     viewer = SimpleNamespace(nep_result_data=small_data, _dataset_ready=lambda: True,
         _choose_export_format=lambda: ("xyz", True, None),
@@ -529,6 +573,122 @@ def loaded_data(tmp_path):
     yield data
     if data.nep_calc is not None:
         data.nep_calc.close()
+
+
+def test_unverified_nep_outputs_offer_in_memory_recalculation_with_same_weights(loaded_data):
+    from qfluentwidgets import ComboBox
+
+    data = loaded_data
+    assert data.nep_calc is None
+    assert data.prediction_source == "nep_external"
+    assert data.prediction_model_path is data.descriptor_model_path is None
+    assert data._descriptor_model_identity() == "none"
+    assert not data._loaded_model_hash
+    directory = data.data_xyz_path.parent
+    before = {p.name: p.read_bytes() for p in directory.iterdir() if p.is_file()}
+    viewer = LoadHarness()
+    viewer.nep_result_data = data
+    viewer.nep_model_combo = ComboBox(viewer)
+    viewer.nep_model_combo.setFixedWidth(240)
+    viewer.default_model_button = Mock()
+    viewer._next_nep_file = None
+    viewer.refresh_validation_chip = Mock()
+    viewer._start_result_load = Mock()
+    viewer.struct_index_spinbox = SimpleNamespace(value=lambda: 0)
+    recalculated = None
+    try:
+        viewer._associate_model_version()
+        viewer._update_nep_model_combo(include_library=False)
+        assert viewer._validation_hash is viewer._validation_draft is None
+        assert viewer.nep_model_combo.currentIndex() == -1
+        assert viewer.nep_model_combo.text() == "Unverified .out"
+        index = viewer._available_nep_files.index(data.nep_txt_path.resolve())
+        assert "Recalculate in memory" in viewer.nep_model_combo.itemText(index)
+        with patch.object(show_nep, "StateToolTip"):
+            viewer._on_nep_model_changed(index)
+        recalculated = viewer._start_result_load.call_args.args[0]
+        assert not recalculated.cache_outputs_enabled()
+        assert not recalculated._cached_descriptors_are_usable()
+        recalculated.load()
+        assert recalculated.load_flag
+        assert recalculated.prediction_source == "nep"
+        assert recalculated.nep_calc is not None
+        assert recalculated.prediction_model_path == data.nep_txt_path
+        assert {p.name: p.read_bytes() for p in directory.iterdir() if p.is_file()} == before
+    finally:
+        if recalculated is not None and recalculated.nep_calc is not None:
+            recalculated.nep_calc.close()
+        viewer.deleteLater()
+
+
+def test_cached_roundtrip_keeps_selection_frame_property_and_rejections(loaded_data, monkeypatch):
+    from NepTrainKit.ui.canvas.vispy.canvas import VispyCanvas
+    from NepTrainKit.ui.views import nep
+
+    monkeypatch.setattr(nep, "create_result_canvas", lambda *_: (VispyCanvas(), False))
+    monkeypatch.setattr(show_nep.ShowNepWidget, "show_current_structure", lambda *_: None)
+    viewer = show_nep.ShowNepWidget()
+    viewer._start_result_load = Mock()
+    models = [loaded_data.nep_txt_path, loaded_data.nep_txt_path.with_name("nep_b.txt")]
+    shutil.copy2(*models)
+    try:
+        for model in models:
+            result = NepTrainResultData.from_path(
+                loaded_data.data_xyz_path, structures=list(loaded_data.structure.all_data[:5]),
+                nep_txt_path=model, cache_outputs=False,
+            )
+            result.load()
+            assert result.load_flag
+            viewer.nep_result_data = result
+            viewer.set_dataset(frame_index=3)
+        viewer._update_nep_model_combo(include_library=False)
+        canvas = viewer.graph_widget.canvas
+        canvas.activate_dataset_by_index(3)
+        assert canvas.get_axes_dataset(canvas.current_axes).title == "virial"
+        canvas.apply_selection_result([0, 2], "replace")
+        result.reject_index = {1}
+        for model in (models[0], models[1]):
+            viewer._on_nep_model_changed(viewer._available_nep_files.index(model.resolve()))
+            assert viewer.nep_result_data.nep_txt_path == model
+            assert viewer.nep_result_data.select_index == {0, 2}
+            assert viewer.nep_result_data.reject_index == {1}
+            assert viewer.struct_index_spinbox.value() == 3
+            assert canvas.get_axes_dataset(canvas.current_axes).title == "virial"
+            assert canvas.current_axes._overlays["selected"].visible
+        viewer._start_result_load.assert_not_called()
+    finally:
+        for result in viewer._nep_result_cache.values():
+            result.nep_calc.close()
+        viewer.close()
+        viewer.graph_widget.canvas.close()
+        viewer.deleteLater()
+
+
+def test_missing_opengl_keeps_filter_selection_and_dataset_navigation(loaded_data, monkeypatch):
+    from NepTrainKit.ui.canvas import canvas_factory
+
+    monkeypatch.setattr(canvas_factory, "_create_vispy_result_canvas", Mock(side_effect=RuntimeError("OpenGL")))
+    monkeypatch.setattr(show_nep.ShowNepWidget, "show_current_structure", lambda *_: None)
+    viewer = show_nep.ShowNepWidget()
+    try:
+        viewer.nep_result_data = loaded_data
+        viewer.set_dataset(frame_index=2)
+        canvas = viewer.graph_widget.canvas
+        assert canvas.is_placeholder
+        assert viewer.graph_widget.stage_header.isHidden()
+        assert viewer.graph_widget.spark_strip.isHidden()
+        assert viewer.struct_index_spinbox.value() == 2
+        assert not viewer._nep_result_cache
+        canvas.set_search_highlight(np.array([1, 2]))
+        canvas.clear_search_highlight()
+        assert not canvas._search_highlight_indices
+        assert canvas.apply_selection_result([1, 2], "replace")
+        assert loaded_data.select_index == {1, 2}
+        canvas.undo_selection()
+        assert not loaded_data.select_index
+    finally:
+        viewer.close()
+        viewer.deleteLater()
 
 
 def test_metadata_edit_updates_references_queries_and_content_revision(loaded_data):
@@ -1022,7 +1182,7 @@ def test_show_nep_send_selected_structures_to_make_dataset_and_toolbar_sync():
     action_order = [
         key for key, act in toolbar._actions.items() if act in toolbar.actions()
     ]
-    assert action_order.index("send_to_make_dataset") == action_order.index("export_descriptor") + 1
+    assert action_order.index("send_to_make_dataset") == action_order.index("edit_info") + 1
     toolbar.close()
 
     structures = [
@@ -1066,6 +1226,7 @@ def test_show_nep_send_selected_structures_to_make_dataset_and_toolbar_sync():
     viewer.export_selected_action = Mock()
     viewer.export_removed_action = Mock()
     viewer.export_current_action = Mock()
+    viewer.export_descriptor_action = Mock()
     viewer.export_all_action = Mock()
     viewer.open_file_action = Mock()
     viewer.open_ward_labels_action = Mock()
@@ -1268,6 +1429,57 @@ def test_main_window_cross_page_active_learning_bridge_methods(tmp_path):
     )
 
 
+def test_show_nep_toolbar_overflow_follows_plot_pane():
+    from qfluentwidgets.components.widgets.command_bar import CommandViewMenu
+
+    app = QApplication.instance() or QApplication([])
+    widget = show_nep.ShowNepWidget()
+    try:
+        widget.resize(1660, 740)
+        widget.show()
+        graph, structure = widget.graph_toolbar, widget.structure_toolbar
+        bar = graph.bar
+        assert len(bar.commandButtons) == 20
+        assert len(structure.bar.commandButtons) == 7
+
+        def resize_plot(width):
+            widget.splitter.setSizes([width, widget.splitter.width() - width - widget.splitter.handleWidth()])
+            app.processEvents()
+            assert all(b.isVisible() for b in structure.bar.commandButtons)
+            assert not structure.bar.moreButton.isVisible()
+            assert all(bar.rect().contains(b.geometry()) for b in bar.commandButtons if b.isVisible())
+            hidden = [b.action() for b in bar.commandButtons if b.isHidden()]
+            assert bar.moreButton.isVisible() == bool(hidden)
+            return hidden
+
+        hidden = resize_plot(480)
+        assert 0 < len(hidden) < len(bar.commandButtons)
+        assert bar.rect().contains(bar.moreButton.geometry())
+        assert graph._actions["find_max_error"] not in hidden
+        positions = [b.x() for b in bar.commandButtons if b.isVisible()]
+        graph.set_frame_scope(True, 3)
+        assert [b.x() for b in bar.commandButtons if b.isVisible()] == positions
+        with patch.object(CommandViewMenu, "exec", autospec=True) as popup:
+            bar.moreButton.click()
+        menu = popup.call_args.args[0]
+        assert menu.actions() == hidden
+        assert graph._actions["send_to_make_dataset"] in hidden
+        assert "3" in graph._actions["delete"].toolTip()
+        menu.closedSignal.emit()
+
+        assert 0 < len(resize_plot(670)) < len(hidden)
+        assert not resize_plot(1140)
+        assert resize_plot(480) == hidden
+        structure.set_reject_count(2)
+        assert structure._actions["drop_rejected"].isEnabled()
+        assert "2" in structure._actions["drop_rejected"].toolTip()
+        structure.set_reject_count(0)
+        assert not structure._actions["drop_rejected"].isEnabled()
+    finally:
+        widget.close()
+        widget.deleteLater()
+
+
 def test_show_nep_unified_status_bar_layout_and_live_updates(loaded_data, monkeypatch):
     from PySide6.QtWidgets import QLabel, QSizePolicy
 
@@ -1300,8 +1512,8 @@ def test_show_nep_unified_status_bar_layout_and_live_updates(loaded_data, monkey
         assert widget.gridLayout.indexOf(widget.status_bar) >= 0
         assert widget.status_bar.width() == widget.width()
         assert widget.status_bar.y() >= widget.splitter.geometry().bottom()
-        assert widget.plot_widget_layout.rowCount() == 3
-        assert widget.struct_widget_layout.rowCount() == 3
+        assert widget.plot_widget_layout.itemAtPosition(0, 0).widget() is widget.graph_toolbar
+        assert widget.struct_widget_layout.itemAtPosition(0, 0).widget() is widget.structure_toolbar
         assert widget.status_bar.isAncestorOf(widget.path_container)
         assert widget.status_bar.isAncestorOf(widget.dataset_info_label)
         assert widget.status_bar.isAncestorOf(widget.dataset_pills_strip)
@@ -1542,7 +1754,15 @@ def test_main_window_unified_status_bar_syncs_across_pages_and_i18n(loaded_data,
             "Cards 0",
             "Output 0",
         ]
-        assert f"Dataset: {total:,} frames · Sel 3 · #2" == window.app_status_detail_label.text()
+        assert window.app_status_detail_label.text() == ""
+        for page, metric in ((window.validation_page, "Completed"), (window.data_manager_interface, "Showing")):
+            window.switchTo(page)
+            app.processEvents()
+            assert "train.xyz" not in window.app_status_context_label.text()
+            assert metric in window.app_status_metrics_label.text()
+            assert window.app_status_detail_label.text() == ""
+        window.switchTo(window.make_data_workspace)
+        app.processEvents()
 
         editor = window.make_data_workspace.primary_editor
         editor.dataset = [Atoms("Fe"), Atoms("Ni")]

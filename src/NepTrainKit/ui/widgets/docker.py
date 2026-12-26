@@ -1230,12 +1230,30 @@ class MakeWorkflowArea(QWidget):
         self.canvas_layout = CenteredWorkflowLayout(self.canvas)
         self.canvas_layout.setContentsMargins(36, 12, 36, 28)
         self.canvas_layout.setSpacing(22)
-        self.empty_label = CaptionLabel(
-            self.tr("Add a card to start building the workflow."), self.canvas
-        )
+        self.start_panel = QWidget(self.canvas)
+        start = QVBoxLayout(self.start_panel)
+        start.setContentsMargins(0, 90, 0, 12)
+        start.setSpacing(12)
+        self.start_title = StrongBodyLabel(self.tr("Build a workflow"), self.start_panel)
+        self.start_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.start_title.setStyleSheet("font-size: 20px; font-weight: 600;")
+        start.addWidget(self.start_title)
+        self.empty_label = BodyLabel(self.start_panel)
+        self.empty_label.setTextFormat(Qt.TextFormat.PlainText)
         self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_label.setWordWrap(True)
-        self.canvas_layout.addWidget(self.empty_label)
+        start.addWidget(self.empty_label)
+        self.start_actions = QHBoxLayout()
+        self.start_actions.setSpacing(10)
+        self.start_actions.addStretch()
+        self.open_seeds_button = PushButton(FluentIcon.FOLDER, self.tr("Open structures"), self.start_panel)
+        self.start_actions.addWidget(self.open_seeds_button)
+        self.templates_button = PushButton(FluentIcon.LIBRARY, self.tr("Use a template"), self.start_panel)
+        self.templates_button.clicked.connect(self._show_templates)
+        self.start_actions.addWidget(self.templates_button)
+        self.start_actions.addStretch()
+        start.addLayout(self.start_actions)
+        self.canvas_layout.addWidget(self.start_panel)
         self.canvas_layout.addStretch(1)
 
         self.scroll_area = ScrollArea(self)
@@ -1288,6 +1306,35 @@ class MakeWorkflowArea(QWidget):
         self.main_layout.setContentsMargins(0, 0, 0, 0)
         self.main_layout.setSpacing(0)
         self.main_layout.addWidget(self.splitter, 1)
+        self.guidance_panel.hide()
+
+    def _show_templates(self):
+        panel = self.library_panel
+        panel.search_edit.clear()
+        panel.pivot.setCurrentItem("builtins")
+        panel.stack.setCurrentWidget(panel.builtin_template_list)
+        panel.builtin_template_list.setFocus()
+
+    def _sync_start_panel(self):
+        empty = not self._cards
+        self.start_panel.setVisible(empty)
+        self.guidance_panel.setVisible(not empty)
+        preview = self.guidance_panel.preview_section
+        if empty and preview.parent() is self.guidance_panel:
+            self.start_panel.layout().addWidget(preview)
+            preview.setVisible(bool(self.guidance_panel.preview_frames()))
+        elif not empty and preview.parent() is self.start_panel:
+            self.guidance_panel.layout().addWidget(preview)
+            preview.show()
+        if self._command_bar is not None:
+            self._command_bar.setVisible(not empty)
+            button = self._command_bar.new_card_button
+            if empty and button.parent() is not self.start_panel:
+                self.start_actions.insertWidget(3, button)
+                button.show()
+            elif not empty and button.parent() is self.start_panel:
+                self._command_bar.gridLayout.addWidget(button, 0, 0)
+                button.show()
 
     def _apply_responsive_splitter_sizes(self) -> None:
         """Reset pane proportions after a responsive visibility transition."""
@@ -1310,6 +1357,7 @@ class MakeWorkflowArea(QWidget):
         self._command_bar = widget
         widget.setParent(self.canvas_column)
         self.canvas_column_layout.insertWidget(0, widget)
+        self._sync_start_panel()
 
     def set_status_bar(self, widget: QWidget) -> None:
         """Place shared dataset and runtime context across the full workbench."""
@@ -1481,7 +1529,7 @@ class MakeWorkflowArea(QWidget):
         # secondary labels fit. This avoids relying on platform-specific
         # propagation of the first layout resize event.
         self._update_card_widths()
-        self.empty_label.hide()
+        self._sync_start_panel()
         card.windowStateChangedSignal.connect(
             lambda selected=card: self._on_window_state_changed(selected)
         )
@@ -1634,7 +1682,7 @@ class MakeWorkflowArea(QWidget):
         if self._selected_card in descendants or self._selected_card is card:
             self._selected_card = None
             self.guidance_panel.set_card(None)
-        self.empty_label.setVisible(not self._cards)
+        self._sync_start_panel()
         self.canvas.set_drop_index(None)
         self.canvas.update()
         self._emit_workflow_changed(affected_index)
@@ -1789,7 +1837,7 @@ class MakeWorkflowArea(QWidget):
             card.close()
         else:
             card.setParent(None)
-        self.empty_label.setVisible(not self._cards)
+        self._sync_start_panel()
         self.canvas.update()
         if emit_change:
             self._emit_workflow_changed(old_index)
@@ -2008,7 +2056,6 @@ class MakeWorkflowArea(QWidget):
         return None
 
     def resizeEvent(self, event) -> None:
-        self.guidance_panel.show()
         self.library_panel.show()
         super().resizeEvent(event)
         self._width_update_timer.start(0)

@@ -274,11 +274,11 @@ def invalidate_background_jobs(viewer: Any) -> None:
 
 def restore_selection(viewer: Any, indices) -> None:
     """Restore previously selected structure indices after reload."""
-    if indices and viewer.nep_result_data:
+    if viewer.nep_result_data is not None:
         try:
             viewer.graph_widget.canvas.apply_selection_result(indices, "replace")
         except Exception:
-            pass
+            logger.debug(traceback.format_exc())
 
 
 def restore_reject(viewer: Any, indices) -> None:
@@ -513,6 +513,7 @@ def set_dataset(viewer: Any, *args, frame_index: int = 0) -> None:
         )
     viewer._structure_analysis_job_id += 1
     viewer._structure_analysis_cache.clear()
+    viewer._arrow_vector_lookup_cache.clear()
     viewer._phase_evidence_dataset_id = None
     viewer._phase_evidence_lookup.clear()
     viewer.graph_toolbar.set_reference_only(isinstance(viewer.nep_result_data, WardReferenceResultData))
@@ -561,7 +562,7 @@ def set_dataset(viewer: Any, *args, frame_index: int = 0) -> None:
     viewer._associate_model_version()
 
 
-def reload_with_nep_file(viewer: Any, xyz_path, nep_file) -> None:
+def reload_with_nep_file(viewer: Any, xyz_path, nep_file, *, recalculate: bool = False) -> None:
     """Reload the dataset using a specific NEP model file."""
     _tr = resolve_tr(viewer)
     state_tip_cls = resolve_show_nep_symbol(
@@ -576,11 +577,11 @@ def reload_with_nep_file(viewer: Any, xyz_path, nep_file) -> None:
     )
 
     if getattr(viewer, "_load_relay", None) is not None:
-        viewer._queue_after_load(lambda: viewer._reload_with_nep_file(xyz_path, nep_file))
+        viewer._queue_after_load(lambda: viewer._reload_with_nep_file(xyz_path, nep_file, recalculate=recalculate))
         return
     if viewer.nep_result_data is None:
         return
-    cache_outputs_override = getattr(
+    cache_outputs_override = False if recalculate else getattr(
         viewer.nep_result_data,
         "_cache_outputs_override",
         None,
@@ -656,6 +657,8 @@ def reload_with_nep_file(viewer: Any, xyz_path, nep_file) -> None:
         result_data._loaded_model_hash = _model_file_digest(result_data.nep_txt_path)
 
         def announce_reload():
+            if recalculate:
+                viewer._update_nep_model_combo()
             active_msg_mgr = resolve_show_nep_symbol(
                 "MessageManager",
                 MessageManager,

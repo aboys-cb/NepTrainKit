@@ -685,6 +685,7 @@ def test_comparison_cards_control_curves_independently_of_run_scope(scored):
     assert scored.service.get_suite(scored.suite["id"])["baseline_model_id"] == new
     # Pinning current model when a baseline exists swaps current <-> baseline cleanly.
     assert w.current_model_row()["model_id"] == old
+    assert w.detail.baseline_id == new and w.detail._current_key == old
     assert w.detail._curves[new][0] is curve
     assert w.detail.multi_model_table.horizontalHeaderItem(1).text() != "Current model"
     assert w.role_dialog is None and list(w.cards) == [new, old]
@@ -847,6 +848,7 @@ def test_pinning_a_comparison_keeps_cards_columns_and_plot_in_place(scored):
     assert list(w.cards) == [current, old, new] and w.cards == cards
     assert pin_positions() == positions
     assert w.cards[new].pin.accessibleName() == "Baseline model" and w.cards[old].remove.isVisible()
+    assert w.detail.baseline_id == new
     assert w.detail.eos_plots[0] is plot and [entry[0] for entry in w.detail._args[1]] == list(cards)
     w.edit_models.click()
     w.role_dialog.buttons[old]["current"].click()
@@ -1347,6 +1349,8 @@ def test_progressive_batch_updates_refresh_completed_rows_before_batch_ends(scor
     from test_validation_ui import _wait_until
 
     w = ValidationWorkspace(service=scored.service)
+    summaries = []
+    w.statusSummaryChanged.connect(lambda: summaries.append(w.status_summary_snapshot()))
     w.resize(1180, 760)
     w.open_scorecard(scored.suite["id"], scored.fresh["id"])
     w.show_page("items")
@@ -1380,10 +1384,12 @@ def test_progressive_batch_updates_refresh_completed_rows_before_batch_ends(scor
         assert w.sidebar_item_list.item(eos_row, 0).data(Qt.ItemDataRole.UserRole + 1)[2] == "Computed"
         assert w.item_table.item(efv_row, 6).text() == "Not run"
         assert "1 / 2" in w.run_summary.text()
+        assert any(s["running"] and s["run_done"] == 1 and s["run_total"] == 2 for s in summaries)
     finally:
         release_second.set()
         assert _wait_until(lambda: w._run_task is None)
     assert w.item_table.item(efv_row, 6).text() == "Computed"
+    assert not summaries[-1]["running"] and summaries[-1]["pending"] == 0
     w.close()
     w.deleteLater()
 
@@ -1591,6 +1597,19 @@ def test_p0_regressions_stale_gallery_missing_baseline_and_frame_targeting(score
         assert len(captured_send[0][0]) == 1
         assert captured_send[0][0][0].info["validation_source_frame"] == 0
 
+        # An unrun item has no ranked errors. Do not reapply the old filter or frame indices.
+        w.open_item(unrun_acc["id"])
+        QApplication.processEvents()
+        assert w.detail.unrun_card.isVisible() and w.detail.accuracy_tools.isHidden()
+        assert not w.detail.inspector_sample_button.isEnabled()
+        w.detail.inspector_sample_button.click()
+        assert len(captured_send) == 1
+        inspected = []
+        w.inspectStructuresRequested.connect(lambda atoms, title: inspected.extend(atoms))
+        w.detail.inspector_inspect_button.click()
+        assert [a.info["validation_source_frame"] for a in inspected] == [0, 1, 2]
+        assert all(a.info["validation_source_set"] == unrun_acc["id"] for a in inspected)
+
         # 4. Legacy EFV with missing energy label on frame 1 -> _select_worst_frame_indices maps to original indices (0, 2), NOT (0, 1)!
         from ase.io import write as ase_write
 
@@ -1630,6 +1649,122 @@ def test_p0_regressions_stale_gallery_missing_baseline_and_frame_targeting(score
         assert dlg.name_edit.text() == "demo_slip"
         dlg.close()
         dlg.deleteLater()
+    finally:
+        w.close()
+        w.deleteLater()
+
+
+def test_scan_inspect_and_seeds_follow_the_active_branch(scored, tmp_path):
+    from NepTrainKit.ui.views.validation_workspace import ValidationWorkspace
+
+    frames = efv_frames(6)
+    for i, frame in enumerate(frames):
+        frame.info.update(config_type="FCC" if i < 3 else "BCC", slip_frac=(i % 3) / 2)
+    service = scored.service
+    item = _import(
+        service, tmp_path, frames, "slip", protocol="response",
+        analysis=dict(mode="scan", x_field="slip_frac", group_fields=["config_type"]),
+    )
+    suite = service.create_suite("Slip", [item["id"]])
+    service.evaluate(scored.new["id"], item["id"])
+    w = ValidationWorkspace(service=service)
+    try:
+        w.resize(1360, 820)
+        w.open_scorecard(suite["id"], scored.new["id"])
+        w.show()
+        w.open_item(item["id"])
+        QApplication.processEvents()
+        captured, inspected = [], []
+        w.sendToMakeDatasetRequested.connect(lambda atoms, title: captured.extend(atoms))
+        w.inspectStructuresRequested.connect(lambda atoms, title: inspected.extend(atoms))
+        assert len(w.groups.candidates) == 2
+        for key, group, _ in w.groups.candidates:
+            w._set_current_group(key)
+            QApplication.processEvents()
+            w.detail.inspector_sample_button.click()
+            w.detail.inspector_inspect_button.click()
+            expected = [i for i, frame in enumerate(frames) if frame.info["config_type"] in group]
+            assert len(expected) == 3
+            for output in (captured, inspected):
+                assert [a.info["validation_source_frame"] for a in output] == expected
+                output.clear()
+    finally:
+        w.close()
+        w.deleteLater()
+
+
+def test_incomplete_eos_fit_is_not_an_overall_improvement(scored):
+    import numpy as np
+    from test_validation_framework import FakePredictor
+    from NepTrainKit.ui.views.validation_workspace import ValidationWorkspace
+
+    class Monotone(FakePredictor):
+        def predict(self, frames):
+            pred = super().predict(frames)
+            pred.energy = np.array([-4 * len(a) + 0.001 * a.get_volume() for a in frames])
+            return pred
+
+    service = scored.service
+    model_id, sid = scored.new["id"], scored.eos["id"]
+    service.predictor_factory = lambda path, backend: (
+        Monotone() if path.name == scored.new["content_hash"] else FakePredictor(scale=4)
+    )
+    for mid in (scored.old["id"], model_id):
+        assert service.evaluate(mid, sid, force=True)["status"] == "succeeded"
+    w = ValidationWorkspace(service=service)
+    try:
+        w.open_scorecard(scored.suite["id"], model_id)
+        w.open_item(sid)
+        st = w._cell_status(model_id, sid)
+        raw = w.current_model_row()["cells"][w.model.first_column_of_set(sid) - 1]
+        assert raw["verdict"] == "better"
+        assert st["verdict"] == "incomplete" and not st["better"] and st["incomplete"]
+        assert not st["missing_baseline"] and not w.current_model_row()["comparison_complete"]
+        assert "1/3" in w.detail.verdict_heading.text()
+        table = w.detail.multi_model_table
+        for row, unit in ((table.rowCount() - 2, "Å³/atom"), (table.rowCount() - 1, "GPa")):
+            assert unit in table.item(row, 0).text()
+            assert table.item(row, 1).text() == "Fit failed"
+            assert "sampled interior" in table.item(row, 1).toolTip()
+            assert table.columnWidth(1) > table.fontMetrics().horizontalAdvance(table.item(row, 1).text())
+        assert "Incomplete" in w.item_table.item(w._item_row_for_id[sid], 5).text()
+        assert w._build_gallery_meta([scored.eos], False)[sid]["verdict"] != "better"
+    finally:
+        w.close()
+        w.deleteLater()
+
+
+def test_overview_run_pending_uses_compatible_visible_pairs_and_preserves_checks(scored):
+    from NepTrainKit.ui.views.validation_workspace import ValidationWorkspace
+    from test_validation_ui import _wait_until
+
+    w = ValidationWorkspace(service=scored.service)
+    try:
+        w.resize(800, 650)
+        w.open_scorecard(scored.suite["id"], scored.new["id"])
+        w.set_comparison_ids([scored.fresh["id"]])
+        w.checked_ids = {scored.efv["id"]}
+        w.type_filter.setCurrentIndex(w.type_filter.findData("eos"))
+        w.show_page("items")
+        w.show()
+        QApplication.processEvents()
+        snapshot = w.status_summary_snapshot()
+        assert (snapshot["items"], snapshot["models"], snapshot["completed"], snapshot["total"], snapshot["pending"]) == (2, 3, 4, 6, 2)
+        assert "2/3" in w.job_summary.text() and "1/1" in w.verdict_eval_pill.text()
+        fresh_column = w._overview_model_columns[scored.fresh["id"]]
+        assert w.item_table.item(0, fresh_column).text() == "Not computed"
+        assert w.item_table.columnWidth(5) > w.item_table.fontMetrics().horizontalAdvance("123 meV/atom")
+        assert w.run_pending_button.isVisible()
+        assert "fresh" in w.run_pending_button.text()
+        assert "fresh · eos" in w.run_pending_button.toolTip()
+        assert "fresh · efv" not in w.run_pending_button.toolTip()
+        with patch.object(scored.service, "evaluate", wraps=scored.service.evaluate) as evaluate:
+            w.run_pending_button.click()
+            assert _wait_until(lambda: w._run_task is None)
+            assert [call.args for call in evaluate.call_args_list] == [(scored.fresh["id"], scored.eos["id"])]
+        assert w.checked_ids == {scored.efv["id"]}
+        assert w.status_summary_snapshot()["pending"] == 1
+        assert w.run_pending_button.isHidden()
     finally:
         w.close()
         w.deleteLater()

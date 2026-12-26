@@ -72,6 +72,8 @@ class ResultCanvasPlaceholder(QWidget):
         return None
 
     def set_nep_result_data(self, dataset) -> None:
+        if self.nep_result_data is not dataset:
+            self._search_highlight_indices.clear()
         self.nep_result_data = dataset
 
     def plot_nep_result(self, **_kwargs) -> None:
@@ -84,7 +86,24 @@ class ResultCanvasPlaceholder(QWidget):
         self.overlaysChanged.emit()
 
     def set_search_highlight(self, indices) -> None:
-        self._search_highlight_indices = set(indices or ())
+        self._search_highlight_indices = set(indices) if indices is not None else set()
+        self.overlaysChanged.emit()
+
+    def clear_search_highlight(self) -> None:
+        self.set_search_highlight(())
+
+    def set_reject_highlight(self, structure_indices, enabled: bool) -> None:
+        self.overlaysChanged.emit()
+
+    def apply_selection_result(self, indices, mode: str) -> bool:
+        if self.nep_result_data is None:
+            return False
+        changed = self.nep_result_data.apply_selection(indices, mode)
+        if changed:
+            self.rebuild_selection_display()
+        return changed
+
+    def rebuild_selection_display(self) -> None:
         self.overlaysChanged.emit()
 
     def apply_overlay_groups(self, *_args, **_kwargs) -> None:
@@ -113,16 +132,22 @@ class ResultCanvasPlaceholder(QWidget):
         return None
 
     def undo_selection(self, *_args, **_kwargs) -> None:
-        return None
+        if self.nep_result_data is not None and self.nep_result_data.undo_selection():
+            self.rebuild_selection_display()
 
     def pen(self, *_args, **_kwargs) -> None:
         return None
 
-    def select_index(self, *_args, **_kwargs) -> None:
-        return None
+    def select_index(self, structure_index, reverse) -> None:
+        if self.nep_result_data is not None:
+            update = self.nep_result_data.uncheck if reverse else self.nep_result_data.select
+            update(structure_index)
+            self.rebuild_selection_display()
 
     def inverse_select(self, *_args, **_kwargs) -> None:
-        return None
+        if self.nep_result_data is not None:
+            self.nep_result_data.inverse_select()
+            self.rebuild_selection_display()
 
     def update_scatter_color(self, *_args, **_kwargs) -> None:
         return None

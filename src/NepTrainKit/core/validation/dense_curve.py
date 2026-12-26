@@ -12,6 +12,7 @@ from typing import Any
 
 import numpy as np
 from ase import Atoms
+from ase.geometry import find_mic
 
 from NepTrainKit.core.validation.recognition import existing_moment_vectors
 
@@ -84,16 +85,12 @@ def _slerp_vectors(v0: np.ndarray, v1: np.ndarray, t: float) -> np.ndarray:
     return unit_dir * mag
 
 
-def _interpolate_pair(a0: Atoms, a1: Atoms, t: float) -> Atoms:
+def _interpolate_pair(a0: Atoms, a1: Atoms, t: float, df: np.ndarray) -> Atoms:
     """Interpolate cell linearly, fractional positions via MIC, and magnetic moments via SLERP."""
     h0 = np.asarray(a0.cell.array, dtype=float)
     h1 = np.asarray(a1.cell.array, dtype=float)
     h_t = (1.0 - t) * h0 + t * h1
-    f0 = a0.get_scaled_positions(wrap=True)
-    f1 = a1.get_scaled_positions(wrap=True)
-    # Minimum-image fractional displacement prevents jumps across periodic boundaries (e.g. GSFE slip).
-    df = (f1 - f0 + 0.5) % 1.0 - 0.5
-    f_t = f0 + t * df
+    f_t = a0.get_scaled_positions(wrap=False) + t * df
     pos_t = f_t @ h_t
     frame = Atoms(symbols=a0.get_chemical_symbols(), positions=pos_t, cell=h_t, pbc=a0.pbc.copy())
 
@@ -195,7 +192,10 @@ def build_dense_scan_plan(
     for branch_key, frame_indices, xs in raw_branches:
         anchors = [frames[i] for i in frame_indices]
         symbols0 = anchors[0].get_chemical_symbols()
-        if any(a.get_chemical_symbols() != symbols0 for a in anchors[1:]):
+        if any(not np.array_equal(a.pbc, anchors[0].pbc) for a in anchors[1:]):
+            return None, "Frames in this scan have different periodic boundary conditions."
+        if any(a.get_chemical_symbols() != symbols0 or
+               not np.array_equal(a.arrays.get("id"), anchors[0].arrays.get("id")) for a in anchors[1:]):
             return None, "Frames in this scan do not share the same atom ordering."
         if any(abs(float(np.linalg.det(a.cell.array))) < 1e-9 for a in anchors):
             return None, "Scan contains non-periodic or degenerate cells."
@@ -218,6 +218,10 @@ def build_dense_scan_plan(
                     None,
                     "Adjacent frames contain strictly antiparallel spins (180° rotation path is ambiguous); dense curve disabled.",
                 )
+            # Fix the image once per segment. Only periodic lattice vectors may wrap.
+            delta = a1.get_scaled_positions(wrap=False) - a0.get_scaled_positions(wrap=False)
+            mic, _ = find_mic(delta @ a0.cell, a0.cell, pbc=a0.pbc)
+            df = a0.cell.scaled_positions(mic)
             for step in range(sub_per_seg):
                 t = step / sub_per_seg
                 if t == 0.0:
@@ -225,7 +229,7 @@ def build_dense_scan_plan(
                     fr.calc = None
                     x_val = float(fr.get_volume()) / len(fr) if mode == "eos" else x0
                 else:
-                    fr = _interpolate_pair(a0, a1, t)
+                    fr = _interpolate_pair(a0, a1, t, df)
                     if abs(float(np.linalg.det(fr.cell.array))) < 1e-9:
                         return None, "Interpolated cell became degenerate."
                     if np.isfinite(anchor_min_d) and _min_interatomic_distance(fr) < safe_floor:
@@ -288,17 +292,27 @@ def evaluate_dense_scan(
     from NepTrainKit.core.validation.adapters import get_model_adapter
 
     results: dict[int, dict[str, tuple[list[float], list[float]]]] = {}
+    failures = []
     for model_id in model_ids:
         predictor = None
+        label = f"#{model_id}"
         try:
             model = service.get_model(model_id)
+            label = (model or {}).get("name") or label
             if not model or not model.get("content_hash"):
-                continue
+                raise ValueError("Missing model snapshot.")
             model_path = service.library.open_object(model["content_hash"])
             adapter = get_model_adapter(model.get("model_type") or "NEP")
             predictor = service._create_predictor(model, model_path, adapter)
             pred = predictor.predict(all_frames)
-        except Exception:
+            raw_energies = np.asarray(
+                getattr(pred, "structure_energies", getattr(pred, "energy", getattr(pred, "energies", ()))),
+                dtype=float,
+            ).reshape(-1)
+            if len(raw_energies) != len(all_frames) or not np.all(np.isfinite(raw_energies)):
+                raise ValueError("Invalid predicted energies.")
+        except Exception as error:
+            failures.append(f"{label}: {error or type(error).__name__}")
             continue
         finally:
             if predictor is not None and callable(getattr(predictor, "close", None)):
@@ -306,13 +320,6 @@ def evaluate_dense_scan(
                     predictor.close()
                 except Exception:
                     pass
-        raw_energies = np.asarray(
-            getattr(pred, "structure_energies", getattr(pred, "energy", getattr(pred, "energies", ()))),
-            dtype=float,
-        ).reshape(-1)
-        if len(raw_energies) != len(all_frames) or not np.all(np.isfinite(raw_energies)):
-            continue
-
         branch_curves: dict[str, tuple[list[float], list[float]]] = {}
         if plan.mode == "eos":
             for bkey, start, end, xs in slices:
@@ -337,4 +344,4 @@ def evaluate_dense_scan(
                 vals = (sub_e / np.asarray(denoms, dtype=float)) * scale
                 branch_curves[bkey] = (list(xs), vals.tolist())
         results[model_id] = branch_curves
-    return results, ""
+    return results, "\n".join(failures)

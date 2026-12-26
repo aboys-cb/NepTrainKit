@@ -304,8 +304,9 @@ def test_header_bar_hides_metrics_on_descriptor_and_prediction_only_datasets(qap
         assert pred_only.prediction_only is True
         pred_metrics = compute_fallback_dataset_metrics(pred_only)
         assert pred_metrics["has_metrics"] is False
+        assert pred_metrics["parity"] is False
         header.update_metrics(pred_metrics)
-        assert header.title_label.text() == "Energy Parity"
+        assert header.title_label.text() == "Energy · Prediction only (no reference)"
         assert header.unit_label.text() == "eV/atom"
         assert not header.has_visible_metrics()
         assert header.metrics_container.isHidden()
@@ -510,6 +511,12 @@ def test_nep_result_plot_widget_wires_header_outlier_pill_and_external_chrome(qa
         widget.set_dataset(result_data)
 
         assert not widget.stage_header.isHidden()
+        assert widget.stage_header.title_label.text() == "Energy Parity"
+        result_data.prediction_source = "nep_external"
+        widget.refresh_stage_chrome()
+        assert widget.stage_header.title_label.text() == "Energy Parity · Unverified .out"
+        result_data.prediction_source = "nep"
+        widget.refresh_stage_chrome()
         assert widget.stage_header.title_label.text() == "Energy Parity"
         assert widget.stage_header.rmse_chip.text() == "RMSE: 2.10 meV/atom"
         assert widget.stage_header.mae_chip.text() == "MAE: 1.30 meV/atom"
@@ -1170,19 +1177,27 @@ def test_spark_card_single_click_picks_without_switching_and_double_click_switch
         assert picked[0][4] > 0.0
         assert activated == []
 
-        # Single-click on card header also does NOT switch active dataset.
+        # The header and keyboard switch plots without picking a frame.
         QTest.mouseClick(force_card, Qt.MouseButton.LeftButton, pos=QPoint(12, 10))
         qapp.processEvents()
-        assert activated == []
+        assert activated == [2]
+        assert force_card.focusPolicy() == Qt.FocusPolicy.StrongFocus
+        assert "Force" in force_card.accessibleName()
+        for key in (Qt.Key.Key_Return, Qt.Key.Key_Space, Qt.Key.Key_Enter):
+            QTest.keyClick(force_card, key)
+        assert activated == [2] * 4
+        assert len(picked) == 1
+        activated.clear()
 
         # Double-click on mini-plot activates/switches that dataset into the main plot.
         QTest.mouseDClick(scatter, Qt.MouseButton.LeftButton, pos=center)
         qapp.processEvents()
         assert activated == [2]
 
-        # Double-click on card header also activates/switches that dataset.
+        # A double click sends a press before the double-click event. Only switch once.
         energy_card = strip.card_for_dataset(1)
         assert energy_card is not None
+        QTest.mouseClick(energy_card, Qt.MouseButton.LeftButton, pos=QPoint(12, 10))
         QTest.mouseDClick(energy_card, Qt.MouseButton.LeftButton, pos=QPoint(12, 10))
         qapp.processEvents()
         assert activated == [2, 1]

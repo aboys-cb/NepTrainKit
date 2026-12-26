@@ -21,13 +21,13 @@ msgstr ""
 
 #: ../../source/module/nep-main-tool-export-descriptor.md:1
 #: 2363c9489d4f44f9ae133ef20f7ebb2e
-msgid "导出结构描述符（Export structure descriptor）"
-msgstr "Export structure descriptor"
+msgid "导出所选结构描述符（Export Selected Descriptors）"
+msgstr "Export Selected Descriptors"
 
 #: ../../source/module/nep-main-tool-export-descriptor.md:3
 #: 8c9472b2c3b1428982a9f7cafc1597a3
-msgid "界面按钮：`导出结构描述符`。"
-msgstr "Toolbar action: `Export structure descriptor`."
+msgid "先选中结构，再点击窗口顶部 `保存` 旁的下拉箭头，选择 `导出所选结构描述符（N）…`。N 是选中的结构数。"
+msgstr "Select the structures, click the arrow next to `Save` at the top of the window, and choose `Export Selected Descriptors (N)…`. N is the number of selected structures."
 
 #: ../../source/module/nep-main-tool-export-descriptor.md:5
 #: c2276f9323d9480ea42a79477d060dd8
@@ -37,10 +37,8 @@ msgstr "Purpose and use cases"
 #: ../../source/module/nep-main-tool-export-descriptor.md:7
 #: 9e30639b409e4845aad685bc4d608c02
 #
-msgid ""
-"把**当前选中结构**的描述符导出为文本文件，供外部降维、聚类或覆盖分析使用。先选中结构再点击； "
-"没有选中任何结构时只会提示，不会生成文件。这个操作不会改变当前数据、选择集或模型。"
-msgstr "Exports the descriptors of the **currently selected structures** to a text file for external dimensionality reduction, clustering, or coverage analysis. Select structures first; with nothing selected, NepTrainKit only shows a message and writes no file. This does not change the data, selection, or model."
+msgid "把**当前选中结构**的描述符导出为文本文件，供外部降维、聚类或覆盖分析使用。这个操作不会改变当前数据、选择集或模型。"
+msgstr "Save the descriptors of the **currently selected structures** to a text file for dimensionality reduction, clustering, or coverage analysis. The data, selection, and model stay unchanged."
 
 #: ../../source/module/nep-main-tool-export-descriptor.md:10
 #: ad8ed343fcc24831a80a65826eb90971
@@ -54,8 +52,8 @@ msgstr "Output"
 
 #: ../../source/module/nep-dataset-display-content.md:7327
 #: 17513335f6eb4672a2e5640fe0c1ead0
-msgid "导出范围：只导出当前选中的结构；没有选中时提示后不生成文件。"
-msgstr "Scope: only the selected structures are exported; with nothing selected, a message is shown and no file is written."
+msgid "只导出当前选中结构的描述符。未选中结构或数据中没有描述符时，该菜单项不可用。"
+msgstr "Only descriptors for selected structures are exported. The menu item is disabled if no structures are selected or the dataset has no descriptors."
 
 #: ../../source/module/nep-dataset-display-content.md:7328
 #: e00748a84acd401ba5dd2df618d82324

@@ -279,10 +279,34 @@ msgstr ""
 "N is the current count. An item is disabled when its count is 0 or while "
 "data is still loading."
 
+#: ../../source/module/nep-dataset-display-content.md
+msgid "<img src=\"../_static/image/generated/show_nep_icons/export.svg\" width=\"20\" />"
+msgstr "<img src=\"../_static/image/generated/show_nep_icons/export.svg\" width=\"20\" />"
+
+#: ../../source/module/nep-dataset-display-content.md
+msgid ".. image:: ../_static/image/generated/show_nep_icons/export.svg"
+msgstr ".. image:: ../_static/image/generated/show_nep_icons/export.svg"
+
+#: ../../source/module/nep-dataset-display-content.md
+msgid "`导出所选结构描述符（N）…`"
+msgstr "`Export Selected Descriptors (N)…`"
+
+#: ../../source/module/nep-dataset-display-content.md
+msgid "是（文件路径）"
+msgstr "Yes (file path)"
+
+#: ../../source/module/nep-dataset-display-content.md
+msgid "直接选择文本文件的保存路径"
+msgstr "Choose where to save the text file"
+
+#: ../../source/module/nep-dataset-display-content.md
+msgid "[所选结构的描述符](nep-main-tool-export-descriptor.md)"
+msgstr "[Descriptors for the selected structures](nep-main-tool-export-descriptor.md)"
+
 #: ../../source/module/nep-dataset-display-content.md:9891
 #: a285d4edbf8f414cb93eadd7a9218df1
-msgid "点击后先选择导出格式，再选择保存路径。"
-msgstr "After clicking, choose the export format and then the save path."
+msgid "导出结构时先选格式，再选保存路径。导出描述符时直接选择保存路径。"
+msgstr "When exporting structures, choose a format and then a file path. When exporting descriptors, choose the file path directly."
 
 #: ../../source/module/nep-dataset-display-content.md:9893
 #: 1cb112e5bffb4cfbae2b178e0eadc7e5

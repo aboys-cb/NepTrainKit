@@ -15,7 +15,7 @@ from sqlalchemy.orm import aliased
 
 from .database import Database
 from .models import (
-    Tag, ModelVersionTag, BenchmarkRun, BenchmarkSuite,
+    Tag, ModelVersionTag, BenchmarkRun,
     Project,
     ModelVersion,
 )
@@ -352,7 +352,7 @@ class ModelService:
             limit: int | None = None,
             offset: int | None = None,
     ) -> list[ModelItem]:
-        """Advanced filtering interface for model listings."""
+        """Return the matching registered versions as a tree, excluding temporary snapshots."""
         names_all = self._normalize_names(tags_all) if tags_all else []
         names_any = self._normalize_names(tags_any) if tags_any else []
         names_none = self._normalize_names(tags_none) if tags_none else []
@@ -365,7 +365,7 @@ class ModelService:
             tg = Tag
             mvt = ModelVersionTag
 
-            q = session.query(mv)
+            q = session.query(mv).filter(mv.project_id.is_not(None))
 
             # Filter by project roots and optionally include descendants
             if project_id is not None:
@@ -746,59 +746,3 @@ class ModelService:
                     mv.tags.add(tag_obj)
                     updated += 1
             return updated
-
-
-_LEGACY_NEP_DATA_PREFIX = "https://gitlab.com/brucefan1983/nep-data"
-
-
-def prune_legacy_nep_data_project(db: Database) -> bool:
-    """Remove an untouched legacy ``NEP-Data`` seeded project from an existing DB.
-
-    Only deletes when the project matches the historical built-in seed notes, has
-    no subprojects, and every model inside it is an un-snapshotted GitLab URL
-    with no benchmark runs or suite baseline references.
-    """
-    with db.write_session() as session:
-        project = session.scalar(select(Project).where(Project.name == "NEP-Data"))
-        if project is None:
-            return False
-        notes = (project.notes or "").strip()
-        if not (
-            notes.startswith("Catalog nep-data@")
-            or _LEGACY_NEP_DATA_PREFIX in notes
-        ):
-            return False
-        has_children = session.scalar(
-            select(func.count(Project.id)).where(Project.parent_id == project.id)
-        )
-        if has_children:
-            return False
-        models = list(
-            session.scalars(select(ModelVersion).where(ModelVersion.project_id == project.id))
-        )
-        if any(
-            m.content_hash
-            or not (m.model_path or "").startswith(_LEGACY_NEP_DATA_PREFIX)
-            for m in models
-        ):
-            return False
-        model_ids = [m.id for m in models]
-        if model_ids:
-            has_runs = session.scalar(
-                select(func.count(BenchmarkRun.id)).where(BenchmarkRun.model_id.in_(model_ids))
-            )
-            has_baselines = session.scalar(
-                select(func.count(BenchmarkSuite.id)).where(
-                    BenchmarkSuite.baseline_model_id.in_(model_ids)
-                )
-            )
-            has_external_children = session.scalar(
-                select(func.count(ModelVersion.id)).where(
-                    ModelVersion.parent_id.in_(model_ids),
-                    ModelVersion.project_id != project.id,
-                )
-            )
-            if has_runs or has_baselines or has_external_children:
-                return False
-        session.query(Project).filter_by(id=project.id).delete(synchronize_session=False)
-        return True

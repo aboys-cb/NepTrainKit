@@ -113,6 +113,7 @@ def test_audit_restarts_when_data_changes_during_analysis(monkeypatch):
     current = object()
     jobs[1]["on_finished"](current)
     window.training_set_audit_interface.set_result.assert_called_once_with(current)
+    window._show_training_set_audit_surface.assert_called_once_with()
     assert window._audited_result_signature == window._training_set_audit_signature(data)
 
 
@@ -231,6 +232,7 @@ class TestTrainingSetAuditIntegration(unittest.TestCase):
         widget.export_selected_action = object()
         widget.export_removed_action = object()
         widget.export_current_action = object()
+        widget.export_descriptor_action = object()
 
         ShowNepWidget.showEvent(widget, None)
         self.assertEqual(
@@ -240,14 +242,32 @@ class TestTrainingSetAuditIntegration(unittest.TestCase):
                 widget.export_selected_action,
                 widget.export_removed_action,
                 widget.export_current_action,
+                widget.export_descriptor_action,
             ],
         )
 
         ShowNepWidget.showEvent(widget, None)
-        self.assertEqual(len(save_menu.actions), 4)
+        self.assertEqual(len(save_menu.actions), 5)
 
         ShowNepWidget.hideEvent(widget, None)
         self.assertEqual(save_menu.actions, [])
+
+    def test_toolbar_selection_and_fallback(self):
+        toolbar = NepDisplayGraphicsToolBar()
+        self.assertNotIn("filter", toolbar._actions)
+        self.assertNotIn("export_frames", toolbar._actions)
+        self.assertNotIn("export_descriptor", toolbar._actions)
+        toolbar.set_frame_scope(True, 0)
+        self.assertFalse(toolbar._actions["delete"].isEnabled())
+        toolbar.set_frame_scope(True, 3)
+        self.assertTrue(toolbar._actions["delete"].isEnabled())
+        self.assertIn("3", toolbar._actions["delete"].toolTip())
+        toolbar.set_plot_available(False)
+        toolbar.set_frame_scope(True, 3)
+        toolbar.set_reference_only(False)
+        for key in ("delete", "lasso", "pan", "range", "reset", "find_max_error", "revoke"):
+            self.assertFalse(toolbar._actions[key].isEnabled())
+        self.assertTrue(toolbar._actions["undo_selection"].isEnabled())
 
     def test_result_toolbar_exposes_training_set_check_instead_of_summary(self):
         toolbar = NepDisplayGraphicsToolBar()
@@ -388,7 +408,7 @@ class TestTrainingSetAuditIntegration(unittest.TestCase):
         )
         window.training_set_audit_interface.set_result.assert_called_once_with(audit_result)
         window.training_set_audit_interface.show_distribution_explorer.assert_not_called()
-        self.assertEqual(window.switchTo.call_count, 2)
+        self.assertEqual(window.switchTo.call_count, 1)
         window.switchTo.assert_called_with(
             window.training_set_audit_interface
         )

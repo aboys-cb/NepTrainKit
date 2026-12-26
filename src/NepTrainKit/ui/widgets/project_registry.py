@@ -1,7 +1,7 @@
 """Model identity, validation coverage and role controls for the project table."""
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QPalette
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPalette
 from PySide6.QtWidgets import QHeaderView, QStyle, QStyledItemDelegate, QStyleOptionViewItem
 from qfluentwidgets import MessageBox
 from sqlalchemy.exc import SQLAlchemyError
@@ -91,6 +91,14 @@ class RegistryHeader(QHeaderView):
     def sizeHint(self):
         size = super().sizeHint()
         return QSize(size.width(), max(size.height(), 46))
+
+    def metric_width_hint(self):
+        """Reserve both label lines and the sort glyph, even before sorting."""
+        lines = self.model().headerData(8, self.orientation()).splitlines()
+        font = QFont(self.font())
+        font.setWeight(QFont.Weight.DemiBold)
+        metrics = QFontMetrics(font)
+        return max((metrics.horizontalAdvance(line) for line in lines), default=0) + 36
 
     def paintSection(self, painter, rect, logicalIndex):
         if logicalIndex not in RMSE_COLUMNS:
@@ -196,10 +204,10 @@ class RegistryDelegate(QStyledItemDelegate):
         font = QFont(opt.font)
         text_color = opt.palette.color(QPalette.ColorRole.Text)
 
-        def label(box, text, color, alignment=Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft):
+        def label(box, text, color, alignment=Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                  elide=Qt.TextElideMode.ElideRight):
             painter.setPen(color)
-            painter.drawText(box, alignment,
-                             painter.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, box.width()))
+            painter.drawText(box, alignment, painter.fontMetrics().elidedText(text, elide, box.width()))
 
         if column in RMSE_COLUMNS:
             value = (model.energy, model.force, model.virial)[column - 3]
@@ -287,7 +295,9 @@ class RegistryDelegate(QStyledItemDelegate):
                 first_color = QColor(palette.DANGER if cell.get("status") == "failed" else palette.TEXT_MUTED)
             else:
                 first_color = text_color if (font.bold() or column == 2) else QColor(palette.TEXT_SECONDARY)
-            label(upper, first, first_color)
+            # Version numbers usually distinguish the tail of a long model name.
+            label(upper, first, first_color,
+                  elide=Qt.TextElideMode.ElideMiddle if column == 1 else Qt.TextElideMode.ElideRight)
             if second:
                 font.setBold(False)
                 font.setPointSizeF(max(8.0, opt.font.pointSizeF() - 1.0))

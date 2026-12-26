@@ -3,7 +3,7 @@
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QCoreApplication, QItemSelectionModel, QModelIndex, QPoint, Qt, QUrl, Signal
+from PySide6.QtCore import QCoreApplication, QItemSelectionModel, QModelIndex, QPoint, QSignalBlocker, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -30,6 +30,7 @@ from qfluentwidgets import (
     PushButton,
     RoundMenu,
     TreeView,
+    setCustomStyleSheet,
 )
 
 from NepTrainKit import palette
@@ -37,7 +38,10 @@ from NepTrainKit.config import Config
 from NepTrainKit.core import MessageManager
 from NepTrainKit.core.dataset import DatasetManager
 from NepTrainKit.core.dataset.services import ModelItem, ProjectItem
-from NepTrainKit.core.validation.library import VIEWER_DEFAULT_MODEL_OPTION, VIEWER_MODEL_SECTION
+from NepTrainKit.core.validation.library import (
+    Library, VIEWER_DEFAULT_MODEL_OPTION, VIEWER_MODEL_SECTION, get_library, sha256_bytes,
+)
+from NepTrainKit.core.validation.model_registry import resolve_local_model_path
 from NepTrainKit.ui.widgets.project_registry import (
     RMSE_COLUMNS,
     RegistryDelegate,
@@ -57,6 +61,26 @@ from NepTrainKit.ui.widgets import (
     TreeItem,
     TreeModel,
 )
+
+
+def _button_caption(button, caption, compact):
+    """Keep icon-only Fluent buttons square when the toolbar contracts."""
+    text = "" if compact else caption
+    if button.text() != text:
+        button.setText(text)
+        style = 'QPushButton[hasIcon="true"] { padding: 0; min-width: 32px; max-width: 32px; }' if compact else ""
+        setCustomStyleSheet(button, style, style)
+    button.setAccessibleName(caption)
+
+
+class _VersionTitle(StrongBodyLabel):
+    def set_name(self, name):
+        self.setToolTip(name)
+        self.setText(self.fontMetrics().elidedText(name, Qt.TextElideMode.ElideMiddle, self.width()))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.set_name(self.toolTip())
 
 
 class RegistryModel(TreeModel):
@@ -164,6 +188,7 @@ class ModelItemWidget(QWidget, DatasetManager):
     openInShowNepRequested = Signal(int)
     roleRequested = Signal(int, str)
     manageProjectsRequested = Signal()
+    statusSummaryChanged = Signal()
 
     def __init__(self, parent=None, *, running_model_ids=frozenset):
         """Configure the backing model, view, shortcuts, and context menu."""
@@ -178,6 +203,9 @@ class ModelItemWidget(QWidget, DatasetManager):
         self._sidebar_animating = False
         self._project_filter_rest_width = 132
         self._has_suites = False
+        self.visible_count = 0
+        self.selected_count = 0
+        self._recorded_columns = set()
         self._detail_collapsed = False
 
         self._view = TreeView()
@@ -218,7 +246,11 @@ class ModelItemWidget(QWidget, DatasetManager):
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
         header.moveSection(header.visualIndex(8), header.visualIndex(6))
-        for col, width in ((2, 116), (3, 98), (4, 88), (5, 98), (6, 116), (8, 178), (9, 138)):
+        self._column_widths = {2: 180, 6: 94, 8: 196, 9: 164}
+        for col, (name, unit) in RMSE_COLUMNS.items():
+            width = header.fontMetrics().horizontalAdvance(f"↑ {name} · {unit}") + 16
+            self._column_widths[col] = max(112, width)
+        for col, width in self._column_widths.items():
             header.resizeSection(col, width)
         self._view.setObjectName("modelRegistry")
         self._view.setStyleSheet(f"""
@@ -237,6 +269,8 @@ class ModelItemWidget(QWidget, DatasetManager):
         self._layout.setContentsMargins(14, 12, 14, 12)
         panel = QFrame(self)
         panel.setObjectName("registryControls")
+        panel.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        panel.setMinimumWidth(480)
         panel.setStyleSheet(f"#registryControls {{background:white; border:1px solid {palette.BORDER}; border-radius:10px;}}")
         controls = QVBoxLayout(panel)
         controls.setContentsMargins(0, 0, 0, 0)
@@ -253,6 +287,7 @@ class ModelItemWidget(QWidget, DatasetManager):
         toolbar.addWidget(self.manage_projects)
         title = StrongBodyLabel(self.tr("Potential Library"), toolbar_wrap)
         title.setStyleSheet(f"font-size:16px; font-weight:650; color:{palette.TEXT_PRIMARY}; padding-left:2px;")
+        self.title_label = title
         toolbar.addWidget(title)
         self.count_label = CaptionLabel(toolbar_wrap)
         self.count_label.setStyleSheet(
@@ -387,6 +422,19 @@ class ModelItemWidget(QWidget, DatasetManager):
         self.metric_button.setEnabled(False)
         filters.addWidget(self.metric_button)
         controls.addWidget(filters_wrap)
+        self.filter_summary = QWidget(panel)
+        summary = QHBoxLayout(self.filter_summary)
+        summary.setContentsMargins(14, 0, 14, 8)
+        self.filter_caption = CaptionLabel(self.filter_summary)
+        self.filter_caption.setTextFormat(Qt.TextFormat.PlainText)
+        self.filter_caption.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        summary.addWidget(self.filter_caption, 1)
+        self.clear_filters_button = PushButton(FluentIcon.CLOSE, self.tr("Clear filters"), self.filter_summary)
+        self.clear_filters_button.setFixedHeight(28)
+        self.clear_filters_button.clicked.connect(self._clear_filters)
+        summary.addWidget(self.clear_filters_button)
+        controls.addWidget(self.filter_summary)
+        self.filter_summary.hide()
         self._layout.addWidget(panel)
         self._layout.addWidget(self._view, 1)
         self._init_detail_card()
@@ -415,6 +463,7 @@ class ModelItemWidget(QWidget, DatasetManager):
     def _init_detail_card(self) -> None:
         self.detail_card = QFrame(self)
         self.detail_card.setObjectName("registryDetailCard")
+        self.detail_card.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.detail_card.setStyleSheet(
             f"#registryDetailCard {{background:white; border:1px solid {palette.BORDER}; border-radius:10px;}}"
         )
@@ -426,7 +475,7 @@ class ModelItemWidget(QWidget, DatasetManager):
         header = QHBoxLayout(header_wrap)
         header.setContentsMargins(14, 9, 10, 9)
         header.setSpacing(6)
-        self.detail_title = StrongBodyLabel(header_wrap)
+        self.detail_title = _VersionTitle(header_wrap)
         self.detail_title.setStyleSheet(
             f"font-size:13.5px; font-weight:650; color:{palette.TEXT_PRIMARY};"
         )
@@ -438,10 +487,13 @@ class ModelItemWidget(QWidget, DatasetManager):
         self.detail_status_pill = CaptionLabel(header_wrap)
         self.detail_meta = CaptionLabel(header_wrap)
         self.detail_meta.setStyleSheet(f"color:{palette.TEXT_MUTED}; font-size:11.5px; padding-left:2px;")
-        header.addWidget(self.detail_title)
+        for label in (self.detail_title, self.detail_arch_pill, self.detail_meta, self.detail_status_pill):
+            label.setTextFormat(Qt.TextFormat.PlainText)
+        self.detail_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.detail_arch_pill.setMaximumWidth(225)
+        header.addWidget(self.detail_title, 1)
         header.addWidget(self.detail_arch_pill)
         header.addWidget(self.detail_status_pill)
-        header.addWidget(self.detail_meta, 1)
 
         self.detail_model_dir_btn = PushButton(FluentIcon.FOLDER, self.tr("Model folder"), header_wrap)
         self.detail_model_dir_btn.setFixedHeight(28)
@@ -507,10 +559,12 @@ class ModelItemWidget(QWidget, DatasetManager):
             f" border-radius:4px; padding:1px 6px; font-size:11px; font-weight:600;"
         )
         self.detail_notes = CaptionLabel(body_wrap)
+        self.detail_notes.setTextFormat(Qt.TextFormat.PlainText)
         self.detail_notes.setWordWrap(True)
         self.detail_notes.setStyleSheet(f"color:{palette.TEXT_PRIMARY}; font-size:12px;")
         body.addWidget(note_tag, 0, Qt.AlignmentFlag.AlignTop)
         body.addWidget(self.detail_notes, 1)
+        body.addWidget(self.detail_meta)
         layout.addWidget(body_wrap)
         self.detail_card.hide()
 
@@ -546,12 +600,19 @@ class ModelItemWidget(QWidget, DatasetManager):
         if model is None:
             self.detail_card.hide()
             return
-        self.detail_title.setText(model.name)
+        self.detail_title.set_name(model.name)
         arch_parts = [(model.model_kind or model.model_type).upper()]
         if model.elements:
             arch_parts.append(", ".join(model.elements))
         self.detail_arch_pill.setText(" · ".join(arch_parts))
-        if model.content_hash:
+        self.detail_arch_pill.setToolTip(self.detail_arch_pill.text())
+        if model.content_hash and not self._snapshot_exists(model):
+            self.detail_status_pill.setText(self.tr("Snapshot missing"))
+            self.detail_status_pill.setStyleSheet(
+                f"background:{palette.WARNING_SOFT}; color:{palette.WARNING_STRONG};"
+                f" border-radius:6px; padding:2px 7px; font-size:11px; font-weight:600;"
+            )
+        elif model.content_hash:
             self.detail_status_pill.setText(self.tr("Snapshotted"))
             self.detail_status_pill.setStyleSheet(
                 f"background:{palette.ACCENT_SOFT}; color:{palette.ACCENT_PRESSED};"
@@ -576,6 +637,7 @@ class ModelItemWidget(QWidget, DatasetManager):
             status = self.tr("Verified") if source.get("status") == "verified" else self.tr("Unverified")
             meta_parts.append(" · ".join(filter(None, (scope, status))))
         self.detail_meta.setText("  ·  ".join(meta_parts))
+        self.detail_meta.setToolTip(self.detail_meta.text())
         self.detail_meta.setVisible(bool(meta_parts))
 
         note_text = (model.notes or "").strip()
@@ -586,7 +648,7 @@ class ModelItemWidget(QWidget, DatasetManager):
             self.detail_notes.setStyleSheet(f"color:{palette.TEXT_MUTED}; font-size:12px;")
             self.detail_notes.setText(self.tr("No notes recorded yet — click Edit to add notes or training dataset path."))
 
-        self.detail_show_nep_btn.setEnabled(self._resolve_model_open_path(model) is not None)
+        self.detail_show_nep_btn.setEnabled(self.open_show_nep_button.isEnabled())
         model_path = model.source_path or model.model_path or ""
         self.detail_model_dir_btn.setEnabled(bool(model_path))
         self.detail_model_dir_btn.setToolTip(model_path)
@@ -634,26 +696,49 @@ class ModelItemWidget(QWidget, DatasetManager):
         self._apply_responsive_layout(self.width())
 
     def _apply_responsive_layout(self, width: int) -> None:
-        for col, minimum in ((2, 880), (3, 710), (4, 620), (5, 815), (6, 950)):
-            self._view.setColumnHidden(col, width < minimum)
-        self._view.setColumnHidden(7, True)
-        self._view.setColumnHidden(8, (not self._has_suites) or width < 490)
+        # Reserve space for the name, comparison role and scroll bar before adding optional columns.
+        remaining = width - self._view.columnWidth(9) - 230
+        for col in (8, 4, 3, 5, 2, 6):
+            available = (self._has_suites and self.metric_index >= 0 if col == 8
+                         else col == 2 or col in self._recorded_columns)
+            if col == 8:
+                col_width = max(196, min(remaining, self._column_widths[col]))
+            else:
+                col_width = self._view.columnWidth(col) or self._column_widths[col]
+                self._column_widths[col] = col_width
+            show = available and col_width <= remaining
+            self._view.setColumnHidden(col, not show)
+            if show:
+                if col == 8 and self._view.columnWidth(col) != col_width:
+                    self._view.setColumnWidth(col, col_width)
+                remaining -= col_width
         if not self._sidebar_animating:
             self.project_filter.setVisible(not self._sidebar_open)
         self.tag_filter.setVisible(width >= 960 and self.tag_filter.count() > 1)
-        has_comparing = bool(self.current_id or self.baseline_id or self.comparison_ids)
-        if not has_comparing and self.comparing_only_button.isChecked():
-            self.comparing_only_button.blockSignals(True)
-            self.comparing_only_button.setChecked(False)
-            self.comparing_only_button.blockSignals(False)
-        self.comparing_only_button.setVisible(has_comparing and width >= 760)
+        self.comparing_only_button.setVisible(self._has_comparison() and width >= 760)
+        self._update_filter_summary()
         self._filter_sep.setVisible(self._has_suites and width >= 780)
-        self.suite_label.setVisible(self._has_suites and width >= 880)
+        self.suite_label.setVisible(self._has_suites and width >= 1080)
         self.suite_filter.setVisible(self._has_suites)
         self.metric_button.setVisible(self._has_suites)
-        self.metric_button.setText(self.tr("Choose metric") if width >= 720 else "")
+        _button_caption(self.metric_button, self.tr("Choose metric"), width < 840)
         self.metric_button.setToolTip(self.tr("Choose metric"))
         multi_active = not self.compare_selected_button.isHidden()
+        self.title_label.setVisible(width >= (1060 if multi_active else 870))
+        self.count_label.setVisible(width >= 570 or not multi_active)
+        _button_caption(self.batch_actions_button, self.tr("Batch actions"), width < 920)
+        self.open_validation.setVisible(not multi_active or width >= 840)
+        self.detail_toggle_button.setVisible(not multi_active)
+        for button, name in (
+            (self.detail_model_dir_btn, self.tr("Model folder")),
+            (self.detail_dataset_dir_btn, self.tr("Training data")),
+            (self.detail_edit_btn, self.tr("Edit")),
+        ):
+            _button_caption(button, name, width < 1020)
+        self.detail_edit_btn.setToolTip(self.tr("Edit"))
+        self.detail_arch_pill.setVisible(width >= 770)
+        _button_caption(self.detail_show_nep_btn, self.tr("Show NEP"), width < 625)
+        self.detail_show_nep_btn.setToolTip(self.tr("Show NEP"))
         self.tags_button.setVisible((not multi_active) and width >= 760)
         self.tags_button.setText(self.tr("Tags"))
         self.tags_button.setAccessibleName(self.tr("Manage tags"))
@@ -662,19 +747,55 @@ class ModelItemWidget(QWidget, DatasetManager):
             (self.manage_projects, self.tr("Projects")),
             (self.open_validation, self.tr("Open validation")),
         ):
-            button.setText(name if width >= 620 else "")
-            button.setAccessibleName(name)
+            _button_caption(button, name, width < 740)
             button.setToolTip(name)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._apply_responsive_layout(event.size().width())
 
+    def _has_comparison(self):
+        return self.current_id is not None or self.baseline_id is not None or bool(self.comparison_ids)
+
+    def _update_filter_summary(self):
+        parts = []
+        if self.search_params is not None:
+            params = self.search_params
+            parts.append(self.tr("Advanced search"))
+            parts.append(self.project_names.get(params.get("project_id"), ""))
+            parts.extend(params.get("elements_all") or [])
+            for key, sign in (("tags_all", "+"), ("tags_any", "+"), ("tags_none", "−")):
+                parts.extend(sign + tag for tag in params.get(key) or [])
+        if self.tag_filter.isHidden() and self.tag_filter.currentData():
+            parts.append(self.tr("Tag") + " · " + self.tag_filter.currentText())
+        if self.comparing_only_button.isHidden() and self.comparing_only_button.isChecked():
+            parts.append(self.tr("Comparing"))
+        self.filter_summary.setVisible(bool(parts))
+        caption = "  ·  ".join(filter(None, parts))
+        self.filter_caption.setText(caption)
+        self.filter_caption.setToolTip(caption)
+
+    def _clear_filters(self):
+        with QSignalBlocker(self.quick_search), QSignalBlocker(self.tag_filter), QSignalBlocker(self.comparing_only_button):
+            self.quick_search.clear()
+            self.tag_filter.setCurrentIndex(0)
+            self.comparing_only_button.setChecked(False)
+        if self.search_params is not None:
+            self.project_filter.setCurrentIndex(0)
+        else:
+            self._filter_rows()
+
     def _refresh_inline_filters(self) -> None:
+        self._recorded_columns = {
+            col for model in self.model_item_dict.values() if not is_unrecorded_zero_rmse(model)
+            for col, value in enumerate((model.energy, model.force, model.virial), 3) if value is not None
+        }
         tags = sorted(
             {tag.name for model in self.model_item_dict.values() for tag in model.tags if tag.name},
             key=str.casefold,
         )
+        if tags:
+            self._recorded_columns.add(6)
         selected_tag = self.tag_filter.currentData()
         self.tag_filter.blockSignals(True)
         self.tag_filter.clear()
@@ -690,7 +811,7 @@ class ModelItemWidget(QWidget, DatasetManager):
         tokens = self.quick_search.text().strip().casefold().split()
         selected_tag = self.tag_filter.currentData()
         comparing_only = self.comparing_only_button.isChecked()
-        has_filter = bool(tokens or selected_tag or comparing_only)
+        has_filter = bool(tokens or selected_tag or comparing_only or self.search_params is not None)
         count = 0
 
         def visit(parent):
@@ -724,15 +845,22 @@ class ModelItemWidget(QWidget, DatasetManager):
             return visible
 
         visit(QModelIndex())
+        self.visible_count = count
         self.count_label.setText(self.tr("1 version") if count == 1 else self.tr("{count} versions").format(count=count))
         self._refresh_empty_hint()
         if has_filter and not count:
             self.empty_hint.setText(self.tr("No matching potentials"))
             self.empty_hint.show()
-        idx = self._current_index()
-        if idx.isValid() and self._view.isRowHidden(idx.row(), idx.parent()):
-            self._view.setCurrentIndex(QModelIndex())
-        self._refresh_detail_card()
+        selection = self._view.selectionModel()
+        with QSignalBlocker(selection):
+            for index in selection.selectedRows(0):
+                if self._view.isRowHidden(index.row(), index.parent()):
+                    selection.select(index, QItemSelectionModel.Deselect | QItemSelectionModel.Rows)
+            current = self._view.currentIndex()
+            if current.isValid() and self._view.isRowHidden(current.row(), current.parent()):
+                visible = selection.selectedRows(1)
+                selection.setCurrentIndex(visible[0] if visible else QModelIndex(), QItemSelectionModel.NoUpdate)
+        self._update_action_state()
 
     def role(self, key):
         return model_role(key, self.current_id, self.baseline_id, self.comparison_ids)
@@ -753,9 +881,13 @@ class ModelItemWidget(QWidget, DatasetManager):
                                              if r["model_id"] in self.model_item_dict))
         self.metric_button.setEnabled(bool(columns))
         self._select_metric(selected)
-        self._apply_responsive_layout(self.width())
-        if self.comparing_only_button.isChecked():
+        if self.comparing_only_button.isChecked() and not self._has_comparison():
+            self.comparing_only_button.setChecked(False)
+        elif self.comparing_only_button.isChecked():
             self._filter_rows()
+        else:
+            self._apply_responsive_layout(self.width())
+            self.statusSummaryChanged.emit()
 
     def _choose_metric(self):
         menu = RoundMenu(parent=self)
@@ -801,6 +933,9 @@ class ModelItemWidget(QWidget, DatasetManager):
     def _select_metric(self, index):
         self.metric_index = index
         self._model.headerDataChanged.emit(Qt.Orientation.Horizontal, 8, 8)
+        if index >= 0:
+            self._column_widths[8] = min(360, self._view.header().metric_width_hint())
+            self._apply_responsive_layout(self.width())
         column = self._view.header().sortIndicatorSection()
         if column in (8, 9):
             show_tree = column == 8 and index < 0
@@ -834,7 +969,7 @@ class ModelItemWidget(QWidget, DatasetManager):
         elif baseline == value:
             detail = self.tr("Matches baseline")
         elif baseline is not None:
-            detail = self.tr("vs baseline {delta}").format(delta=f"{value - baseline:+.4g}")
+            detail = self.tr("vs baseline {delta}").format(delta=f"{value - baseline:+.4g} {unit}".strip())
         return f"{value:.4g} {unit}".strip(), detail
 
     def coverage_text(self, key):
@@ -945,10 +1080,6 @@ class ModelItemWidget(QWidget, DatasetManager):
             if model_id is not None and model_id not in seen:
                 seen.add(model_id)
                 ids.append(model_id)
-        if not ids:
-            current = self._selected_model_id()
-            if current is not None:
-                ids.append(current)
         return ids
 
     def compare_selected_models(self) -> None:
@@ -968,53 +1099,45 @@ class ModelItemWidget(QWidget, DatasetManager):
         if model_id is not None:
             self.compareModelRequested.emit(model_id)
 
+    def _model_library(self):
+        db = getattr(self, "_db", None)
+        return Library(db.path.parent, create=False) if db is not None else get_library()
+
+    def _snapshot_exists(self, model):
+        try:
+            return self._model_library().has_object(model.content_hash)
+        except (OSError, ValueError):
+            return False
+
     def _resolve_model_open_path(self, model: ModelItem | None) -> str | None:
-        """Return a readable snapshot or local model path for ``Show NEP`` handoff."""
+        """Verify once on handoff, never during selection or a filter refresh."""
         if model is None:
             return None
-        digest = getattr(model, "content_hash", None)
-        if digest:
-            try:
-                from NepTrainKit.core.validation.library import Library, get_library
-
-                db = getattr(self, "db", None)
-                db_path = getattr(db, "path", None)
-                library = Library(db_path.parent, create=False) if db_path is not None else get_library()
-                snapshot = library.object_path(digest)
-                if snapshot.is_file():
-                    return str(snapshot.resolve())
-            except Exception:
-                pass
-        raw_path = (getattr(model, "model_path", "") or "").strip()
-        if raw_path and not raw_path.startswith(("http://", "https://")):
-            candidate = Path(raw_path)
-            if candidate.is_file():
-                return str(candidate.resolve())
-            if candidate.is_dir():
-                try:
-                    from NepTrainKit.core.validation.service import find_model_files
-
-                    found = find_model_files(candidate)
-                    if found:
-                        return str(Path(found[0]).resolve())
-                except Exception:
-                    pass
-                fallback = candidate / "nep.txt"
-                if fallback.is_file():
-                    return str(fallback.resolve())
-        return None
+        try:
+            if model.content_hash:
+                library = self._model_library()
+                if library.has_object(model.content_hash):
+                    return str(library.open_object(model.content_hash))
+            _, path = resolve_local_model_path(
+                model.source_path or model.model_path, model_type=model.model_type
+            )
+            if not path.is_file():
+                return None
+            if not model.content_hash:
+                return str(path)
+            # Restore only identical bytes, so a training job cannot replace them after verification.
+            data = path.read_bytes()
+            if sha256_bytes(data) != model.content_hash:
+                return None
+            library.put_bytes(data)
+            return str(library.open_object(model.content_hash))
+        except (OSError, ValueError):
+            return None
 
     def open_in_show_nep(self) -> None:
         model_id = self._selected_model_id()
-        if model_id is None:
-            return
-        model = self.model_item_dict.get(model_id)
-        if self._resolve_model_open_path(model) is None:
-            MessageManager.send_info_message(
-                self.tr("No readable local model file or library snapshot is available for this version.")
-            )
-            return
-        self.openInShowNepRequested.emit(model_id)
+        if model_id is not None:
+            self.openInShowNepRequested.emit(model_id)
 
     def item_clicked(self, index: QModelIndex) -> None:
         """Emit the selected project's identifier when an item is clicked."""
@@ -1265,13 +1388,18 @@ class ModelItemWidget(QWidget, DatasetManager):
             Config.delete(VIEWER_MODEL_SECTION, digest)
 
     def _current_index(self):
-        """Return the row selected for toolbar or context-menu actions."""
-        return self._view.currentIndex()
+        """Ctrl-deselect can leave keyboard focus on a different version."""
+        selection = self._view.selectionModel()
+        current = self._view.currentIndex()
+        if selection.isSelected(current):
+            return current
+        rows = selection.selectedRows(1)
+        return rows[0] if rows else QModelIndex()
 
     def _update_action_state(self, *_args) -> None:
         selected_ids = self.selected_model_ids()
         has_selection = bool(selected_ids) and self._current_index().isValid()
-        multi_count = len(selected_ids)
+        multi_count = self.selected_count = len(selected_ids)
         self.compare_selected_button.setVisible(multi_count >= 2)
         self.compare_selected_button.setEnabled(multi_count >= 2)
         self.compare_selected_button.setText(
@@ -1305,13 +1433,15 @@ class ModelItemWidget(QWidget, DatasetManager):
         selected_model = (
             self.model_item_dict.get(self._selected_model_id()) if has_selection else None
         )
-        self.open_show_nep_button.setEnabled(
-            has_selection and self._resolve_model_open_path(selected_model) is not None
-        )
+        source = (selected_model.source_path or selected_model.model_path) if selected_model else ""
+        self.open_show_nep_button.setEnabled(bool(selected_model and (
+            selected_model.content_hash or (source and "://" not in source and Path(source).expanduser().exists())
+        )))
         dataset_path = (getattr(selected_model, "dataset_ref", None) or {}).get("path", "") if selected_model else ""
         self.open_dataset_folder_button.setVisible(bool(dataset_path))
         self.open_dataset_folder_button.setEnabled(has_selection and bool(dataset_path))
         self._refresh_detail_card()
+        self.statusSummaryChanged.emit()
 
     def manage_tags(self) -> None:
         """Open the tag management dialog and refresh tag data on close."""
@@ -1375,7 +1505,6 @@ class ModelItemWidget(QWidget, DatasetManager):
         self.project = project
         models = self.model_service.get_models_by_project_id(project.project_id if project else None)
         self.add_models_to_table(models)
-        self._update_action_state()
 
     def refresh_models(self):
         if self.search_params is not None:
@@ -1600,13 +1729,6 @@ class ModelItemWidget(QWidget, DatasetManager):
         """Run an advanced search and refresh the table with the results."""
         models = self.model_service.search_models_advanced(**params)
         self.search_params = dict(params)
-        matched = {m.model_id: m for m in models if m.project_id is not None}
-        for model in matched.values():
-            model.children.clear()
-        roots = []
-        for model in matched.values():
-            parent = matched.get(model.parent_id)
-            (parent.children if parent else roots).append(model)
         self.project = None
         self.project_filter.blockSignals(True)
         result = self.project_filter.findData("search")
@@ -1615,11 +1737,17 @@ class ModelItemWidget(QWidget, DatasetManager):
             result = self.project_filter.count() - 1
         self.project_filter.setCurrentIndex(result)
         self.project_filter.blockSignals(False)
-        self.add_models_to_table(roots)
+        self.add_models_to_table(models)
 
     def show_search_dialog(self) -> None:
         """Display the advanced model search dialog and register callbacks."""
         projects = sorted(self.project_names.items(), key=lambda pair: pair[1].casefold())
         box = AdvancedModelSearchDialog(self._parent, projects=projects)
+        if self.search_params:
+            params = self.search_params
+            box.projectCombo.setCurrentIndex(max(0, box.projectCombo.findData(params.get("project_id"))))
+            box.elementsEdit.setText(", ".join(params.get("elements_all") or []))
+            box.tagsAllEdit.setText(", ".join(params.get("tags_all") or []))
+            box.tagsNoneEdit.setText(", ".join(params.get("tags_none") or []))
         box.searchRequested.connect(self.on_search)
         box.show()

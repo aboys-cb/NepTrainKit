@@ -318,8 +318,8 @@ def test_import_dialog_requires_explicit_type_and_previews_reference(make_servic
     host = QWidget()
     dialog = BenchmarkImportDialog(host, service.suites())
     assert not dialog.yesButton.isEnabled()
-    assert "Choose a validation type" in dialog.status_label.text()
-    assert not dialog.browse_button.isEnabled()
+    assert dialog.browse_button.isEnabled()
+    assert dialog.path_edit.isEnabled()
     dialog.protocol_combo.setCurrentIndex(dialog.protocol_combo.findData("eos"))
     assert dialog.browse_button.isEnabled()
 
@@ -425,7 +425,7 @@ def test_eos_flow_chinese_labels_and_errors(make_service, tmp_path):
         host = QWidget()
         dialog = BenchmarkImportDialog(host, [], "PbTe 验证")
         assert dialog.windowTitle() == "导入参考基准集"
-        assert dialog.supplementary_button.text() == "补充信息（可选）"
+        assert dialog.notes_edit.isVisibleTo(dialog)
         assert dialog.group_field_label.text() == "分组字段"
         assert "每个构型的注释行" in dialog.group_hint.text()
         assert "config_type=B1" in dialog.group_hint.text()
@@ -492,14 +492,9 @@ def test_import_optional_notes_round_trip(make_service, tmp_path, protocol, note
         dialog.load_file(path)
         dialog.analysis_editor.set_settings({"mode": "slices"})
     assert dialog.validate() and dialog.yesButton.isEnabled()
-    assert dialog.supplementary_panel.isHidden()
+    assert not dialog.notes_edit.isHidden()
     if notes:
-        dialog.supplementary_button.click()
-        assert not dialog.supplementary_panel.isHidden()
         dialog.notes_edit.setText(f"  {notes}  ")
-        dialog.supplementary_button.click()
-        assert dialog.supplementary_panel.isHidden()
-        dialog.supplementary_button.click()
         assert dialog.notes_edit.text().strip() == notes
     record, = dialog.import_into(service, lambda _: True)
     saved = service.get_set(record["id"])
@@ -603,7 +598,6 @@ def test_import_dialog_resizes_without_squeezing_controls(tmp_path, language):
             frame.info["config_type"] = "B1"
         dialog.load_file(write_xyz(tmp_path / "eos.xyz", frames))
         dialog.group_field_combo.setCurrentIndex(dialog.group_field_combo.findData("config_type"))
-        dialog.supplementary_button.click()
         dialog.show()
         for width, height in [(1120, 740), (960, 700), (760, 600), (1120, 740)]:
             dialog.resize(width, height)
@@ -1681,3 +1675,38 @@ def test_show_nep_switcher_discovers_starred_and_baseline_registered_models(scor
     finally:
         viewer.close()
         viewer.deleteLater()
+
+
+def test_import_dialog_file_first_auto_detects_eos_and_efv(make_service, tmp_path):
+    service = make_service()
+    host = QWidget()
+
+    # EOS file loaded BEFORE choosing a validation type -> auto-detected as EOS with default suite
+    eos_path = write_xyz(tmp_path / "shuffled_eos.xyz", list(reversed(eos_frames())))
+    dialog = BenchmarkImportDialog(host, service.suites())
+    assert dialog.protocol_combo.currentData() is None
+    assert dialog.browse_button.isEnabled()
+    dialog.load_file(eos_path)
+    assert dialog.protocol_combo.currentData() == "eos"
+    assert dialog.current_protocol().kind == "eos"
+    assert not dialog.auto_detect_banner.isHidden()
+    assert dialog.suite_combo.text().strip() != ""
+    assert dialog.yesButton.isEnabled()
+    dialog.close()
+    dialog.deleteLater()
+
+    # Labelled EFV file loaded BEFORE choosing a type -> auto-detected as accuracy (slices)
+    efv_path = write_xyz(tmp_path / "labelled_efv.xyz", efv_frames())
+    dialog2 = BenchmarkImportDialog(host, service.suites())
+    dialog2.load_file(efv_path)
+    assert dialog2.protocol_combo.currentData() == "accuracy"
+    assert dialog2.current_protocol().kind == "response"
+    assert dialog2.current_protocol().spec.mode == "slices"
+    assert not dialog2.auto_detect_banner.isHidden()
+    assert dialog2.analysis_editor.advanced_toggle.isHidden()
+    assert dialog2.analysis_editor.preset.isHidden()
+    assert dialog2.analysis_editor.role.isHidden()
+    assert dialog2.yesButton.isEnabled()
+    dialog2.close()
+    dialog2.deleteLater()
+    host.deleteLater()

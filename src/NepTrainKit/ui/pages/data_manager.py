@@ -40,6 +40,38 @@ def _dropped_models(mime_data):
     )
 
 
+def _dropped_reference_files(mime_data) -> tuple[list[Path], bool]:
+    if not mime_data.hasUrls():
+        return [], False
+    paths: list[Path] = []
+    seen: set[Path] = set()
+    from_folder = False
+    for url in mime_data.urls():
+        if not url.isLocalFile():
+            continue
+        target = Path(url.toLocalFile())
+        if target.is_file() and target.suffix.lower() in (".xyz", ".extxyz"):
+            resolved = target.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                paths.append(resolved)
+        elif target.is_dir():
+            found = sorted(
+                p.resolve()
+                for p in target.rglob("*")
+                if p.is_file()
+                and p.suffix.lower() in (".xyz", ".extxyz")
+                and not any(part.startswith(".") for part in p.relative_to(target).parts)
+            )
+            if found:
+                from_folder = True
+                for item in found:
+                    if item not in seen:
+                        seen.add(item)
+                        paths.append(item)
+    return paths, from_folder
+
+
 class _SlidingSidebarContainer(QWidget):
     """Clip viewport that slides a rigid full-width card smoothly without inner layout reflow."""
 
@@ -131,6 +163,7 @@ class ValidationPage(_ModelDropPage):
     samplingWorkflowRequested = Signal(object)
     inspectStructuresRequested = Signal(list, str)
     sendToMakeDatasetRequested = Signal(list, str)
+    referencesDropped = Signal(list, bool)
 
     def __init__(self, parent=None, service: ValidationService | None = None):
         super().__init__(parent)
@@ -143,10 +176,14 @@ class ValidationPage(_ModelDropPage):
         )
         self.library_widget.hide()
         self.modelsDropped.connect(self.library_widget.add_temporary_models, Qt.ConnectionType.QueuedConnection)
+        self.referencesDropped.connect(
+            self.library_widget.import_dropped_references, Qt.ConnectionType.QueuedConnection
+        )
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.library_widget)
         self.add_library_error_label()
+        self._init_drop_overlay()
         self.library_widget.toolbarContextChanged.connect(self.toolbarActionsChanged)
         self.library_widget.scorecardChanged.connect(self.scorecardChanged)
         self.library_widget.samplingWorkflowRequested.connect(self.samplingWorkflowRequested)
@@ -168,6 +205,85 @@ class ValidationPage(_ModelDropPage):
             self.library_widget.save_plan_action,
         ):
             action.changed.connect(self.toolbarActionsChanged)
+
+    def _init_drop_overlay(self) -> None:
+        self.drop_overlay = QFrame(self)
+        self.drop_overlay.setObjectName("validationDropOverlay")
+        self.drop_overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.drop_overlay.setStyleSheet(
+            f"#validationDropOverlay {{"
+            f" background: rgba(15, 118, 110, 0.08);"
+            f" border: 2px dashed {palette.ACCENT};"
+            f" border-radius: 12px;"
+            f"}}"
+        )
+        overlay_layout = QVBoxLayout(self.drop_overlay)
+        overlay_layout.setContentsMargins(24, 24, 24, 24)
+        self._drop_overlay_label = QLabel(
+            self.tr("Drop EXTXYZ datasets or NEP model files here"), self.drop_overlay
+        )
+        self._drop_overlay_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._drop_overlay_label.setStyleSheet(
+            f"background: white; color: {palette.ACCENT_PRESSED};"
+            f" border: 1px solid {palette.ACCENT_BORDER}; border-radius: 10px;"
+            f" padding: 12px 22px; font-size: 14px; font-weight: 600;"
+        )
+        overlay_layout.addStretch(1)
+        overlay_layout.addWidget(self._drop_overlay_label, 0, Qt.AlignmentFlag.AlignCenter)
+        overlay_layout.addStretch(1)
+        self.drop_overlay.hide()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        overlay = getattr(self, "drop_overlay", None)
+        if overlay is not None:
+            overlay.setGeometry(self.rect().adjusted(10, 10, -10, -10))
+
+    def dragEnterEvent(self, event):
+        models = _dropped_models(event.mimeData())
+        refs, _ = _dropped_reference_files(event.mimeData())
+        if models or refs:
+            event.acceptProposedAction()
+            overlay = getattr(self, "drop_overlay", None)
+            if overlay is not None:
+                if models and refs:
+                    self._drop_overlay_label.setText(
+                        self.tr("Drop to add NEP models and import EXTXYZ validation datasets")
+                    )
+                elif refs:
+                    self._drop_overlay_label.setText(
+                        self.tr("Drop EXTXYZ files or folders to import for validation (auto-detected)")
+                    )
+                else:
+                    self._drop_overlay_label.setText(
+                        self.tr("Drop NEP model files to add for comparison")
+                    )
+                overlay.setGeometry(self.rect().adjusted(10, 10, -10, -10))
+                overlay.show()
+                overlay.raise_()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event):
+        overlay = getattr(self, "drop_overlay", None)
+        if overlay is not None:
+            overlay.hide()
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event):
+        overlay = getattr(self, "drop_overlay", None)
+        if overlay is not None:
+            overlay.hide()
+        models = _dropped_models(event.mimeData())
+        refs, from_folder = _dropped_reference_files(event.mimeData())
+        if not models and not refs:
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        if models:
+            self.modelsDropped.emit(models)
+        if refs:
+            self.referencesDropped.emit([str(p) for p in refs], from_folder)
 
     def open_library(self) -> bool:
         """Verify the shared model library is readable before showing the workbench."""

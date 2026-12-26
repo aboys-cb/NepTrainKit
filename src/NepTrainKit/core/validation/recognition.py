@@ -144,7 +144,22 @@ def shear_scan(frames):
     for n, indices in enumerate(groups):
         if len(indices) < 2:
             return None
-        reference = frames[indices[0]].cell.array.T
+        # Prefer an orthogonal (undistorted) cell when present so shuffled frame order still centres at zero shear.
+        ref_idx = indices[0]
+        for candidate in indices:
+            cell = frames[candidate].cell.array
+            norms = np.linalg.norm(cell, axis=1)
+            if np.all(norms > 1e-10):
+                unit = cell / norms[:, None]
+                off_diag = (
+                    abs(float(np.dot(unit[0], unit[1])))
+                    + abs(float(np.dot(unit[1], unit[2])))
+                    + abs(float(np.dot(unit[2], unit[0])))
+                )
+                if off_diag < 1e-6:
+                    ref_idx = candidate
+                    break
+        reference = frames[ref_idx].cell.array.T
         values = []
         for i in indices:
             deformation = frames[i].cell.array.T @ np.linalg.inv(reference)
@@ -166,7 +181,7 @@ def shear_scan(frames):
         axes.add(field)
         for k, i in enumerate(indices):
             metadata[str(i)] = {field: float(values[k, axis]), "shear_group": f"Shear {n + 1}",
-                                "strain_reference_frame": indices[0]}
+                                "strain_reference_frame": ref_idx}
     if len(axes) != 1:
         return None
     return dict(mode="scan", x_field=axes.pop(), group_fields=["shear_group"], frame_metadata=metadata)

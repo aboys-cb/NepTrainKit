@@ -668,7 +668,20 @@ def suggest_response_settings(frames):
                 kwargs.update(mode="scan", x_field="volume_ratio", group_fields=["scan_group"],
                               frame_metadata=metadata)
             else:
-                kwargs.update(mode="slices")
+                scan_axis = None
+                for candidate in ("slip_frac", "slip", "displacement", "reaction_coord", "distance", "coord", "lambda"):
+                    if candidate in common:
+                        try:
+                            vals = [float(a.info[candidate]) for a in frames]
+                        except (TypeError, ValueError):
+                            continue
+                        if np.all(np.isfinite(vals)) and len(set(vals)) >= 3:
+                            scan_axis = candidate
+                            break
+                if scan_axis is not None:
+                    kwargs.update(mode="scan", x_field=scan_axis, relative=True)
+                else:
+                    kwargs.update(mode="slices")
     if automatic or observable == "MAE":
         from NepTrainKit.core.magnetism import existing_moment_vectors
 

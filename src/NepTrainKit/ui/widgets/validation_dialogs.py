@@ -347,12 +347,14 @@ class BenchmarkImportDialog(QDialog):
         self.reference_summary = None
         self.eos_groups = []
         self._group_error = ""
+        self._auto_detected_kind: str | None = None
 
+        self.setAcceptDrops(True)
         self.setWindowTitle(self.tr("Import reference dataset"))
         self.setObjectName("benchmarkImportDialog")
         self.setStyleSheet(
-            f"#benchmarkImportDialog, #benchmarkImportBody {{ background: {palette.SURFACE_SUBTLE}; }}"
-            f"QFrame#importCard {{ background: white; border: 1px solid {palette.BORDER_STRONG}; border-radius: 9px; }}"
+            f"#benchmarkImportDialog, #benchmarkImportBody {{ background: #F6F8FB; }}"
+            f"QFrame#importCard {{ background: white; border: 1px solid {palette.BORDER}; border-radius: 10px; }}"
             f"QFrame#importFooter {{ background: white; border-top: 1px solid {palette.BORDER}; }}"
         )
         root = QVBoxLayout(self)
@@ -379,11 +381,37 @@ class BenchmarkImportDialog(QDialog):
             layout.setSpacing(8)
             return frame, layout
 
+        header_row = QHBoxLayout()
+        header_row.setContentsMargins(2, 0, 2, 2)
+        header_row.setSpacing(10)
+        dialog_title = SubtitleLabel(self.tr("Import validation reference data"), body)
+        dialog_title.setStyleSheet(f"font-size: 17px; font-weight: 650; color: {palette.TEXT_PRIMARY};")
+        dialog_sub = CaptionLabel(
+            self.tr("Drop or pick an EXTXYZ file — validation type is detected automatically (arbitrary frame order, no extra fields required)."),
+            body,
+        )
+        dialog_sub.setStyleSheet(f"color: {palette.TEXT_SECONDARY}; font-size: 12px;")
+        title_col = QVBoxLayout()
+        title_col.setSpacing(2)
+        title_col.addWidget(dialog_title)
+        title_col.addWidget(dialog_sub)
+        header_row.addLayout(title_col, 1)
+        body_layout.addLayout(header_row)
+
         source_panel, source_layout = card()
         body_layout.addWidget(source_panel)
         self._source_row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         self._source_row.setSpacing(12)
         source_layout.addLayout(self._source_row)
+        self.auto_detect_banner = CaptionLabel(source_panel)
+        self.auto_detect_banner.setWordWrap(True)
+        self.auto_detect_banner.setStyleSheet(
+            f"background: {palette.ACCENT_SOFT}; color: {palette.ACCENT_PRESSED};"
+            f" border: 1px solid {palette.ACCENT_BORDER}; border-radius: 7px; padding: 6px 10px;"
+            f" font-size: 12px; font-weight: 500;"
+        )
+        self.auto_detect_banner.hide()
+        source_layout.addWidget(self.auto_detect_banner)
         self.fields_panel, fields = card()
         self.preview_panel, preview = card()
         self._preview_layout = preview
@@ -392,25 +420,13 @@ class BenchmarkImportDialog(QDialog):
         self._columns.addWidget(self.fields_panel, 2)
         self._columns.addWidget(self.preview_panel, 3)
         body_layout.addLayout(self._columns, 1)
-        type_layout = QVBoxLayout()
-        type_layout.setSpacing(4)
-        type_layout.addWidget(BodyLabel(self.tr("Validation type"), self))
-        self._source_row.addLayout(type_layout, 2)
-        self.protocol_combo = ComboBox(self)
-        self.protocol_combo.addItem(self.tr("Select validation type…"), userData=None)
-        for kind, label in file_import_choices():
-            self.protocol_combo.addItem(self.tr(label), userData=kind)
-        self.protocol_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        type_layout.addWidget(self.protocol_combo)
-        self.requirements_label = CaptionLabel(self)
-        self.requirements_label.setWordWrap(True)
 
         file_row = QWidget(self)
         self._file_row = QBoxLayout(QBoxLayout.Direction.LeftToRight, file_row)
         self._file_row.setContentsMargins(0, 0, 0, 0)
         self._file_row.setSpacing(6)
         self.path_edit = LineEdit(file_row)
-        self.path_edit.setPlaceholderText(self.tr("Labelled EXTXYZ file"))
+        self.path_edit.setPlaceholderText(self.tr("Drop or browse an EXTXYZ file (.xyz / .extxyz)"))
         self.file_picker = QStackedWidget(file_row)
         self.file_picker.addWidget(self.path_edit)
         self.file_name = PushButton("", file_row)
@@ -420,25 +436,39 @@ class BenchmarkImportDialog(QDialog):
         self.file_name.clicked.connect(self._edit_path)
         self.file_picker.addWidget(self.file_name)
         self.path_edit.editingFinished.connect(self._finish_path_edit)
-        self.browse_button = PushButton(self.tr("Browse..."), file_row)
+        self.browse_button = PushButton(FluentIcon.FOLDER_ADD, self.tr("Browse..."), file_row)
         self.browse_button.clicked.connect(self._browse)
         self._file_row.addWidget(self.file_picker, 1)
         self._file_row.addWidget(self.browse_button)
 
+        source_file = QVBoxLayout()
+        source_file.setSpacing(4)
+        source_file.addWidget(BodyLabel(self.tr("Reference file"), self))
+        source_file.addWidget(file_row)
+        self._source_row.addLayout(source_file, 3)
+
+        type_layout = QVBoxLayout()
+        type_layout.setSpacing(4)
+        type_layout.addWidget(BodyLabel(self.tr("Validation type"), self))
+        self._source_row.addLayout(type_layout, 2)
+        self.protocol_combo = ComboBox(self)
+        self.protocol_combo.addItem(self.tr("Auto-detect from file…"), userData=None)
+        for kind, label in file_import_choices():
+            self.protocol_combo.addItem(self.tr(label), userData=kind)
+        self.protocol_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        type_layout.addWidget(self.protocol_combo)
+        self.requirements_label = CaptionLabel(self)
+        self.requirements_label.setWordWrap(True)
+
         self.name_edit = LineEdit(self)
         self.suite_combo = EditableComboBox(self)
-        self.suite_combo.setPlaceholderText(self.tr("Choose a validation plan or type a new name"))
+        self.suite_combo.setPlaceholderText(self.tr("Choose a validation suite or type a new name"))
         for suite in suites:
             self.suite_combo.addItem(suite["name"])
         self.suite_combo.setText(suite_name)
 
         form = QFormLayout()
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        source_file = QVBoxLayout()
-        source_file.setSpacing(4)
-        source_file.addWidget(BodyLabel(self.tr("Reference file"), self))
-        source_file.addWidget(file_row)
-        self._source_row.addLayout(source_file, 3)
         fields.addWidget(BodyLabel(self.tr("Import settings"), self))
         form.setHorizontalSpacing(10)
         form.setVerticalSpacing(8)
@@ -453,13 +483,38 @@ class BenchmarkImportDialog(QDialog):
             "Every structure must have the chosen field. Each group must be one structure / magnetic branch. If the file contains only one scan, choose Single scan · whole file."
         ), self)
         self.group_hint.setWordWrap(True)
-        self.help_button = TransparentPushButton(FluentIcon.INFO, self.tr("Data requirements"), self)
+        self.help_button = TransparentPushButton(FluentIcon.INFO, self.tr("Format guide"), self)
         self.help_button.setCheckable(True)
         self.help_button.setAutoDefault(False)
         self._source_row.addWidget(self.help_button, 0, Qt.AlignmentFlag.AlignBottom)
-        self.help_panel = QWidget(source_panel)
+        self.help_panel = QFrame(source_panel)
+        self.help_panel.setObjectName("formatGuidePanel")
+        self.help_panel.setStyleSheet(
+            f"#formatGuidePanel {{ background: {palette.SURFACE_SUBTLE}; border: 1px solid {palette.BORDER}; border-radius: 8px; }}"
+        )
         help_layout = QVBoxLayout(self.help_panel)
-        help_layout.setContentsMargins(0, 4, 0, 0)
+        help_layout.setContentsMargins(12, 10, 12, 10)
+        help_layout.setSpacing(6)
+        quick_guide = CaptionLabel(
+            self.tr(
+                "Standard EXTXYZ quick guide (no sorting or custom metadata required):\n"
+                '  2\n'
+                '  Lattice="5.8 0 0 0 5.8 0 0 0 5.8" Properties=species:S:1:pos:R:3:forces:R:3 energy=-10.2 pbc="T T T"\n'
+                '  Fe 0 0 0 0.01 0 0\n'
+                "Required: Lattice + species/pos + total energy (eV) or forces (eV/Å). Optional: virial/stress, magmom, config_type."
+            ),
+            self.help_panel,
+        )
+        quick_guide.setWordWrap(True)
+        quick_guide.setStyleSheet(
+            f"color: {palette.TEXT_PRIMARY}; font-family: Menlo, Consolas, monospace; font-size: 11px;"
+        )
+        help_layout.addWidget(quick_guide)
+        guide_sep = QFrame(self.help_panel)
+        guide_sep.setFrameShape(QFrame.Shape.HLine)
+        guide_sep.setFixedHeight(1)
+        guide_sep.setStyleSheet(f"background: {palette.BORDER}; border: none;")
+        help_layout.addWidget(guide_sep)
         help_layout.addWidget(self.requirements_label)
         help_layout.addWidget(self.group_hint)
         self.help_panel.hide()
@@ -470,21 +525,13 @@ class BenchmarkImportDialog(QDialog):
         self.analysis_editor = ReferenceAnalysisEditor(self)
         fields.addWidget(self.analysis_editor)
         self.analysis_editor.hide()
-        self.supplementary_button = TransparentPushButton(
-            FluentIcon.CARE_RIGHT_SOLID, self.tr("Supplementary information (optional)"), self
-        )
-        self.supplementary_button.setCheckable(True)
-        fields.addWidget(self.supplementary_button, 0, Qt.AlignmentFlag.AlignLeft)
-        self.supplementary_panel = QWidget(self)
-        supplementary_layout = QVBoxLayout(self.supplementary_panel)
-        supplementary_layout.setContentsMargins(0, 0, 0, 0)
-        supplementary_layout.addWidget(BodyLabel(self.tr("Notes (optional)"), self))
+        notes_form = QFormLayout()
+        notes_form.setContentsMargins(0, 2, 0, 0)
+        notes_form.setHorizontalSpacing(10)
         self.notes_edit = LineEdit(self)
         self.notes_edit.setPlaceholderText(self.tr("e.g. calculation settings or a description of this dataset"))
-        supplementary_layout.addWidget(self.notes_edit)
-        fields.addWidget(self.supplementary_panel)
-        self.supplementary_panel.hide()
-        self.supplementary_button.toggled.connect(self._toggle_supplementary)
+        notes_form.addRow(BodyLabel(self.tr("Notes (optional)"), self), self.notes_edit)
+        fields.addLayout(notes_form)
 
         self.preview_title = BodyLabel(self.tr("Reference curve preview"), self)
         preview_header = QHBoxLayout()
@@ -525,6 +572,9 @@ class BenchmarkImportDialog(QDialog):
         self.issues_label = CaptionLabel(self)
         self.issues_label.setWordWrap(True)
         preview.addWidget(self.issues_label)
+        self._preview_spacer = QWidget(self)
+        self._preview_spacer.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+        preview.addWidget(self._preview_spacer, 1)
         footer = QFrame(self)
         footer.setObjectName("importFooter")
         actions = QHBoxLayout(footer)
@@ -560,16 +610,14 @@ class BenchmarkImportDialog(QDialog):
         self.group_table.itemChanged.connect(self._include_group)
         self.overlay_groups.stateChanged.connect(self._update_preview)
         self._populate_group_fields()
+        self._auto_filled_name = ""
+        self._protocol_was_auto = False
         self._protocol_changed()
         body.installEventFilter(self)
         self.body_scroll.viewport().installEventFilter(self)
         screen = self.screen().availableGeometry()
         width = min(1100, (parent.width() if parent and parent.isVisible() else screen.width()) - 32, screen.width() - 32)
         self.resize(max(320, width), min(720, screen.height() - 72))
-
-    def _toggle_supplementary(self, expanded: bool):
-        self.supplementary_panel.setVisible(expanded)
-        self.supplementary_button.setIcon(FluentIcon.CARE_DOWN_SOLID if expanded else FluentIcon.CARE_RIGHT_SOLID)
 
     def _fit_body_rows(self, viewport_width):
         body_margins = self.body_scroll.widget().layout().contentsMargins()
@@ -609,6 +657,26 @@ class BenchmarkImportDialog(QDialog):
         return super().eventFilter(obj, event)
 
     # -- file and protocol ----------------------------------------------------
+    def dragEnterEvent(self, event):
+        mime = event.mimeData()
+        if mime.hasUrls() and any(
+            url.isLocalFile() and Path(url.toLocalFile()).suffix.lower() in (".xyz", ".extxyz")
+            for url in mime.urls()
+        ):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):
+        for url in event.mimeData().urls():
+            if url.isLocalFile():
+                candidate = Path(url.toLocalFile())
+                if candidate.is_file() and candidate.suffix.lower() in (".xyz", ".extxyz"):
+                    event.acceptProposedAction()
+                    self.load_file(candidate)
+                    return
+        event.ignore()
+
     def _edit_path(self):
         self.file_picker.setCurrentWidget(self.path_edit)
         self.path_edit.setFocus()
@@ -627,12 +695,48 @@ class BenchmarkImportDialog(QDialog):
         if path:
             self.load_file(path)
 
+    def _detect_protocol_from_frames(self, frames) -> tuple[str, dict | None, str]:
+        from NepTrainKit.core.validation.protocols.response import suggest_response_settings
+        from NepTrainKit.core.validation.recognition import eos_scan_groups
+
+        inferred_groups = eos_scan_groups(frames)
+        settings = suggest_response_settings(frames)
+        eos = get_protocol("eos")
+        if inferred_groups or (
+            settings["mode"] == "scan"
+            and settings["x_field"] == "volume_ratio"
+            and not settings["second_axis"]
+            and not any(i.level == "error" for i in eos.check(frames))
+        ):
+            group_count = len(inferred_groups) or 1
+            detail = self.tr(
+                "Auto-detected: Equation of State (EOS) · {frames} frames ({groups} volume scan branch(es)). You can switch the type above if needed."
+            ).format(frames=len(frames), groups=group_count)
+            return "eos", None, detail
+        if settings["mode"] != "slices":
+            mode_names = {
+                "scan": self.tr("Reference scan"),
+                "difference": self.tr("State energy differences"),
+                "four_state": self.tr("Four-state response"),
+                "cross": self.tr("Cross response"),
+                "combination": self.tr("Signed state combination"),
+            }
+            detail = self.tr(
+                "Auto-detected: Reference response ({mode}) · {frames} frames. You can switch the type above if needed."
+            ).format(mode=mode_names.get(settings["mode"], settings["mode"]), frames=len(frames))
+            return "response", settings, detail
+        detail = self.tr(
+            "Auto-detected: Labelled E/F/V/MF accuracy · {frames} frames. You can switch the type above if needed."
+        ).format(frames=len(frames))
+        return "accuracy", {"mode": "slices"}, detail
+
     def load_file(self, path: str | Path) -> None:
         path = str(path).strip()
         self.path_edit.blockSignals(True)
         self.path_edit.setText(path)
         self.path_edit.blockSignals(False)
         self._invalidate_file()
+        auto_settings = None
         if path:
             try:
                 data = Path(path).expanduser().read_bytes()
@@ -644,11 +748,30 @@ class BenchmarkImportDialog(QDialog):
             except Exception as error:  # noqa: BLE001 - any parse failure blocks the import
                 self._read_error = str(error) or type(error).__name__
             else:
-                if not self.name_edit.text().strip():
-                    self.name_edit.setText(Path(path).stem)
+                current_name = self.name_edit.text().strip()
+                if not current_name or current_name == getattr(self, "_auto_filled_name", ""):
+                    stem = Path(path).stem
+                    self.name_edit.setText(stem)
+                    self._auto_filled_name = stem
+                if not self.suite_combo.text().strip():
+                    default_suite = Path(path).parent.name.strip() or self.tr("Default validation suite")
+                    self.suite_combo.setText(default_suite)
+                if (self.protocol_combo.currentData() is None or getattr(self, "_protocol_was_auto", False)) and self.frames:
+                    kind, auto_settings, summary_text = self._detect_protocol_from_frames(self.frames)
+                    idx = self.protocol_combo.findData(kind)
+                    if idx >= 0:
+                        self._auto_detected_kind = kind
+                        self._protocol_was_auto = True
+                        self.protocol_combo.blockSignals(True)
+                        self.protocol_combo.setCurrentIndex(idx)
+                        self.protocol_combo.blockSignals(False)
+                        self.auto_detect_banner.setText(summary_text)
+                        self.auto_detect_banner.show()
         self._populate_group_fields()
         self.analysis_editor.set_frames(self.frames, accuracy=self.protocol_combo.currentData() == "accuracy")
-        self._check_protocol()
+        if auto_settings is not None and self.protocol_combo.currentData() == "response":
+            self.analysis_editor.set_settings(auto_settings)
+        self._protocol_changed(from_auto=auto_settings is not None or self._auto_detected_kind is not None)
 
     def current_protocol(self):
         kind = self.protocol_combo.currentData()
@@ -661,6 +784,8 @@ class BenchmarkImportDialog(QDialog):
 
     def _invalidate_file(self, *_args):
         self.frames, self._loaded_bytes, self._read_error = None, None, ""
+        self._auto_detected_kind = None
+        self.auto_detect_banner.hide()
         self.file_picker.setCurrentWidget(self.path_edit)
         self._populate_group_fields()
         self._check_protocol()
@@ -684,15 +809,20 @@ class BenchmarkImportDialog(QDialog):
             self.group_field_combo.setCurrentIndex(self.group_field_combo.findData(AUTO_EOS_GROUP) if len(inferred) > 1 else 1)
         self.group_field_combo.blockSignals(False)
 
-    def _protocol_changed(self, *_args):
+    def _protocol_changed(self, *_args, from_auto: bool = False):
         kind = self.protocol_combo.currentData()
+        if not from_auto:
+            if kind is not None:
+                self._protocol_was_auto = False
+            if kind != self._auto_detected_kind:
+                self.auto_detect_banner.hide()
         if kind == "accuracy":
             self.analysis_editor.set_settings({"mode": "slices"})
         elif kind == "response" and not self.analysis_editor.preset.isEnabled():
             self.analysis_editor.set_frames(self.frames)
         self.analysis_editor.preset.setEnabled(kind != "accuracy")
-        self.path_edit.setEnabled(bool(kind))
-        self.browse_button.setEnabled(bool(kind))
+        self.path_edit.setEnabled(True)
+        self.browse_button.setEnabled(True)
         self.group_table.setColumnHidden(2, kind == "eos")
         self.group_field_label.setVisible(kind == "eos")
         self.group_field_combo.setVisible(kind == "eos")
@@ -711,7 +841,7 @@ class BenchmarkImportDialog(QDialog):
         elif kind == "response":
             text = self.tr("Compare fixed reference structures using metadata groups, scan coordinates and signed state combinations. Review matching and exclusions before saving.")
         else:
-            text = self.tr("Choose what to validate first. The file will not select a validation type for you.")
+            text = self.tr("Pick or drop an EXTXYZ file to detect the validation type automatically, or choose one manually.")
         self.requirements_label.setText(text)
         self._check_protocol()
 
@@ -845,7 +975,9 @@ class BenchmarkImportDialog(QDialog):
             self.preview_marker.set_marker(group["marker"])
         self._show_issues()
         summary = self.reference_summary
-        self.preview_plot.setVisible(summary is not None and (is_eos or is_response) and not is_accuracy)
+        show_plot = summary is not None and (is_eos or is_response) and not is_accuracy
+        self.preview_plot.setVisible(show_plot)
+        self._preview_spacer.setVisible(not show_plot)
         if summary is None:
             return
         preview = presentation_for(protocol.kind).draw_import_preview
@@ -897,11 +1029,17 @@ class BenchmarkImportDialog(QDialog):
                                        name=series["name"] if len(groups) <= 4 else "")
             self.preview_plot.finish()
             self.preview_plot.fit()
-            roles = {'unknown': self.tr('Not declared'), 'training': self.tr('Training regression'),
+            roles = {'training': self.tr('Training regression'),
                      'development': self.tr('Development validation'), 'validation': self.tr('Validation (user declared)')}
-            text = self.tr("{groups} complete groups · {points} response points · {excluded} excluded groups\nRole: {role} · {unit}").format(
-                groups=len(summary["series"]), points=len(summary["rows"]), excluded=len(summary["excluded"]),
-                role=roles[protocol.spec.role], unit=summary["unit"])
+            role_name = roles.get(protocol.spec.role)
+            if role_name:
+                text = self.tr("{groups} complete groups · {points} response points · {excluded} excluded groups\nRole: {role} · {unit}").format(
+                    groups=len(summary["series"]), points=len(summary["rows"]), excluded=len(summary["excluded"]),
+                    role=role_name, unit=summary["unit"])
+            else:
+                text = self.tr("{groups} complete groups · {points} response points · {excluded} excluded groups · {unit}").format(
+                    groups=len(summary["series"]), points=len(summary["rows"]), excluded=len(summary["excluded"]),
+                    unit=summary["unit"])
         else:
             counts = summary["label_counts"]
             text = self.tr(

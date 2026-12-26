@@ -19,9 +19,11 @@ from qfluentwidgets import (
     CheckBox,
     ComboBox,
     EditableComboBox,
+    FluentIcon,
     LineEdit,
     PushButton,
     TableWidget,
+    TransparentPushButton,
 )
 
 from NepTrainKit.core.validation.grouping import eos_group_fields
@@ -52,10 +54,12 @@ class ReferenceAnalysisEditor(QWidget):
             ("Accuracy by group", "slices"),
         ]:
             self.preset.addItem(self.tr(label), userData=mode)
-        form.addRow(BodyLabel(self.tr("Analysis"), self), self.preset)
+        self._rows = {}
+        preset_label = BodyLabel(self.tr("Analysis"), self)
+        form.addRow(preset_label, self.preset)
+        self._rows[self.preset] = preset_label
         self.group_fields = LineEdit(self)
         self.group_fields.setPlaceholderText(self.tr("Grouping fields, separated by commas; empty means one group"))
-        form.addRow(BodyLabel(self.tr("Group fields"), self), self.group_fields)
         self.x_field = EditableComboBox(self)
         self.x_field.setText("volume_per_atom")
         self.second_axis = EditableComboBox(self)
@@ -100,27 +104,23 @@ class ReferenceAnalysisEditor(QWidget):
             ("Validation (user declared)", "validation"),
         ]:
             self.role.addItem(self.tr(label), userData=value)
-        self._rows = {}
+        self._advanced_widgets = (
+            self.quantity,
+            self.normalization,
+            self.element,
+            self.energy_unit,
+        )
         for label, widget in [
             ("Scan axis", self.x_field),
             ("Second axis (optional)", self.second_axis),
             ("State fields", self.state_fields),
             ("Reference state", self.reference),
-            ("Quantity", self.quantity),
-            ("Reference field (optional)", self.reference_field),
-            ("Reference conversion factor", self.reference_scale),
-            ("Normalization", self.normalization),
-            ("Element", self.element),
-            ("Energy unit", self.energy_unit),
-            ("Dataset role", self.role),
         ]:
             title = BodyLabel(self.tr(label), self)
             form.addRow(title, widget)
             self._rows[widget] = title
         self.relative = CheckBox(self.tr("Subtract the reference-curve minimum from both curves"), self)
-        self.skip = CheckBox(self.tr("Explicitly exclude incomplete or invalid groups"), self)
         form.addRow(self.relative)
-        form.addRow(self.skip)
         self.exchange = CheckBox(self.tr("Extract bilinear unit-spin exchange projections"), self)
         self.exchange.setToolTip(
             self.tr(
@@ -165,6 +165,38 @@ class ReferenceAnalysisEditor(QWidget):
         buttons.addStretch()
         layout.addLayout(buttons)
         form.addRow(self.terms_box)
+
+        self.metadata_status = CaptionLabel(self)
+        self.metadata_status.setWordWrap(True)
+        form.addRow(self.metadata_status)
+
+        self.advanced_toggle = TransparentPushButton(
+            FluentIcon.CARE_RIGHT_SOLID, self.tr("Units & quantity"), self
+        )
+        self.advanced_toggle.setCheckable(True)
+        self.advanced_toggle.setChecked(False)
+        self.advanced_toggle.toggled.connect(self._toggle_advanced)
+        advanced_row = QHBoxLayout()
+        advanced_row.setContentsMargins(0, 2, 0, 0)
+        advanced_row.addWidget(self.advanced_toggle)
+        advanced_row.addStretch(1)
+        form.addRow(advanced_row)
+
+        for label, widget in [
+            ("Group fields", self.group_fields),
+            ("Quantity", self.quantity),
+            ("Reference field (optional)", self.reference_field),
+            ("Reference conversion factor", self.reference_scale),
+            ("Normalization", self.normalization),
+            ("Element", self.element),
+            ("Energy unit", self.energy_unit),
+            ("Dataset role", self.role),
+        ]:
+            title = BodyLabel(self.tr(label), self)
+            form.addRow(title, widget)
+            self._rows[widget] = title
+        self.skip = CheckBox(self.tr("Explicitly exclude incomplete or invalid groups"), self)
+        form.addRow(self.skip)
         self.metadata_button = PushButton(self.tr("Import grouping metadata CSV…"), self)
         self.metadata_button.setToolTip(
             self.tr(
@@ -173,9 +205,6 @@ class ReferenceAnalysisEditor(QWidget):
         )
         self.metadata_button.clicked.connect(self._load_metadata)
         form.addRow(self.metadata_button)
-        self.metadata_status = CaptionLabel(self)
-        self.metadata_status.setWordWrap(True)
-        form.addRow(self.metadata_status)
         self.hint = CaptionLabel(
             self.tr(
                 "Four-state response reports a signed energy combination, not an assumed J/D Hamiltonian parameter. Cross response uses binary states 0/1. Stress and pressure are in GPa; reference conversion is explicit."
@@ -211,24 +240,40 @@ class ReferenceAnalysisEditor(QWidget):
         self.relative.setChecked(True)
         self._preset_changed()
 
+    def _toggle_advanced(self, expanded: bool) -> None:
+        self.advanced_toggle.setIcon(
+            FluentIcon.CARE_DOWN_SOLID if expanded else FluentIcon.CARE_RIGHT_SOLID
+        )
+        self._update_visibility()
+
     def _update_visibility(self, *_):
         mode = self.preset.currentData()
+        is_slices = mode == "slices"
         energy = self.quantity.currentData() == "energy"
+        self.advanced_toggle.setVisible(not is_slices)
+        show_adv = (not is_slices) and self.advanced_toggle.isChecked()
         visible = {
+            self.preset: not is_slices,
+            self.group_fields: is_slices or show_adv,
             self.x_field: mode == "scan",
-            self.second_axis: mode == "scan",
+            self.second_axis: False,
             self.state_fields: mode in ("difference", "four_state", "cross", "combination"),
             self.reference: mode == "difference",
-            self.element: energy and self.normalization.currentData() == "element",
-            self.quantity: mode != "slices",
-            self.normalization: energy and mode != "slices",
-            self.energy_unit: energy and mode != "slices",
-            self.reference_field: mode != "slices",
-            self.reference_scale: mode != "slices",
+            self.element: show_adv and energy and self.normalization.currentData() == "element",
+            self.quantity: show_adv,
+            self.normalization: show_adv and energy,
+            self.energy_unit: show_adv and energy,
+            self.reference_field: False,
+            self.reference_scale: False,
+            self.role: False,
         }
         for widget, show in visible.items():
             widget.setVisible(show)
             self._rows[widget].setVisible(show)
+        self.skip.setVisible(False)
+        self.metadata_button.setVisible(False)
+        self.hint.setVisible(False)
+        self.metadata_status.setVisible(bool(self.metadata_status.text().strip()))
         self.exchange.setVisible(mode == "four_state")
         for widget in (self.pair_fields, self.index_base, self.multiplicity):
             show = mode == "four_state" and self.exchange.isChecked()

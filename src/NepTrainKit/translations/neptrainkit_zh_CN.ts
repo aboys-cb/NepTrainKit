@@ -1708,6 +1708,104 @@ Fixed periodic reference structures; keep input magnetic order and moment magnit
         <translation>参考分组</translation>
     </message>
 
+    <message>
+        <location filename="../ui/widgets/validation_dialogs.py" line="387" />
+        <source>Import validation reference data</source>
+        <translation>导入验证参考数据</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/validation_dialogs.py" line="390" />
+        <source>Drop or pick an EXTXYZ file — validation type is detected automatically (arbitrary frame order, no extra fields required).</source>
+        <translation>拖入或选择 EXTXYZ 文件，自动识别验证类型（不限制帧顺序，无需额外字段）。</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/validation_dialogs.py" line="429" />
+        <source>Drop or browse an EXTXYZ file (.xyz / .extxyz)</source>
+        <translation>拖入或浏览 EXTXYZ 文件（.xyz / .extxyz）</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/validation_dialogs.py" line="455" />
+        <source>Auto-detect from file…</source>
+        <translation>根据文件自动识别…</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/validation_dialogs.py" line="465" />
+        <source>Choose a validation suite or type a new name</source>
+        <translation>选择验证套件，或直接输入新套件名</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/validation_dialogs.py" line="486" />
+        <source>Format guide</source>
+        <translation>格式说明</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/validation_dialogs.py" line="499" />
+        <source>Standard EXTXYZ quick guide (no sorting or custom metadata required):
+  2
+  Lattice=&quot;5.8 0 0 0 5.8 0 0 0 5.8&quot; Properties=species:S:1:pos:R:3:forces:R:3 energy=-10.2 pbc=&quot;T T T&quot;
+  Fe 0 0 0 0.01 0 0
+Required: Lattice + species/pos + total energy (eV) or forces (eV/Å). Optional: virial/stress, magmom, config_type.</source>
+        <translation>标准 EXTXYZ 速查（无需排序，也无需自定义字段）：
+  2
+  Lattice=&quot;5.8 0 0 0 5.8 0 0 0 5.8&quot; Properties=species:S:1:pos:R:3:forces:R:3 energy=-10.2 pbc=&quot;T T T&quot;
+  Fe 0 0 0 0.01 0 0
+必填：Lattice + species/pos + 总能量 energy（eV）或力 forces（eV/Å）。可选：virial/stress、magmom、config_type。</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/validation_dialogs.py" line="718" />
+        <source>Reference scan</source>
+        <translation>参考扫描</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/validation_dialogs.py" line="719" />
+        <source>State energy differences</source>
+        <translation>态能量差</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/validation_dialogs.py" line="720" />
+        <source>Four-state response</source>
+        <translation>四态响应</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/validation_dialogs.py" line="721" />
+        <source>Cross response</source>
+        <translation>交叉响应</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/validation_dialogs.py" line="722" />
+        <source>Signed state combination</source>
+        <translation>带符号态组合</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/validation_dialogs.py" line="728" />
+        <source>Auto-detected: Labelled E/F/V/MF accuracy · {frames} frames. You can switch the type above if needed.</source>
+        <translation>已自动识别：带标签能量/力/维里精度（E/F/V/MF）· {frames} 帧。如有需要可在上方切换类型。</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/validation_dialogs.py" line="712" />
+        <source>Auto-detected: Equation of State (EOS) · {frames} frames ({groups} volume scan branch(es)). You can switch the type above if needed.</source>
+        <translation>已自动识别：状态方程（EOS）· {frames} 帧（{groups} 条体积扫描分支）。如有需要可在上方切换类型。</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/validation_dialogs.py" line="724" />
+        <source>Auto-detected: Reference response ({mode}) · {frames} frames. You can switch the type above if needed.</source>
+        <translation>已自动识别：参考响应分析（{mode}）· {frames} 帧。如有需要可在上方切换类型。</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/validation_dialogs.py" line="837" />
+        <source>Pick or drop an EXTXYZ file to detect the validation type automatically, or choose one manually.</source>
+        <translation>选择或拖入 EXTXYZ 文件以自动识别验证类型，也可以手动选择类型。</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/validation_dialogs.py" line="754" />
+        <source>Default validation suite</source>
+        <translation>默认验证套件</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/validation_dialogs.py" line="1036" />
+        <source>{groups} complete groups · {points} response points · {excluded} excluded groups · {unit}</source>
+        <translation>{groups} 个完整分组 · {points} 个响应点 · {excluded} 个已排除分组 · {unit}</translation>
+    </message>
 </context>
 <context>
     <name>BuiltinWorkflowTemplates</name>
@@ -21172,6 +21270,14 @@ All child items will also be deleted.</source>
 <context>
     <name>RunDetailPanel</name>
     <message>
+        <source>Evaluation error</source>
+        <translation>评估异常</translation>
+    </message>
+    <message>
+        <source>{frames} frames / {atoms} atoms</source>
+        <translation>{frames} 帧 / {atoms} 原子</translation>
+    </message>
+    <message>
         <source>Combination index</source>
         <translation>组合序号</translation>
     </message>
@@ -22031,6 +22137,165 @@ Dataset SHA-256: {data}</source>
         <location filename="../ui/widgets/accuracy_comparison_plot.py" line="240" />
         <source>Send worst frames to Make Dataset</source>
         <translation>将误差最大帧发送到构建数据集</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_detail_panel.py" line="477" />
+        <source>Evaluate this item</source>
+        <translation>立即评估此项</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_detail_panel.py" line="496" />
+        <source>Not evaluated yet</source>
+        <translation>尚未运行评估</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_detail_panel.py" line="504" />
+        <source>Evaluate this item now</source>
+        <translation>立即评估此项</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_detail_panel.py" line="738" />
+        <source>Select a potential to evaluate</source>
+        <translation>请先选择要评估的势函数</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_detail_panel.py" line="740" />
+        <source>Add a potential at the top bar or drop a nep.txt file here to start comparing.</source>
+        <translation>在顶部栏添加势函数，或直接拖入 nep.txt 文件即可开始对比验证。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_detail_panel.py" line="745" />
+        <source>{missing} of {total} selected model(s) have not been evaluated on this item yet.</source>
+        <translation>已选 {total} 个势函数中有 {missing} 个尚未在此项上运行评估。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_detail_panel.py" line="732" />
+        <source>Click below to evaluate {count} selected model(s) on {name}.</source>
+        <translation>点击下方按钮，在「{name}」上评估当前已选的 {count} 个势函数。</translation>
+    </message>
+    <message>
+        <source>Remove mean offset</source>
+        <translation>去除均值偏移</translation>
+    </message>
+    <message>
+        <source>Subtract each curve's mean error (display only; off by default so scan residuals match stored protocol metrics)</source>
+        <translation>减去每条曲线的平均误差（仅影响显示；扫描默认关闭以便残差与协议指标一致）</translation>
+    </message>
+    <message>
+        <source>Comparison verdict</source>
+        <translation>对比结论</translation>
+    </message>
+    <message>
+        <source>Inspect frames</source>
+        <translation>查看构型</translation>
+    </message>
+    <message>
+        <source>Send seeds</source>
+        <translation>发送种子</translation>
+    </message>
+    <message>
+        <source>Open structures of this branch in Dataset Display</source>
+        <translation>在数据集展示中查看当前分支构型</translation>
+    </message>
+    <message>
+        <source>Generate strain draft</source>
+        <translation>生成应变采样草稿</translation>
+    </message>
+    <message>
+        <source>Generate a strain/EOS sampling workflow draft in Make Dataset</source>
+        <translation>在 Make Dataset 中生成应变/EOS 采样草稿</translation>
+    </message>
+    <message>
+        <source>Inspect {count} frames</source>
+        <translation>查看 {count} 帧</translation>
+    </message>
+    <message>
+        <source>Send {count} seeds</source>
+        <translation>发送 {count} 个种子</translation>
+    </message>
+    <message>
+        <source>Open worst or benchmark frames in Dataset Display</source>
+        <translation>在数据集展示中查看误差较大或基准构型</translation>
+    </message>
+    <message>
+        <source>Send worst or benchmark frames to Make Dataset as active-learning seeds</source>
+        <translation>将误差较大或基准构型作为主动学习种子发送到 Make Dataset</translation>
+    </message>
+    <message>
+        <source>Regressed vs {base}</source>
+        <translation>相对 {base} 退化</translation>
+    </message>
+    <message>
+        <source>Improved vs {base}</source>
+        <translation>相对 {base} 改善</translation>
+    </message>
+    <message>
+        <source>Within tolerance vs {base}</source>
+        <translation>相对 {base} 在容差内持平</translation>
+    </message>
+    <message>
+        <source>Baseline not evaluated on this item</source>
+        <translation>基准势尚未评估此项</translation>
+    </message>
+    <message>
+        <source>Ref</source>
+        <translation>参考</translation>
+    </message>
+    <message>
+        <source>Baseline vs model error</source>
+        <translation>基准 vs 当前误差</translation>
+    </message>
+    <message>
+        <source>No valid frame errors. Evaluate this item to inspect per-frame accuracy.</source>
+        <translation>暂无有效逐帧误差，请先评估此项以查看逐帧精度。</translation>
+    </message>
+    <message>
+        <source>Inspect {count} regressed frames in Dataset Display</source>
+        <translation>在数据集展示中查看 {count} 个退化帧</translation>
+    </message>
+    <message>
+        <source>Inspect top {count} error frames in Dataset Display</source>
+        <translation>在数据集展示中查看误差最大的 {count} 帧</translation>
+    </message>
+    <message>
+        <source>Send {count} regressed seeds to Make Dataset</source>
+        <translation>发送 {count} 个退化种子到 Make Dataset</translation>
+    </message>
+    <message>
+        <source>Send {count} high-error seeds to Make Dataset</source>
+        <translation>发送 {count} 个高误差种子到 Make Dataset</translation>
+    </message>
+    <message>
+        <source>Current branch</source>
+        <translation>当前分支</translation>
+    </message>
+    <message>
+        <source>Comparison branch</source>
+        <translation>对比分支</translation>
+    </message>
+    <message>
+        <source>Residual ΔE · mean-removed (meV/atom)</source>
+        <translation>残差 ΔE · 已去均值 (meV/atom)</translation>
+    </message>
+    <message>
+        <source>Raw residual ΔE (meV/atom)</source>
+        <translation>原始残差 ΔE (meV/atom)</translation>
+    </message>
+    <message>
+        <source>Relative energy · mean-aligned (meV/atom)</source>
+        <translation>相对能量 · 已去均值 (meV/atom)</translation>
+    </message>
+    <message>
+        <source>Energy · mean-aligned (eV/atom)</source>
+        <translation>能量 · 已去均值 (eV/atom)</translation>
+    </message>
+    <message>
+        <source>State index (hover for full label)</source>
+        <translation>状态序号（悬停查看完整标签）</translation>
+    </message>
+    <message>
+        <source>Dense curve is display-only (reference points shown)</source>
+        <translation>加密曲线仅供视觉预览（表中仅列参考点）</translation>
     </message>
 </context>
 <context>
@@ -24379,6 +24644,26 @@ Dataset SHA-256: {data}</source>
     <message>
         <source>Consistency check failures</source>
         <translation>一致性检查异常</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_detail_panel.py" line="948" />
+        <source>Energy MAE</source>
+        <translation>能量 MAE</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_detail_panel.py" line="950" />
+        <source>Force MAE</source>
+        <translation>力 MAE</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_detail_panel.py" line="952" />
+        <source>Magnetic force MAE</source>
+        <translation>磁力 MAE</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_detail_panel.py" line="954" />
+        <source>Virial MAE</source>
+        <translation>维里 MAE</translation>
     </message>
 </context>
 <context>
@@ -35381,6 +35666,16 @@ Type: {kind} · Elements: {elements}</source>
         <translation>应力</translation>
     </message>
 
+    <message>
+        <location filename="../ui/widgets/reference_analysis.py" line="176" />
+        <source>Advanced analysis options</source>
+        <translation>高级分析选项</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/reference_analysis.py" line="174" />
+        <source>Units &amp; quantity</source>
+        <translation>单位与物理量设置</translation>
+    </message>
 </context>
 <context>
     <name>ReferenceBatchDialog</name>
@@ -35498,6 +35793,56 @@ Type: {kind} · Elements: {elements}</source>
         <translation>按来源文件夹创建主题</translation>
     </message>
 
+    <message>
+        <location filename="../ui/widgets/reference_batch.py" line="134" />
+        <source>Each EXTXYZ file is inspected automatically to suggest its validation type; review or adjust any file before importing.</source>
+        <translation>系统会自动检查每个 EXTXYZ 文件并推荐验证类型；导入前可逐项核对或修改。</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/reference_batch.py" line="146" />
+        <source>Target suite</source>
+        <translation>目标套件</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/reference_batch.py" line="153" />
+        <source>Default validation suite</source>
+        <translation>默认验证套件</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/reference_batch.py" line="155" />
+        <source>Choose or name a validation suite</source>
+        <translation>选择或输入验证套件名称</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/reference_batch.py" line="268" />
+        <source>Equation of state</source>
+        <translation>状态方程</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/reference_batch.py" line="269" />
+        <source>Energy / force / virial</source>
+        <translation>能量 / 力 / 维里</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/reference_batch.py" line="270" />
+        <source>Reference-free diagnostic</source>
+        <translation>无参考诊断</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/reference_batch.py" line="176" />
+        <source>Status</source>
+        <translation>状态</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/reference_batch.py" line="245" />
+        <source>Review detected validation types before importing. Invalid files are unchecked automatically.</source>
+        <translation>导入前请核对自动识别的验证类型，无效文件不会自动勾选。</translation>
+    </message>
+    <message>
+        <location filename="../ui/widgets/reference_batch.py" line="266" />
+        <source>Ready</source>
+        <translation>就绪</translation>
+    </message>
 </context>
 <context>
     <name>ValidationWorkspace</name>
@@ -36127,6 +36472,347 @@ Type: {kind} · Elements: {elements}</source>
         <source>Loaded {loaded} potentials; skipped {skipped} unavailable for this suite.</source>
         <translation>已载入 {loaded} 个势函数；跳过 {skipped} 个当前套件不可用的版本。</translation>
     </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="224" />
+        <source>Remove comparison model</source>
+        <translation>移除对比势函数</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="381" />
+        <source>Reference</source>
+        <translation>参考</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="548" />
+        <source>Add validation item</source>
+        <translation>添加验证项</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="716" />
+        <source>Drop EXTXYZ files (.xyz / .extxyz) or folders directly onto this window — validation types are detected automatically — or choose an action below.</source>
+        <translation>可直接将 EXTXYZ 文件（.xyz / .extxyz）或文件夹拖放到本窗口（系统将自动识别验证类型），或点击下方按钮导入。</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="1613" />
+        <source>Combination index</source>
+        <translation>组合序号</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="2057" />
+        <source>Evaluated {done}/{total}</source>
+        <translation>已评估 {done}/{total}</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="2065" />
+        <source>Improved {count}</source>
+        <translation>改善 {count}</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="2071" />
+        <source>Regressed {count}</source>
+        <translation>退化 {count}</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="2077" />
+        <source>Unchanged {count}</source>
+        <translation>持平 {count}</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="2088" />
+        <source>Not run {count}</source>
+        <translation>未运行 {count}</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="1996" />
+        <source>Energy / force / virial</source>
+        <translation>能量 / 力 / 维里</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="1996" />
+        <source>Equation of state</source>
+        <translation>状态方程</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="1996" />
+        <source>Reference-free diagnostic</source>
+        <translation>无参考诊断</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="1996" />
+        <source>Reference response analysis</source>
+        <translation>参考响应分析</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="508" />
+        <source>Dense curve</source>
+        <translation>加密曲线</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="510" />
+        <source>Interpolate intermediate structures along this 1D scan and draw smooth model trend lines (display only; metrics stay on DFT points)</source>
+        <translation>沿当前一维扫描自动插值中间构型并绘制平滑势函数趋势线（仅用于展示，指标仍严格按原始 DFT 点计算）</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="610" />
+        <source>Search validation items…</source>
+        <translation>搜索验证项…</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="617" />
+        <source>Filter by chart type</source>
+        <translation>按图表类型筛选</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="619" />
+        <source>All types</source>
+        <translation>全部类型</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="620" />
+        <source>Accuracy</source>
+        <translation>精度</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="622" />
+        <source>Curve</source>
+        <translation>曲线</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="623" />
+        <source>States</source>
+        <translation>能差 / 四态</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="624" />
+        <source>Diagnostic</source>
+        <translation>诊断</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="727" />
+        <source>Show or hide suite sidebar</source>
+        <translation>显示或隐藏验证套件侧边栏</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="1675" />
+        <source>Energy diff</source>
+        <translation>能差</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="1676" />
+        <source>4-state</source>
+        <translation>四态</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="1677" />
+        <source>Cross</source>
+        <translation>交叉</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="1678" />
+        <source>Combo</source>
+        <translation>组合</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="1687" />
+        <source>EOS curve</source>
+        <translation>EOS 曲线</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="809" />
+        <source>Select all</source>
+        <translation>全选</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="813" />
+        <source>Clear</source>
+        <translation>清空</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="810" />
+        <source>Click to check or uncheck all visible items</source>
+        <translation>点击全选或取消全选当前可见验证项</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="833" />
+        <source>Select visible items that have not been run or failed for active models</source>
+        <translation>勾选当前模型中尚未运行或失败的可见验证项</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="841" />
+        <source>Collapse all groups</source>
+        <translation>折叠全部分组</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="2593" />
+        <source>Click checkbox to toggle all items in {topic}; click header to expand or collapse</source>
+        <translation>点击复选框全选或取消「{topic}」分组；点击标题展开或收起</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="2969" />
+        <source>Selected {checked}/{total}</source>
+        <translation>已选 {checked}/{total}</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="2979" />
+        <source>Select unrun ({count})</source>
+        <translation>选未运行 ({count})</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="2989" />
+        <source>Expand all groups</source>
+        <translation>展开全部分组</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="3302" />
+        <source>Uncheck group</source>
+        <translation>取消勾选该分组</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="3307" />
+        <source>Check entire group</source>
+        <translation>勾选整个分组</translation>
+    </message>
+    <message>
+        <location filename="../ui/views/validation_workspace.py" line="3314" />
+        <source>Select unrun in group ({count})</source>
+        <translation>仅勾选本组未运行 ({count})</translation>
+    </message>
+    <message>
+        <source>Ref</source>
+        <translation>参考</translation>
+    </message>
+    <message>
+        <source>Relative</source>
+        <translation>相对 E₀</translation>
+    </message>
+    <message>
+        <source>Align mean</source>
+        <translation>去均值</translation>
+    </message>
+    <message>
+        <source>Residual (Model − Ref)</source>
+        <translation>协议残差 (模型 − 参考)</translation>
+    </message>
+    <message>
+        <source>mean-removed</source>
+        <translation>已去均值</translation>
+    </message>
+    <message>
+        <source>Clear filters</source>
+        <translation>清除筛选</translation>
+    </message>
+    <message>
+        <source>Manage topics</source>
+        <translation>管理分组</translation>
+    </message>
+    <message>
+        <source>No topics yet</source>
+        <translation>暂无分组</translation>
+    </message>
+    <message>
+        <source>Back to gallery</source>
+        <translation>返回图集</translation>
+    </message>
+    <message>
+        <source>Return to previous gallery view (Esc)</source>
+        <translation>返回上一图集视图（Esc）</translation>
+    </message>
+    <message>
+        <source>Click any plot for interactive details</source>
+        <translation>点击任意图表进入交互详情</translation>
+    </message>
+    <message>
+        <source>Show all</source>
+        <translation>查看全部</translation>
+    </message>
+    <message>
+        <source>Show all ({count})</source>
+        <translation>查看全部 ({count})</translation>
+    </message>
+    <message>
+        <source>Gallery</source>
+        <translation>图集</translation>
+    </message>
+    <message>
+        <source>All suite items › {topic}  ·  {count}</source>
+        <translation>全部套件项 › {topic}  ·  {count}</translation>
+    </message>
+    <message>
+        <source>Details →</source>
+        <translation>查看详情 →</translation>
+    </message>
+    <message>
+        <source>Manage models</source>
+        <translation>管理势</translation>
+    </message>
+    <message>
+        <source>Comparison branches</source>
+        <translation>比较分支</translation>
+    </message>
+    <message>
+        <source>Clear all</source>
+        <translation>清空全部</translation>
+    </message>
+    <message>
+        <source>Click to filter only regressed items</source>
+        <translation>点击仅筛选退化项</translation>
+    </message>
+    <message>
+        <source>Evaluation failed</source>
+        <translation>评估失败</translation>
+    </message>
+    <message>
+        <source>Not evaluated yet</source>
+        <translation>待评估</translation>
+    </message>
+    <message>
+        <source>View group plots</source>
+        <translation>查看本组图集</translation>
+    </message>
+    <message>
+        <source>Expand group</source>
+        <translation>展开分组</translation>
+    </message>
+    <message>
+        <source>Collapse group</source>
+        <translation>折叠分组</translation>
+    </message>
+    <message>
+        <source>Select a validation item on the left to inspect its curves</source>
+        <translation>请在左侧选择一个验证项以查看曲线详情</translation>
+    </message>
+    <message>
+        <source>Failed {count}</source>
+        <translation>失败 {count}</translation>
+    </message>
+    <message>
+        <source>Check failures {count}</source>
+        <translation>自洽失败 {count}</translation>
+    </message>
+    <message>
+        <source>No baseline {count}</source>
+        <translation>缺基准 {count}</translation>
+    </message>
+    <message>
+        <source>{value} · {metric} ↑ Regressed</source>
+        <translation>{value} · {metric} ↑退化</translation>
+    </message>
+    <message>
+        <source>{value} · {metric} regressed</source>
+        <translation>{value} · {metric} 退化</translation>
+    </message>
+    <message>
+        <source>Evaluate {total} ({hidden} hidden)</source>
+        <translation>评估 {total} 项（含隐藏 {hidden}）</translation>
+    </message>
+    <message>
+        <source>Evaluate {total} items</source>
+        <translation>评估 {total} 项</translation>
+    </message>
+    <message>
+        <source>Dense curve generated for {done}/{total} models.</source>
+        <translation>已为 {done}/{total} 个势生成加密曲线。</translation>
+    </message>
 </context>
 <context>
     <name>ModelColorButton</name>
@@ -36263,6 +36949,18 @@ Type: {kind} · Elements: {elements}</source>
     <message>
         <source>The baseline can be changed after evaluation finishes.</source>
         <translation>验证结束后可更换基准势。</translation>
+    </message>
+    <message>
+        <source>Current branch</source>
+        <translation>当前分支</translation>
+    </message>
+    <message>
+        <source>Comparison branch</source>
+        <translation>对比分支</translation>
+    </message>
+    <message>
+        <source>Remove from comparison</source>
+        <translation>移出对比</translation>
     </message>
 </context>
 <context>
@@ -36622,6 +37320,31 @@ Validation records to delete: {runs}</source>
         <location filename="../ui/pages/data_manager.py" line="229" />
         <source>Validation seeds</source>
         <translation>验证种子</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/data_manager.py" line="223" />
+        <source>Drop EXTXYZ datasets or NEP model files here</source>
+        <translation>将 EXTXYZ 验证数据或 NEP 势函数文件拖放到此处</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/data_manager.py" line="251" />
+        <source>Drop to add NEP models and import EXTXYZ validation datasets</source>
+        <translation>释放以加入 NEP 势函数并导入 EXTXYZ 验证数据</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/data_manager.py" line="255" />
+        <source>Drop EXTXYZ files or folders to import for validation (auto-detected)</source>
+        <translation>释放以导入 EXTXYZ 文件或文件夹用于验证（自动识别类型）</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/data_manager.py" line="259" />
+        <source>Drop NEP model files to add for comparison</source>
+        <translation>释放以将 NEP 势函数加入对比</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/data_manager.py" line="398" />
+        <source>Success load {count} structures.</source>
+        <translation>已加载 {count} 个结构。</translation>
     </message>
 </context>
 <context>

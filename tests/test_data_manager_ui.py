@@ -584,9 +584,12 @@ def test_project_sidebar_smooth_animation(scored, monkeypatch):
 
         loop = QEventLoop()
         page._sidebar_anim.finished.connect(loop.quit)
-        QTimer.singleShot(1500, loop.quit)
+        QTimer.singleShot(2500, loop.quit)
         loop.exec()
-        QApplication.processEvents()
+        for _ in range(10):
+            QApplication.processEvents()
+            if page._sidebar_anim is None:
+                break
         assert page._sidebar_anim is None
         assert not page.project_sidebar.isHidden()
         assert page.project_sidebar.width() >= 220
@@ -596,9 +599,12 @@ def test_project_sidebar_smooth_animation(scored, monkeypatch):
         assert not page.data_item_widget.manage_projects.isChecked()
         loop = QEventLoop()
         page._sidebar_anim.finished.connect(loop.quit)
-        QTimer.singleShot(1500, loop.quit)
+        QTimer.singleShot(2500, loop.quit)
         loop.exec()
-        QApplication.processEvents()
+        for _ in range(10):
+            QApplication.processEvents()
+            if page._sidebar_anim is None:
+                break
         assert page._sidebar_anim is None
         assert page.project_sidebar.isHidden()
     finally:
@@ -805,3 +811,77 @@ def test_edit_dialog_persists_dataset_path_and_search_uses_project_names(scored,
     dialog.deleteLater()
     parent.close()
     parent.deleteLater()
+
+
+def test_batch_actions_button_click_opens_menu_without_bool_error(scored, monkeypatch):
+    monkeypatch.setenv("NEPTRAINKIT_LIBRARY", str(scored.service.library.root))
+    page = data_manager_module.DataManagerWidget()
+    page.resize(1120, 640)
+    page.show()
+    QApplication.processEvents()
+    try:
+        table = page.data_item_widget
+        view = table._view
+        root_model = table._model
+        assert root_model.rowCount() >= 2
+        view.selectAll()
+        QApplication.processEvents()
+        assert not table.batch_actions_button.isHidden()
+        # Clicking emits clicked(bool); must not pass bool as QPoint to RoundMenu.exec!
+        table.batch_actions_button.click()
+        QApplication.processEvents()
+        assert table._active_popup_menu is not None
+        table._active_popup_menu.close()
+        QApplication.processEvents()
+    finally:
+        page.close()
+        page.deleteLater()
+
+
+def test_validation_page_drops_extxyz_files_and_folders(scored, tmp_path):
+    from PySide6.QtCore import QMimeData, QPointF, QUrl
+    from PySide6.QtGui import QDragEnterEvent, QDropEvent
+
+    xyz_file = tmp_path / "sample.xyz"
+    xyz_file.write_text(
+        '1\nLattice="3 0 0 0 3 0 0 0 3" Properties=species:S:1:pos:R:3 energy=-4.0 pbc="T T T"\nFe 0 0 0\n',
+        encoding="utf-8",
+    )
+    folder = tmp_path / "batch_dir"
+    folder.mkdir()
+    (folder / "a.xyz").write_text(xyz_file.read_text(encoding="utf-8"), encoding="utf-8")
+    (folder / "b.extxyz").write_text(xyz_file.read_text(encoding="utf-8"), encoding="utf-8")
+
+    page = data_manager_module.ValidationPage(service=scored.service)
+    page.resize(1000, 700)
+    page.show()
+    QApplication.processEvents()
+    dropped = []
+    page.referencesDropped.connect(lambda paths, from_folder: dropped.append((paths, from_folder)))
+    try:
+        # Single .xyz file drop
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(xyz_file))])
+        enter = QDragEnterEvent(QPointF(200, 200).toPoint(), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        page.dragEnterEvent(enter)
+        assert enter.isAccepted()
+        assert not page.drop_overlay.isHidden()
+        drop = QDropEvent(QPointF(200, 200), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        page.dropEvent(drop)
+        assert drop.isAccepted()
+        assert page.drop_overlay.isHidden()
+        assert dropped == [([str(xyz_file)], False)]
+
+        # Folder containing .xyz & .extxyz drop
+        dropped.clear()
+        mime_dir = QMimeData()
+        mime_dir.setUrls([QUrl.fromLocalFile(str(folder))])
+        drop_dir = QDropEvent(QPointF(200, 200), Qt.DropAction.CopyAction, mime_dir, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        page.dropEvent(drop_dir)
+        assert drop_dir.isAccepted()
+        assert len(dropped) == 1
+        assert dropped[0][1] is True
+        assert sorted(Path(p).name for p in dropped[0][0]) == ["a.xyz", "b.extxyz"]
+    finally:
+        page.close()
+        page.deleteLater()

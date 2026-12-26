@@ -914,8 +914,8 @@ def test_diagnostic_ui_and_reports_have_zero_chinese_in_english_and_localize_in_
         assert zh_widget.suite_combo.currentText() == "Fe · 临时"
         assert zh_widget.diagnostic_action.text() == "新建无参考诊断…"
         assert zh_widget.run_selected_button.text() == "验证所选势"
-        assert zh_widget.detail.verdict_heading.text() == "分层诊断与比较结论"
-        assert zh_widget.detail.inspector_sample_button.text() == "送入卡片工作流补采样"
+        assert zh_widget.detail.verdict_heading.text() == "对比结论"
+        assert zh_widget.detail.inspector_sample_button.text() == "发送种子"
         ev_text = zh_widget.detail.findChildren(QTextBrowser, "diagnosticEvidence")[0].toPlainText()
         assert "能量—广义力一致性" in ev_text
         assert "解析导数" in ev_text

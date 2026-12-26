@@ -52,7 +52,11 @@ class PlotPointHover(QLabel):
         if not dx or not dy:
             self.hide()
             return
-        curves = [c for c in self.plot.listDataItems() if c.isVisible()]
+        curves = [
+            c
+            for c in self.plot.listDataItems()
+            if c.isVisible() and c.property("annotation") != "dense_curve"
+        ]
         radius = 14
         best_distance = radius ** 2
         sample = None

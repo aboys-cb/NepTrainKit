@@ -3,8 +3,20 @@
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Slot
-from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QHBoxLayout, QTableWidgetItem, QVBoxLayout
-from qfluentwidgets import CaptionLabel, CheckBox, EditableComboBox, PushButton, TableWidget
+from PySide6.QtWidgets import QApplication, QDialog, QFrame, QHBoxLayout, QHeaderView, QTableWidgetItem, QVBoxLayout
+from qfluentwidgets import (
+    BodyLabel,
+    CaptionLabel,
+    CheckBox,
+    EditableComboBox,
+    FluentIcon,
+    PrimaryPushButton,
+    PushButton,
+    SubtitleLabel,
+    TableWidget,
+)
+
+from NepTrainKit import palette
 
 from NepTrainKit.core.validation.library import sha256_bytes
 from NepTrainKit.core.validation.protocols import get_protocol, read_frames
@@ -98,17 +110,62 @@ class ReferenceBatchDialog(QDialog):
     def __init__(self, parent, service, paths, *, suite_name="", group_by_directory=False):
         super().__init__(parent)
         self.setWindowTitle(self.tr("Import reference datasets"))
-        self.resize(1080, 680)
+        self.setObjectName("referenceBatchDialog")
+        self.setStyleSheet(
+            f"#referenceBatchDialog {{ background: #F6F8FB; }}"
+            f"QFrame#batchCard {{ background: white; border: 1px solid {palette.BORDER}; border-radius: 10px; }}"
+            f"QFrame#batchFooter {{ background: white; border-top: 1px solid {palette.BORDER}; }}"
+        )
+        self.resize(1020, 640)
         self.service = service
         self.rows = []
         self.task = None
-        layout = QVBoxLayout(self)
-        self.suite = EditableComboBox(self)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        body = QVBoxLayout()
+        body.setContentsMargins(16, 14, 16, 12)
+        body.setSpacing(10)
+
+        title = SubtitleLabel(self.tr("Import reference datasets"), self)
+        title.setStyleSheet(f"font-size: 17px; font-weight: 650; color: {palette.TEXT_PRIMARY};")
+        subtitle = CaptionLabel(
+            self.tr("Each EXTXYZ file is inspected automatically to suggest its validation type; review or adjust any file before importing."),
+            self,
+        )
+        subtitle.setStyleSheet(f"color: {palette.TEXT_SECONDARY}; font-size: 12px;")
+        body.addWidget(title)
+        body.addWidget(subtitle)
+
+        top_card = QFrame(self)
+        top_card.setObjectName("batchCard")
+        top_row = QHBoxLayout(top_card)
+        top_row.setContentsMargins(14, 10, 14, 10)
+        top_row.setSpacing(10)
+        suite_lbl = BodyLabel(self.tr("Target suite"), top_card)
+        suite_lbl.setStyleSheet(f"color: {palette.TEXT_SECONDARY}; font-weight: 600;")
+        self.suite = EditableComboBox(top_card)
+        self.suite.setMinimumWidth(260)
         self.suite.addItems([s["name"] for s in service.suites()])
-        self.suite.setText(suite_name)
-        self.suite.setPlaceholderText(self.tr("Choose or name a validation plan"))
-        layout.addWidget(self.suite)
-        self.table = TableWidget(self)
+        default_suite = suite_name.strip() or (
+            Path(paths[0]).parent.name if paths else ""
+        ) or self.tr("Default validation suite")
+        self.suite.setText(default_suite)
+        self.suite.setPlaceholderText(self.tr("Choose or name a validation suite"))
+        self.directory_groups = CheckBox(self.tr("Use source folders as topics"), top_card)
+        self.directory_groups.setChecked(group_by_directory)
+        top_row.addWidget(suite_lbl)
+        top_row.addWidget(self.suite, 1)
+        top_row.addWidget(self.directory_groups)
+        body.addWidget(top_card)
+
+        table_card = QFrame(self)
+        table_card.setObjectName("batchCard")
+        table_layout = QVBoxLayout(table_card)
+        table_layout.setContentsMargins(12, 10, 12, 10)
+        table_layout.setSpacing(8)
+        self.table = TableWidget(table_card)
         self.table.setColumnCount(5)
         self.table.setHorizontalHeaderLabels(
             [
@@ -116,37 +173,52 @@ class ReferenceBatchDialog(QDialog):
                 self.tr("Frames"),
                 self.tr("Analysis"),
                 self.tr("Groups"),
-                self.tr("Checks / dataset role"),
+                self.tr("Status"),
             ]
         )
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(34)
         self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.setColumnWidth(0, 330)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        self.table.setColumnWidth(0, 400)
+        self.table.setColumnWidth(1, 68)
+        self.table.setColumnWidth(2, 148)
+        self.table.setColumnWidth(3, 68)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.table.setSelectionBehavior(TableWidget.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(TableWidget.EditTrigger.NoEditTriggers)
-        layout.addWidget(self.table, 1)
+        table_layout.addWidget(self.table, 1)
+
         controls = QHBoxLayout()
-        self.edit = PushButton(self.tr("Review selected dataset…"), self)
+        self.edit = PushButton(FluentIcon.EDIT, self.tr("Review selected dataset…"), table_card)
         self.edit.clicked.connect(self._edit)
         self.edit.setEnabled(False)
         controls.addWidget(self.edit)
         controls.addStretch()
-        layout.addLayout(controls)
-        self.directory_groups = CheckBox(self.tr("Use source folders as topics"), self)
-        self.directory_groups.setChecked(group_by_directory)
-        layout.addWidget(self.directory_groups)
+        table_layout.addLayout(controls)
+        body.addWidget(table_card, 1)
+        root.addLayout(body, 1)
+
+        footer = QFrame(self)
+        footer.setObjectName("batchFooter")
+        footer_row = QHBoxLayout(footer)
+        footer_row.setContentsMargins(16, 10, 16, 10)
+        footer_row.setSpacing(8)
         self.status = CaptionLabel(
-            self.tr("Inspecting reference datasets in the background; no predictions are run."), self
+            self.tr("Inspecting reference datasets in the background; no predictions are run."), footer
         )
         self.status.setWordWrap(True)
-        layout.addWidget(self.status)
-        self.buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, self
-        )
-        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText(self.tr("Import"))
-        self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(self.tr("Cancel"))
-        self.buttons.accepted.connect(self.accept)
-        self.buttons.rejected.connect(self.reject)
-        layout.addWidget(self.buttons)
+        self.status.setStyleSheet(f"color: {palette.TEXT_SECONDARY};")
+        self.cancel_button = PushButton(self.tr("Cancel"), footer)
+        self.cancel_button.clicked.connect(self.reject)
+        self.import_button = PrimaryPushButton(self.tr("Import"), footer)
+        self.import_button.setMinimumWidth(96)
+        self.import_button.clicked.connect(self.accept)
+        footer_row.addWidget(self.status, 1)
+        footer_row.addWidget(self.cancel_button)
+        footer_row.addWidget(self.import_button)
+        root.addWidget(footer)
+
         self.suite.textChanged.connect(self._validate)
         self.table.itemChanged.connect(self._validate)
         self._validate()
@@ -170,7 +242,7 @@ class ReferenceBatchDialog(QDialog):
             self._paint_row(i, row)
         self.table.blockSignals(False)
         self.status.setText(
-            self.tr("Review analysis mappings and dataset roles. Invalid files are not selected automatically.")
+            self.tr("Review detected validation types before importing. Invalid files are unchecked automatically.")
         )
         self.edit.setEnabled(bool(rows))
 
@@ -196,16 +268,21 @@ class ReferenceBatchDialog(QDialog):
         roles = {
             key: self.tr(label)
             for key, label in [
-                ("unknown", "Not declared"),
+                ("unknown", "Ready"),
                 ("training", "Training regression"),
                 ("development", "Development validation"),
                 ("validation", "Validation (user declared)"),
             ]
         }
+        protocol_names = {
+            "eos": self.tr("Equation of state"),
+            "efv": self.tr("Energy / force / virial"),
+            "diagnostic": self.tr("Reference-free diagnostic"),
+        }
         for column, value in enumerate(
             (
                 row.get("frames", "—"),
-                modes.get(recipe.get("mode"), row["protocol"]),
+                modes.get(recipe.get("mode"), protocol_names.get(row["protocol"], row["protocol"])),
                 len(row.get("group_names") or []) or summary.get("groups") or len(summary.get("series", [])) or 1,
                 row.get("error") or roles.get(recipe.get("role", "unknown")),
             ),
@@ -239,7 +316,7 @@ class ReferenceBatchDialog(QDialog):
             and bool(selected)
             and not any(row.get("error") for row in selected)
         )
-        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(ready)
+        self.import_button.setEnabled(ready)
 
     def _edit(self):
         from .validation_dialogs import BenchmarkImportDialog

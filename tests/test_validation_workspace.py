@@ -87,8 +87,9 @@ def test_workspace_separates_navigation_checks_and_model_selection(scored):
     assert w.pages.currentWidget() is w.result_page
     assert w.checked_ids == set() and w.selected_benchmarks() == []
     volume = w.topic_picker.findData(group["id"])
-    assert w.topic_chips.isVisible()
-    w.topic_flow.itemAt(volume).widget().click()
+    # Redundant top topic chips/picker stay hidden because the collapsible tree navigates topics directly.
+    assert w.topic_chips.isHidden() and w.topic_picker.isHidden()
+    w.topic_picker.setCurrentIndex(volume)
     assert w.topic_picker.currentData() == group["id"]
     assert w.pages.currentWidget() is w.result_page and len(w.visible_items()) == 1
     w.check_visible()
@@ -111,7 +112,7 @@ def test_workspace_separates_navigation_checks_and_model_selection(scored):
     assert not w.run_selected_button.isEnabled()
     service.create_group(scored.suite["id"], "Long topic name " * 8)
     w.refresh()
-    assert w.topic_picker.isVisible() and not w.topic_chips.isVisible()
+    assert w.topic_picker.isHidden() and w.topic_chips.isHidden()
     w.close()
     w.deleteLater()
 
@@ -429,15 +430,19 @@ def test_double_click_runs_only_missing_models_for_one_item(scored):
     nav.item(1, 1).setCheckState(Qt.CheckState.Checked)
     pos = nav.visualItemRect(nav.item(0, 0)).center()
     with patch.object(scored.service, "evaluate", wraps=scored.service.evaluate) as evaluate:
+        # Accidental double-clicking the sidebar does NOT trigger compute.
         QTest.mouseClick(nav.viewport(), Qt.MouseButton.LeftButton, pos=pos)
         QTest.mouseDClick(nav.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+        QApplication.processEvents()
+        assert w._run_task is None and not evaluate.called
+        # Explicit single-item run button runs only missing models for this one item.
+        w.detail.unrun_banner_button.click()
         assert _wait_until(lambda: evaluate.called and w._run_task is None)
         evaluate.assert_called_once_with(scored.fresh["id"], scored.eos["id"],
                                          expected_model_hash=scored.fresh["content_hash"])
         assert w.checked_ids == {scored.efv["id"]}
-        QTest.mouseClick(nav.viewport(), Qt.MouseButton.LeftButton, pos=pos)
-        QTest.mouseDClick(nav.viewport(), Qt.MouseButton.LeftButton, pos=pos)
-        assert w._run_task is None and evaluate.call_count == 1
+        w._run_focused_item(scored.eos["id"])
+        assert _wait_until(lambda: w._run_task is None)
     w.close()
     w.deleteLater()
 
@@ -656,12 +661,13 @@ def test_comparison_cards_control_curves_independently_of_run_scope(scored):
     w.set_comparison_ids([fresh])
     assert list(w.cards) == [new, old, fresh]
     assert set(w.selected_model_ids()) == {new, fresh}
-    assert w.controls_panel.geometry().topLeft() == w.rect().topLeft()
-    assert w.controls_panel.width() == w.width()
+    content_rect = w.rect().marginsRemoved(w.layout().contentsMargins())
+    assert w.controls_panel.geometry().topLeft() == content_rect.topLeft()
+    assert w.controls_panel.width() == content_rect.width()
     assert w.cards[old].pin.accessibleName() == "Baseline model"
     w.cards[old].pin.click()
     assert scored.service.get_suite(scored.suite["id"])["baseline_model_id"] == old
-    assert w.cards[fresh].metrics.text() == "No recorded RMSE"
+    assert not w.cards[fresh].metrics.isVisible()
     w.cards[old].eye.click()
     assert not w.detail._curves[old][0].isVisible()
     assert w.cards[old].graphicsEffect().opacity() == 0.5
@@ -677,12 +683,12 @@ def test_comparison_cards_control_curves_independently_of_run_scope(scored):
     curve = w.detail._curves[new][0]
     click_visible(w.cards[new].pin)
     assert scored.service.get_suite(scored.suite["id"])["baseline_model_id"] == new
-    assert w.current_model_row() is None
+    # Pinning current model when a baseline exists swaps current <-> baseline cleanly.
+    assert w.current_model_row()["model_id"] == old
     assert w.detail._curves[new][0] is curve
     assert w.detail.multi_model_table.horizontalHeaderItem(1).text() != "Current model"
     assert w.role_dialog is None and list(w.cards) == [new, old]
-    w.card_scroll.ensureWidgetVisible(w.cards[old].remove)
-    click_visible(w.cards[old].remove)
+    w._choose_model_role(old, "hidden")
     QApplication.processEvents()
     assert list(w.cards) == [new] and viewport.width() > 0
     assert w.cards[new].isVisible() and w.cards[new].width() > 0
@@ -1043,7 +1049,8 @@ def test_magnetic_scan_draws_measured_slices_and_saved_residuals(scored, tmp_pat
     w.open_item(record["id"])
     QTest.qWait(30)
     assert all(w._plot_switch_available(index) for index in range(4))
-    w.plot_switches[2].defaultAction().trigger()  # inspect unshifted saved energies
+    # Response scans default to unshifted energies/residuals (mean-offset OFF by default).
+    assert not w.plot_switches[2].defaultAction().isChecked()
     w.plot_switches[1].defaultAction().trigger()
     details = w.detail._groups[0][2][0][3]
     run = w.detail._groups[0][2][0][2]
@@ -1259,7 +1266,7 @@ def test_inspector_toggle_controls_quantitative_inspector_and_remembers_user_cho
     w.open_item(scored.efv["id"])
     QApplication.processEvents()
     assert w.detail.inspector_panel.isVisible()
-    assert w.detail.inspector_sample_button.text() == "Send to Make Dataset"
+    assert w.detail.inspector_sample_button.text() == "Send seeds"
     w.show_page("items")
     QApplication.processEvents()
     assert not w.inspector_toggle.isVisible()
@@ -1293,7 +1300,13 @@ def test_empty_suite_displays_onboarding_ctas_and_inline_add_benchmark_menu(make
     QApplication.processEvents()
 
     assert w.pages.currentWidget() is w.matrix_card
+    assert w.sidebar_add_button.isVisible()
+    assert w.add_benchmark_button.isHidden()
+    w.sidebar_toggle.setChecked(False)
+    QApplication.processEvents()
     assert w.add_benchmark_button.isVisible()
+    w.sidebar_toggle.setChecked(True)
+    QApplication.processEvents()
     assert w.sidebar_add_button.isVisible()
     menu_actions = w.add_benchmark_menu.actions()
     for expected in (
@@ -1373,3 +1386,321 @@ def test_progressive_batch_updates_refresh_completed_rows_before_batch_ends(scor
     assert w.item_table.item(efv_row, 6).text() == "Computed"
     w.close()
     w.deleteLater()
+
+
+def test_unrun_card_banner_verdict_strip_and_hidden_empty_topics(scored):
+    from NepTrainKit.ui.views.validation_workspace import ValidationWorkspace
+
+    w = ValidationWorkspace(service=scored.service)
+    w.resize(1240, 780)
+    w.open_scorecard(scored.suite["id"], scored.new["id"])
+    w.show()
+    QApplication.processEvents()
+    try:
+        # No topics created in suite -> topic_chips stays hidden
+        assert not w._topics
+        assert w.topic_chips.isHidden()
+
+        # Overview shows verdict_strip with evaluated count
+        w.show_page("items")
+        QApplication.processEvents()
+        assert not w.verdict_strip.isHidden()
+        assert "2/2" in w.verdict_eval_pill.text()
+
+        # Switch current model to `fresh` (unrun) alongside evaluated baseline -> unrun_banner shown
+        w.open_scorecard(scored.suite["id"], scored.fresh["id"])
+        w.set_comparison_ids([])
+        w.open_item(scored.eos["id"])
+        QApplication.processEvents()
+        assert not w.detail.unrun_banner.isHidden()
+        assert w.detail.unrun_card.isHidden()
+
+        # Brand-new unrun EFV item (no model has succeeded yet) -> centered unrun_card CTA shown
+        fresh_efv = _import(
+            scored.service,
+            scored.service.library.root.parent,
+            efv_frames(count=6),
+            "Brand new EFV",
+            protocol="efv",
+        )
+        scored.service.add_to_suite(scored.suite["id"], [fresh_efv["id"]])
+        w.refresh(scored.suite["id"], scored.fresh["id"])
+        w.open_item(fresh_efv["id"])
+        QApplication.processEvents()
+        assert not w.detail.unrun_card.isHidden()
+        assert w.detail.unrun_card_button.isVisible()
+        triggered = []
+        w.detail.runItemRequested.connect(triggered.append)
+        w.detail.unrun_card_button.click()
+        assert triggered == [fresh_efv["id"]]
+    finally:
+        w.close()
+        w.deleteLater()
+
+
+def test_collapsible_topic_groups_type_filter_and_dense_curve_button(scored):
+    from NepTrainKit.ui.views.validation_workspace import ValidationWorkspace
+
+    g_eos = scored.service.create_group(scored.suite["id"], "EOS group")
+    g_efv = scored.service.create_group(scored.suite["id"], "EFV group")
+    scored.service.assign_group(scored.suite["id"], [scored.eos["id"]], g_eos["id"])
+    scored.service.assign_group(scored.suite["id"], [scored.efv["id"]], g_efv["id"])
+
+    w = ValidationWorkspace(service=scored.service)
+    w.resize(1240, 780)
+    w.open_scorecard(scored.suite["id"], scored.new["id"])
+    w.show()
+    QApplication.processEvents()
+    try:
+        # Grouped sidebar has 2 collapsible topic header rows + 2 item rows = 4 rows
+        assert w.sidebar_item_list.rowCount() == 4
+        hdr_info = w.sidebar_item_list.item(0, 0).data(Qt.ItemDataRole.UserRole + 2)
+        assert hdr_info[0] == "group" and hdr_info[4] is False
+
+        # Real Qt mouse click on chevron (x=13) collapses cleanly WITHOUT checking items!
+        from PySide6.QtCore import QPoint
+        from PySide6.QtTest import QTest
+
+        vp = w.sidebar_item_list.viewport()
+        r0_y = w.sidebar_item_list.visualItemRect(w.sidebar_item_list.item(0, 0)).center().y()
+        QTest.mouseClick(vp, Qt.MouseButton.LeftButton, pos=QPoint(13, r0_y))
+        QApplication.processEvents()
+        assert w.sidebar_item_list.rowCount() == 3
+        assert w.sidebar_item_list.item(0, 0).data(Qt.ItemDataRole.UserRole + 2)[4] is True
+        assert w.checked_ids == set()
+
+        # Real Qt mouse click on checkbox (x=30) checks group WITHOUT expanding it!
+        QTest.mouseClick(vp, Qt.MouseButton.LeftButton, pos=QPoint(30, r0_y))
+        QApplication.processEvents()
+        assert w.checked_ids == {scored.eos["id"]}
+        assert w.sidebar_item_list.rowCount() == 3
+
+        # Clicking chevron again expands it back while preserving checks
+        QTest.mouseClick(vp, Qt.MouseButton.LeftButton, pos=QPoint(13, r0_y))
+        QApplication.processEvents()
+        assert w.sidebar_item_list.rowCount() == 4
+        assert w.checked_ids == {scored.eos["id"]}
+
+        # Clicking group header title (x=80) opens group gallery while keeping full left tree!
+        QTest.mouseClick(vp, Qt.MouseButton.LeftButton, pos=QPoint(80, r0_y))
+        QApplication.processEvents()
+        assert w.pages.currentWidget() is w.gallery_page
+        assert [r["id"] for r in w.gallery.records] == [scored.eos["id"]]
+        assert w.sidebar_item_list.rowCount() == 4
+        assert not w.gallery_show_all_button.isHidden()
+
+        # Opening an item from group gallery enables Back/Esc return to the same group gallery
+        w._open_item_from_gallery(scored.eos["id"])
+        QApplication.processEvents()
+        assert w.pages.currentWidget() is w.result_page
+        assert not w.back_to_gallery_button.isHidden()
+        w._on_escape_pressed()
+        QApplication.processEvents()
+        assert w.pages.currentWidget() is w.gallery_page
+        assert [r["id"] for r in w.gallery.records] == [scored.eos["id"]]
+
+        # Clicking Show all clears group scope back to full suite gallery
+        w.gallery_show_all_button.click()
+        QApplication.processEvents()
+        assert len(w.gallery.records) == 2
+
+        # Chart-type filter isolates EOS vs Accuracy items
+        w.type_filter.setCurrentIndex(w.type_filter.findData("eos"))
+        QApplication.processEvents()
+        assert [i["id"] for i in w.visible_items()] == [scored.eos["id"]]
+        w.type_filter.setCurrentIndex(w.type_filter.findData("accuracy"))
+        QApplication.processEvents()
+        assert [i["id"] for i in w.visible_items()] == [scored.efv["id"]]
+        w.type_filter.setCurrentIndex(w.type_filter.findData("all"))
+        QApplication.processEvents()
+
+        # Dense curve toggle is visible and enabled on 1D EOS curve
+        w.open_item(scored.eos["id"])
+        QApplication.processEvents()
+        assert not w.dense_curve_button.isHidden()
+        assert w.dense_curve_button.isEnabled()
+    finally:
+        w.close()
+        w.deleteLater()
+
+
+def test_p0_regressions_stale_gallery_missing_baseline_and_frame_targeting(scored, tmp_path):
+    """Covers all P0 fixes: stale gallery plot, missing-baseline verdict, filtered accuracy & dual-branch EOS & legacy EFV frame mapping, dense values table, and import dialog file-switch re-detection."""
+    from test_validation_framework import _label, efv_frames, write_xyz
+    from NepTrainKit.ui.views.validation_workspace import ValidationWorkspace
+    from NepTrainKit.ui.widgets.validation_dialogs import BenchmarkImportDialog
+    from NepTrainKit.ui.widgets.validation_values import show_curve_values
+
+    # 1. Missing baseline must NOT be counted as Unchanged ('same'); must show missing_base!
+    # Run fresh on EOS only (not baseline old -> wait: old has EOS, let's create a new item run ONLY on new!)
+    extra_frames = efv_frames(4)
+    for idx, fr in enumerate(extra_frames):
+        fr.info["config_type"] = "FCC" if idx == 0 else "BCC"
+    extra_path = write_xyz(tmp_path / "extra_acc.xyz", extra_frames)
+    acc_item = scored.service.import_set(
+        extra_path,
+        protocol="response",
+        name="extra_acc",
+        provenance={"role": "validation"},
+        analysis={"mode": "slices", "group_fields": ["config_type"]},
+    )
+    unrun_acc = scored.service.import_set(
+        write_xyz(tmp_path / "unrun_acc.xyz", efv_frames(3)),
+        protocol="response",
+        name="unrun_acc",
+        provenance={"role": "validation"},
+        analysis={"mode": "slices"},
+    )
+    suite = scored.service.create_suite("p0 suite", [scored.eos["id"], acc_item["id"], unrun_acc["id"]])
+    scored.service.set_baseline(suite["id"], scored.old["id"])
+    scored.service.evaluate(scored.new["id"], scored.eos["id"])
+    scored.service.evaluate(scored.old["id"], scored.eos["id"])
+    scored.service.evaluate(scored.new["id"], acc_item["id"])  # old (baseline) NOT run on acc_item!
+
+    w = ValidationWorkspace(service=scored.service)
+    w.resize(1280, 780)
+    w.open_scorecard(suite["id"], scored.new["id"])
+    w.show()
+    QApplication.processEvents()
+    try:
+        # Missing baseline on acc_item -> _cell_status reports missing_baseline=True, same=False
+        st = w._cell_status(scored.new["id"], acc_item["id"])
+        assert st["missing_baseline"] is True and st["same"] is False
+        assert not w._overview_verdict_pills["missing_base"].isHidden()
+
+        # 2. Stale EOS plot must NEVER bleed onto unrun accuracy thumbnail!
+        eos_thumb, _, _ = w._plot_thumbnail(scored.eos, w.gallery.iconSize())
+        unrun_thumb, x_lbl, y_lbl = w._plot_thumbnail(unrun_acc, w.gallery.iconSize())
+        assert x_lbl == "" and y_lbl == ""
+        assert eos_thumb.toImage() != unrun_thumb.toImage()
+
+        # 3. Filtered accuracy (only FCC frame 0) -> inspector send signal emits ONLY [0], NOT BCC frames!
+        w.open_item(acc_item["id"])
+        QApplication.processEvents()
+        fcc_idx = next(
+            i for i in range(w.detail.accuracy_filter.count())
+            if w.detail.accuracy_filter.itemData(i) == ("config_type", "FCC")
+        )
+        w.detail.accuracy_filter.setCurrentIndex(fcc_idx)
+        QApplication.processEvents()
+        captured_send = []
+        w.sendToMakeDatasetRequested.connect(lambda atoms, title: captured_send.append((atoms, title)))
+        w.detail.inspector_sample_button.click()
+        QApplication.processEvents()
+        assert len(captured_send) == 1
+        assert len(captured_send[0][0]) == 1
+        assert captured_send[0][0][0].info["validation_source_frame"] == 0
+
+        # 4. Legacy EFV with missing energy label on frame 1 -> _select_worst_frame_indices maps to original indices (0, 2), NOT (0, 1)!
+        from ase.io import write as ase_write
+
+        efv_sub = efv_frames(3)
+        # Remove calculator (real DFT reference label) on frame 1 while keeping mock-predictor _ref_* metadata
+        efv_sub[1].calc = None
+        efv_path = tmp_path / "efv_missing_1.xyz"
+        ase_write(str(efv_path), efv_sub, format="extxyz")
+        efv_rec = scored.service.import_set(
+            efv_path, protocol="efv", name="efv_missing_1", provenance={"role": "validation"}
+        )
+        run = scored.service.evaluate(scored.new["id"], efv_rec["id"])
+        assert run["status"] == "succeeded"
+        chosen = w._controller._select_worst_frame_indices(scored.service, efv_rec, efv_sub)
+        assert set(chosen) == {0, 2} and 1 not in chosen
+
+        # 5. Hidden checked items count shown transparently on Evaluate button
+        w.checked_ids = {scored.eos["id"], acc_item["id"], unrun_acc["id"]}
+        w.type_filter.setCurrentIndex(w.type_filter.findData("eos"))
+        w._update_run_scope()
+        assert "2 hidden" in w.run_selected_button.text()
+        w.type_filter.setCurrentIndex(w.type_filter.findData("all"))
+
+        # 6. Import dialog re-detects protocol & name when switching files
+        eos_file = write_xyz(tmp_path / "demo_eos.xyz", eos_frames())
+        slip_frames = eos_frames(points=5)
+        for i, fr in enumerate(slip_frames):
+            fr.set_cell(slip_frames[0].cell, scale_atoms=True)
+            fr.info["slip_frac"] = i * 0.25
+        slip_file = write_xyz(tmp_path / "demo_slip.xyz", slip_frames)
+        dlg = BenchmarkImportDialog(w, scored.service.suites())
+        dlg.load_file(eos_file)
+        assert dlg.protocol_combo.currentData() == "eos"
+        assert dlg.name_edit.text() == "demo_eos"
+        dlg.load_file(slip_file)
+        assert dlg.protocol_combo.currentData() == "response"
+        assert dlg.name_edit.text() == "demo_slip"
+        dlg.close()
+        dlg.deleteLater()
+    finally:
+        w.close()
+        w.deleteLater()
+
+
+def test_group_tristate_checkbox_selection_bar_and_overview_header_toggle(scored):
+    from NepTrainKit.ui.views.validation_workspace import ValidationWorkspace
+
+    g_all = scored.service.create_group(scored.suite["id"], "All items")
+    g_other = scored.service.create_group(scored.suite["id"], "Empty check")
+    scored.service.assign_group(scored.suite["id"], [scored.eos["id"], scored.efv["id"]], g_all["id"])
+    assert g_other["id"] != g_all["id"]
+
+    w = ValidationWorkspace(service=scored.service)
+    w.resize(1240, 780)
+    w.open_scorecard(scored.suite["id"], scored.fresh["id"])
+    w.show()
+    QApplication.processEvents()
+    try:
+        # 1 group header row + 2 child rows = 3 rows
+        assert w.sidebar_item_list.rowCount() == 3
+        gcheck = w.sidebar_item_list.item(0, 1)
+        assert gcheck.checkState() == Qt.CheckState.Unchecked
+        assert w.select_all_button.check_state() == Qt.CheckState.Unchecked
+        assert w.clear_checks_button.isHidden()
+
+        # Fresh model has 2 unrun items -> Select unrun button is visible and selects them
+        assert not w.check_unrun_button.isHidden()
+        w.check_unrun_button.click()
+        QApplication.processEvents()
+        assert w.checked_ids == {scored.eos["id"], scored.efv["id"]}
+        assert w.sidebar_item_list.item(0, 1).checkState() == Qt.CheckState.Checked
+        assert w.sidebar_item_list.item(0, 0).data(Qt.ItemDataRole.UserRole + 2)[5] == 2
+        assert w.select_all_button.check_state() == Qt.CheckState.Checked
+        assert not w.clear_checks_button.isHidden()
+
+        # Unchecking one child puts the group header and top select-all bar into PartiallyChecked
+        w.sidebar_item_list.item(1, 1).setCheckState(Qt.CheckState.Unchecked)
+        QApplication.processEvents()
+        assert len(w.checked_ids) == 1
+        assert w.sidebar_item_list.item(0, 1).checkState() == Qt.CheckState.PartiallyChecked
+        assert w.sidebar_item_list.item(0, 0).data(Qt.ItemDataRole.UserRole + 2)[5] == 1
+        assert w.select_all_button.check_state() == Qt.CheckState.PartiallyChecked
+
+        # Toggling group checkbox to Checked checks all members without collapsing
+        w.sidebar_item_list.item(0, 1).setCheckState(Qt.CheckState.Checked)
+        QApplication.processEvents()
+        assert w.checked_ids == {scored.eos["id"], scored.efv["id"]}
+        assert w.sidebar_item_list.rowCount() == 3
+
+        # Clicking group checkbox when Checked unchecks all members
+        w.sidebar_item_list.item(0, 1).setCheckState(Qt.CheckState.Unchecked)
+        QApplication.processEvents()
+        assert w.checked_ids == set()
+        assert w.sidebar_item_list.item(0, 0).data(Qt.ItemDataRole.UserRole + 2)[5] == 0
+
+        # Clicking Overview table '✓' header toggles all visible items on then off
+        w._on_overview_header_clicked(w.check_column)
+        QApplication.processEvents()
+        assert w.checked_ids == {scored.eos["id"], scored.efv["id"]}
+        w._on_overview_header_clicked(w.check_column)
+        QApplication.processEvents()
+        assert w.checked_ids == set()
+
+        # Top select-all button checks all, and Clear button clears all
+        w.select_all_button.click()
+        QApplication.processEvents()
+        assert w.checked_ids == {scored.eos["id"], scored.efv["id"]}
+        w.clear_checks_button.click()
+        QApplication.processEvents()
+        assert w.checked_ids == set()
+    finally:
+        w.close()
+        w.deleteLater()

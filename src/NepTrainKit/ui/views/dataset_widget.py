@@ -274,7 +274,9 @@ class ModelItemWidget(QWidget, DatasetManager):
         self.batch_actions_button.setToolTip(
             self.tr("Move, tag, or delete all selected potentials")
         )
-        self.batch_actions_button.clicked.connect(self._show_batch_actions_menu)
+        self.batch_actions_button.clicked.connect(
+            lambda _checked=False: self._show_batch_actions_menu()
+        )
         self.batch_actions_button.hide()
         toolbar.addWidget(self.batch_actions_button)
         self.tags_button = PushButton(FluentIcon.TAG, self.tr("Tags"), toolbar_wrap)
@@ -1156,7 +1158,7 @@ class ModelItemWidget(QWidget, DatasetManager):
         menu.addAction(delete_action)
         anchor = (
             position
-            if position is not None
+            if isinstance(position, QPoint)
             else self.batch_actions_button.mapToGlobal(self.batch_actions_button.rect().bottomLeft())
         )
         self._show_popup_menu(menu, anchor)

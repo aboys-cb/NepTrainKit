@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 from PySide6.QtCore import (
     QAbstractTableModel,
+    QCoreApplication,
     QEvent,
     QModelIndex,
     QSize,
@@ -21,7 +22,9 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
+    QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSplitter,
     QTableWidgetItem,
     QVBoxLayout,
@@ -34,8 +37,10 @@ from qfluentwidgets import (
     ComboBox,
     FlowLayout,
     FluentIcon,
+    PrimaryPushButton,
     PushButton,
     SegmentedWidget,
+    StrongBodyLabel,
     TableWidget,
     TransparentToolButton,
 )
@@ -352,6 +357,7 @@ class RunDetailPanel(QWidget):
     inspectorExpandedChanged = Signal(bool)
     inspectFramesRequested = Signal(str, object)
     sendFramesToMakeDatasetRequested = Signal(str, object)
+    runItemRequested = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -371,6 +377,8 @@ class RunDetailPanel(QWidget):
         self._redraw_pending = False
         self._eos_overlay = False
         self._eos_residual = False
+        self.dense_curve_enabled = False
+        self.dense_curves: dict = {}
         self.load_scan_energies = None
         self.magnetic_selection = None
         self.magnetic_can_focus = False
@@ -412,6 +420,13 @@ class RunDetailPanel(QWidget):
         self.offset_checkbox.setChecked(True)
         self.offset_checkbox.setToolTip(self.tr("Shift each model curve by its mean error, as the shape metrics do"))
         self.offset_checkbox.stateChanged.connect(lambda _state: self._redraw())
+        self.scan_offset_checkbox = CheckBox(self.tr("Remove mean offset"), self)
+        self.scan_offset_checkbox.setChecked(False)
+        self.scan_offset_checkbox.setToolTip(
+            self.tr("Subtract each curve's mean error (display only; off by default so scan residuals match stored protocol metrics)")
+        )
+        self.scan_offset_checkbox.stateChanged.connect(lambda _state: self._redraw())
+        self.scan_offset_checkbox.hide()
         self.relative_checkbox = CheckBox(self.tr("Relative energy"), self)
         self.relative_checkbox.setChecked(True)
         self.relative_checkbox.setToolTip(
@@ -456,7 +471,58 @@ class RunDetailPanel(QWidget):
         self.plot_pane = QWidget(self.content_splitter)
         plot_pane_layout = QVBoxLayout(self.plot_pane)
         plot_pane_layout.setContentsMargins(0, 0, 0, 0)
-        plot_pane_layout.setSpacing(0)
+        plot_pane_layout.setSpacing(6)
+
+        # Compact banner shown above reference curves (EOS/response) when selected models have not run yet.
+        self.unrun_banner = QFrame(self.plot_pane)
+        self.unrun_banner.setObjectName("unrunBanner")
+        self.unrun_banner.setStyleSheet(
+            "#unrunBanner { background: #F0FDFA; border: 1px solid #99F6E4; border-radius: 9px; }"
+        )
+        banner_row = QHBoxLayout(self.unrun_banner)
+        banner_row.setContentsMargins(12, 6, 10, 6)
+        banner_row.setSpacing(10)
+        self.unrun_banner_label = CaptionLabel(self.unrun_banner)
+        self.unrun_banner_label.setStyleSheet(f"color: {palette.ACCENT_PRESSED}; font-size: 12px; font-weight: 500;")
+        self.unrun_banner_button = PrimaryPushButton(
+            FluentIcon.PLAY, self.tr("Evaluate this item"), self.unrun_banner
+        )
+        self.unrun_banner_button.setFixedHeight(26)
+        self.unrun_banner_button.clicked.connect(self._emit_active_run)
+        banner_row.addWidget(self.unrun_banner_label, 1)
+        banner_row.addWidget(self.unrun_banner_button, 0)
+        self.unrun_banner.hide()
+        plot_pane_layout.addWidget(self.unrun_banner)
+
+        # Clean centered empty-state card replacing blank 0..1 EFV axes when not evaluated yet.
+        self.unrun_card = QFrame(self.plot_pane)
+        self.unrun_card.setObjectName("unrunEmptyCard")
+        self.unrun_card.setStyleSheet(
+            f"#unrunEmptyCard {{ background: {palette.SURFACE_SUBTLE}; border: 1px dashed {palette.BORDER_STRONG}; border-radius: 10px; }}"
+        )
+        unrun_layout = QVBoxLayout(self.unrun_card)
+        unrun_layout.setContentsMargins(28, 32, 28, 32)
+        unrun_layout.setSpacing(10)
+        unrun_layout.addStretch(1)
+        self.unrun_card_title = StrongBodyLabel(self.tr("Not evaluated yet"), self.unrun_card)
+        self.unrun_card_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.unrun_card_title.setStyleSheet(f"font-size: 15px; font-weight: 650; color: {palette.TEXT_PRIMARY};")
+        self.unrun_card_desc = CaptionLabel(self.unrun_card)
+        self.unrun_card_desc.setWordWrap(True)
+        self.unrun_card_desc.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.unrun_card_desc.setStyleSheet(f"color: {palette.TEXT_SECONDARY}; font-size: 12.5px;")
+        self.unrun_card_button = PrimaryPushButton(
+            FluentIcon.PLAY, self.tr("Evaluate this item now"), self.unrun_card
+        )
+        self.unrun_card_button.setFixedHeight(34)
+        self.unrun_card_button.clicked.connect(self._emit_active_run)
+        unrun_layout.addWidget(self.unrun_card_title)
+        unrun_layout.addWidget(self.unrun_card_desc)
+        unrun_layout.addSpacing(4)
+        unrun_layout.addWidget(self.unrun_card_button, 0, Qt.AlignmentFlag.AlignHCenter)
+        unrun_layout.addStretch(1)
+        self.unrun_card.hide()
+        plot_pane_layout.addWidget(self.unrun_card, 1)
 
         self.grid_scroll = QScrollArea(self.plot_pane)
         self.grid_scroll.setWidgetResizable(True)
@@ -478,7 +544,8 @@ class RunDetailPanel(QWidget):
         self.inspector_panel.setStyleSheet(
             f"#multiModelInspector {{ background: {palette.SURFACE}; border: 1px solid {palette.BORDER}; border-radius: 10px; }}"
         )
-        self.inspector_panel.setMinimumWidth(310)
+        self.inspector_panel.setMinimumWidth(396)
+        self.inspector_panel.installEventFilter(self)
         inspector_layout = QVBoxLayout(self.inspector_panel)
         inspector_layout.setContentsMargins(12, 10, 12, 10)
         inspector_layout.setSpacing(8)
@@ -491,7 +558,7 @@ class RunDetailPanel(QWidget):
         inspector_header.addWidget(self.inspector_title, 1)
         self.inspector_badge = CaptionLabel("", self.inspector_panel)
         self.inspector_badge.setStyleSheet(
-            f"color: {palette.ACCENT}; background: {palette.ACCENT_SOFT}; padding: 2px 8px; border-radius: 5px; font-weight: 600;"
+            "color: #475569; background: #F1F5F9; padding: 2px 8px; border-radius: 5px; font-weight: 600;"
         )
         inspector_header.addWidget(self.inspector_badge)
         self.inspector_close_button = TransparentToolButton(FluentIcon.CLOSE, self.inspector_panel)
@@ -503,56 +570,81 @@ class RunDetailPanel(QWidget):
         inspector_header.addWidget(self.inspector_close_button)
         inspector_layout.addLayout(inspector_header)
 
-        self.multi_model_table = TableWidget(self.inspector_panel)
-        self.multi_model_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.multi_model_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        self.multi_model_table.verticalHeader().hide()
-        self.multi_model_table.verticalHeader().setDefaultSectionSize(30)
-        self.multi_model_table.setMinimumHeight(140)
-        inspector_layout.addWidget(self.multi_model_table, 1)
-
+        # Verdict summary banner sits directly above the metrics table (clean neutral surface, no loud teal frame)
         self.verdict_card = QFrame(self.inspector_panel)
         self.verdict_card.setObjectName("verdictCard")
         self.verdict_card.setStyleSheet(
-            f"#verdictCard {{ background: {palette.ACCENT_SOFT}; border: 1px solid {palette.BORDER}; border-radius: 8px; }}"
+            "#verdictCard { background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px; }"
         )
         verdict_layout = QVBoxLayout(self.verdict_card)
-        verdict_layout.setContentsMargins(10, 8, 10, 8)
-        verdict_layout.setSpacing(4)
-        self.verdict_heading = BodyLabel(self.tr("Layered diagnosis and comparison verdict"), self.verdict_card)
+        verdict_layout.setContentsMargins(10, 7, 10, 7)
+        verdict_layout.setSpacing(3)
+        self.verdict_heading = CaptionLabel(self.tr("Comparison verdict"), self.verdict_card)
         v_font = self.verdict_heading.font()
         v_font.setBold(True)
         self.verdict_heading.setFont(v_font)
         verdict_layout.addWidget(self.verdict_heading)
         self.verdict_summary_label = CaptionLabel(self.verdict_card)
         self.verdict_summary_label.setWordWrap(True)
-        self.verdict_summary_label.setStyleSheet(f"color: {palette.TEXT_PRIMARY};")
+        self.verdict_summary_label.setStyleSheet(f"color: {palette.TEXT_SECONDARY}; font-size: 11.5px;")
         verdict_layout.addWidget(self.verdict_summary_label)
+        inspector_layout.addWidget(self.verdict_card)
 
-        verdict_actions = QVBoxLayout()
-        verdict_actions.setSpacing(6)
-        self.inspector_inspect_button = PushButton(
-            FluentIcon.VIEW, self.tr("Inspect in Dataset Display"), self.verdict_card
+        self.multi_model_table = TableWidget(self.inspector_panel)
+        self.multi_model_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.multi_model_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.multi_model_table.setAlternatingRowColors(False)
+        self.multi_model_table.setShowGrid(False)
+        self.multi_model_table.verticalHeader().hide()
+        self.multi_model_table.verticalHeader().setDefaultSectionSize(34)
+        self.multi_model_table.horizontalHeader().setFixedHeight(32)
+        self.multi_model_table.setStyleSheet(
+            "QTableView { background: white; border: 1px solid #EEF2F6; border-radius: 8px; outline: none; font-size: 11.5px; }"
+            "QTableView::item { border-bottom: 1px solid #F1F5F9; padding: 0 5px; }"
+            "QHeaderView::section { background: #F8FAFC; color: #475569; font-size: 11.5px; font-weight: 600; "
+            "border: none; border-bottom: 1px solid #E2E8F0; padding: 0 5px; }"
         )
+        self.multi_model_table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        inspector_layout.addWidget(self.multi_model_table)
+        inspector_layout.addStretch(1)
+
+        # Compact single-row active-learning action footer
+        verdict_actions = QHBoxLayout()
+        verdict_actions.setSpacing(8)
+        footer_btn_style = (
+            "QPushButton { background: white; border: 1px solid #DDE3EC; border-radius: 6px; "
+            "color: #1E293B; font-size: 12px; font-weight: 500; padding: 0 10px; }"
+            "QPushButton:hover { background: #F8FAFC; border-color: #CBD5E1; }"
+        )
+        self.inspector_inspect_button = QPushButton(
+            FluentIcon.VIEW.icon(), self.tr("Inspect frames"), self.inspector_panel
+        )
+        self.inspector_inspect_button.setFixedHeight(32)
+        self.inspector_inspect_button.setIconSize(QSize(14, 14))
+        self.inspector_inspect_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.inspector_inspect_button.setStyleSheet(footer_btn_style)
         self.inspector_inspect_button.setToolTip(
             self.tr("Open failing or benchmark frames in 3D Dataset Display")
         )
         self.inspector_inspect_button.clicked.connect(self._emit_active_inspect)
-        verdict_actions.addWidget(self.inspector_inspect_button)
-        self.inspector_sample_button = PushButton(
-            QIcon(":/images/src/images/make.svg"), self.tr("Send to card workflow for sampling"), self.verdict_card
+        verdict_actions.addWidget(self.inspector_inspect_button, 1)
+        self.inspector_sample_button = QPushButton(
+            QIcon(":/images/src/images/make.svg"), self.tr("Send seeds"), self.inspector_panel
         )
+        self.inspector_sample_button.setFixedHeight(32)
+        self.inspector_sample_button.setIconSize(QSize(14, 14))
+        self.inspector_sample_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.inspector_sample_button.setStyleSheet(footer_btn_style)
         self.inspector_sample_button.setToolTip(self.tr("Create sampling workflow"))
         self.inspector_sample_button.clicked.connect(self._emit_active_sampling)
-        verdict_actions.addWidget(self.inspector_sample_button)
-        verdict_layout.addLayout(verdict_actions)
-        inspector_layout.addWidget(self.verdict_card)
+        verdict_actions.addWidget(self.inspector_sample_button, 1)
+        inspector_layout.addLayout(verdict_actions)
 
         self.content_splitter.addWidget(self.plot_pane)
         self.content_splitter.addWidget(self.inspector_panel)
         self.content_splitter.setStretchFactor(0, 7)
-        self.content_splitter.setStretchFactor(1, 5)
-        self.content_splitter.setSizes([620, 420])
+        self.content_splitter.setStretchFactor(1, 4)
+        self.content_splitter.setSizes([660, 380])
         self.inspector_panel.hide()
         layout.addWidget(self.content_splitter, 1)
 
@@ -577,22 +669,62 @@ class RunDetailPanel(QWidget):
         if changed:
             self.inspectorExpandedChanged.emit(expanded)
 
+    def _active_group_tuple(self):
+        if self._groups:
+            if self.eos_current_id:
+                for grp in self._groups:
+                    if grp[1].get("id") == self.eos_current_id:
+                        return grp
+            return self._groups[0]
+        if self._args and self._args[0]:
+            return ("", self._args[0], self._args[1])
+        return None
+
     def _active_benchmark(self):
-        return (
-            self._groups[0][1]
-            if self._groups
-            else (self._args[0] if self._args and self._args[0] else None)
-        )
+        grp = self._active_group_tuple()
+        return grp[1] if grp is not None else None
 
     def _emit_active_inspect(self) -> None:
+        from NepTrainKit.ui.widgets.reference_response_plot import is_magnetic_eos
+
         benchmark = self._active_benchmark()
-        if benchmark and benchmark.get("id"):
-            self.inspectFramesRequested.emit(benchmark["id"], None)
+        if not (benchmark and benchmark.get("id")):
+            return
+        if uses_accuracy_cards(benchmark) and getattr(self, "_active_accuracy_frames", None) is not None:
+            self.inspectFramesRequested.emit(benchmark["id"], list(self._active_accuracy_frames))
+            return
+        target_id = (
+            self.eos_current_id
+            if is_magnetic_eos(benchmark) and self.eos_current_id
+            else benchmark["id"]
+        )
+        self.inspectFramesRequested.emit(target_id, None)
 
     def _emit_active_sampling(self) -> None:
+        from NepTrainKit.ui.widgets.reference_response_plot import is_magnetic_eos
+
+        benchmark = self._active_benchmark()
+        if not (benchmark and benchmark.get("id")):
+            return
+        if benchmark.get("protocol") == "eos" or is_magnetic_eos(benchmark):
+            target_id = (
+                self.eos_current_id
+                if is_magnetic_eos(benchmark) and self.eos_current_id
+                else benchmark["id"]
+            )
+            self.samplingRequested.emit(target_id)
+            return
+        if uses_accuracy_cards(benchmark) and getattr(self, "_active_accuracy_frames", None) is not None:
+            self.sendFramesToMakeDatasetRequested.emit(
+                benchmark["id"], list(self._active_accuracy_frames)
+            )
+            return
+        self.sendFramesToMakeDatasetRequested.emit(benchmark["id"], None)
+
+    def _emit_active_run(self) -> None:
         benchmark = self._active_benchmark()
         if benchmark and benchmark.get("id"):
-            self.samplingRequested.emit(benchmark["id"])
+            self.runItemRequested.emit(benchmark["id"])
 
     def show_runs(self, benchmark: dict | None, entries: list[tuple[int, str, dict | None, dict]]) -> None:
         """``entries`` are ``(model id, label, run or None, run details)`` in overlay order."""
@@ -651,14 +783,78 @@ class RunDetailPanel(QWidget):
         if self.plot is None and self._groups is None and self._args[0]:
             self.plot = create_curve_plot(self.plot_pane)
             self.plot.setMinimumHeight(240)
-            self.plot_pane.layout().insertWidget(0, self.plot, 1)
+            self.plot_pane.layout().insertWidget(2, self.plot, 1)
+        active_grp = self._active_group_tuple()
+        active_benchmark = active_grp[1] if active_grp else None
+        active_entries = active_grp[2] if active_grp else []
+        missing_count = sum(1 for _, _, run, _ in active_entries if run is None)
+        has_succeeded = any(run and run.get("status") == "succeeded" for _, _, run, _ in active_entries)
+        is_accuracy = bool(active_benchmark is not None and uses_accuracy_cards(active_benchmark))
+        show_unrun_card = bool(
+            active_benchmark is not None
+            and not has_succeeded
+            and (self._groups is None or is_accuracy)
+        )
+        show_unrun_banner = bool(
+            self._groups is not None
+            and active_benchmark is not None
+            and bool(active_entries)
+            and missing_count > 0
+            and not show_unrun_card
+        )
+        if show_unrun_card:
+            if active_entries:
+                self.unrun_card_title.setText(self.tr("Not evaluated yet"))
+                self.unrun_card_desc.setText(
+                    self.tr("Click below to evaluate {count} selected model(s) on {name}.").format(
+                        count=len(active_entries), name=active_benchmark["name"]
+                    )
+                )
+                self.unrun_card_button.show()
+            else:
+                self.unrun_card_title.setText(self.tr("Select a potential to evaluate"))
+                self.unrun_card_desc.setText(
+                    self.tr("Add a potential at the top bar or drop a nep.txt file here to start comparing.")
+                )
+                self.unrun_card_button.hide()
+        if show_unrun_banner:
+            self.unrun_banner_label.setText(
+                self.tr("{missing} of {total} selected model(s) have not been evaluated on this item yet.").format(
+                    missing=missing_count, total=len(active_entries)
+                )
+            )
+        self.unrun_card.setVisible(show_unrun_card)
+        self.unrun_banner.setVisible(show_unrun_banner)
+        self.grid_scroll.setVisible(self._groups is not None and not show_unrun_card)
         if self.plot is not None:
-            self.plot.setVisible(self._groups is None and bool(self._args[0]))
+            self.plot.setVisible(self._groups is None and bool(self._args[0]) and not show_unrun_card)
         self._update_inspector(groups)
         if self._groups is not None:
+            if show_unrun_card:
+                for card in self.eos_cards:
+                    self.grid_layout.removeWidget(card)
+                    card.hide()
+                    card.deleteLater()
+                self.eos_cards = []
+                self.eos_plots = []
+                self._grid_columns = 0
+                if self.plot is not None:
+                    self.plot.clear()
+                return
             presentation_for(self._groups[0][1]["protocol"]).draw_groups(self)
+            # Refresh inspector action labels after accuracy cards compute the filtered frame scope.
+            if uses_accuracy_cards(self._groups[0][1]):
+                self._sync_inspector_action_labels(self._active_benchmark())
             return
         benchmark, entries = self._args
+        if self.eos_cards or self.eos_plots:
+            for card in self.eos_cards:
+                self.grid_layout.removeWidget(card)
+                card.hide()
+                card.deleteLater()
+            self.eos_cards = []
+            self.eos_plots = []
+            self._grid_columns = 0
         if self.plot is not None:
             self.plot.clear()
         self.offset_checkbox.setVisible(bool(benchmark) and benchmark["protocol"] == "eos")
@@ -750,7 +946,7 @@ class RunDetailPanel(QWidget):
                     )
                 )
                 scope = _details.get("evaluation_scope", {})
-                source = _details.get("prediction_source", {}).get("kind")
+                pred_source = _details.get("prediction_source", {}).get("kind")
                 notes.append(
                     self.tr("Model {model} · data {data} · {frames} frames / {atoms} atoms · {source}").format(
                         model=_details.get("model_sha256", "")[:12],
@@ -758,23 +954,51 @@ class RunDetailPanel(QWidget):
                         frames=len(scope.get("frame_indices", [])),
                         atoms=sum(scope.get("atom_counts", [])),
                         source=self.tr("Verified cache")
-                        if source == "verified_cache"
+                        if pred_source == "verified_cache"
                         else self.tr("Saved predictions")
-                        if source == "prediction_cache"
+                        if pred_source == "prediction_cache"
                         else self.tr("Recalculated"),
                     )
                 )
                 notes.extend(translate_runtime_message(warning) for warning in _details.get("warnings", []))
-        self.info_label.setText("\n".join(notes))
-        self.info_label.setToolTip(
-            "\n".join(
-                self.tr("{name}\nModel SHA-256: {model}\nDataset SHA-256: {data}").format(
-                    name=name, model=details.get("model_sha256", ""), data=details.get("dataset_sha256", "")
+        if self._adaptive_layout:
+            compact_parts = []
+            if source:
+                compact_parts.append(
+                    self.tr("Reference: {source}, {conditions}").format(
+                        source=source, conditions=provenance.get("conditions", "-")
+                    )
                 )
-                for _, name, run, details in entries
-                if run and details.get("model_sha256")
+            elif provenance.get("conditions"):
+                compact_parts.append(provenance["conditions"])
+            if provenance.get("notes"):
+                compact_parts.append(provenance["notes"])
+            first_ready = next(
+                (details for _k, _n, run, details in entries if run and run["status"] == "succeeded" and details),
+                None,
             )
-        )
+            if first_ready:
+                scope = first_ready.get("evaluation_scope") or {}
+                n_frames = len(scope.get("frame_indices", []))
+                n_atoms = sum(scope.get("atom_counts", []))
+                if n_frames:
+                    compact_parts.append(
+                        self.tr("{frames} frames / {atoms} atoms").format(frames=n_frames, atoms=n_atoms)
+                    )
+            self.title_label.setText(benchmark["name"])
+            self.info_label.setText(" · ".join(compact_parts))
+            self.info_label.setToolTip("\n".join(notes))
+        else:
+            self.info_label.setText("\n".join(notes))
+            self.info_label.setToolTip(
+                "\n".join(
+                    self.tr("{name}\nModel SHA-256: {model}\nDataset SHA-256: {data}").format(
+                        name=name, model=details.get("model_sha256", ""), data=details.get("dataset_sha256", "")
+                    )
+                    for _, name, run, details in entries
+                    if run and details.get("model_sha256")
+                )
+            )
         renderer = {"efv": self._plot_efv}.get(protocol.kind)
         if renderer is not None:
             renderer(
@@ -786,115 +1010,282 @@ class RunDetailPanel(QWidget):
                 ],
             )
 
+    def _sync_inspector_action_labels(self, benchmark: dict | None) -> None:
+        if benchmark is None:
+            return
+        from NepTrainKit.ui.widgets.reference_response_plot import is_magnetic_eos
+
+        protocol_kind = benchmark.get("protocol", "eos")
+        is_eos_sampling = protocol_kind == "eos" or is_magnetic_eos(benchmark)
+        acc_meta = getattr(self, "_active_accuracy_meta", None) if uses_accuracy_cards(benchmark) else None
+        if is_eos_sampling:
+            self.inspector_inspect_button.setText(self.tr("Inspect frames"))
+            self.inspector_inspect_button.setToolTip(
+                self.tr("Open structures of this branch in Dataset Display")
+            )
+            self.inspector_sample_button.setText(self.tr("Generate strain draft"))
+            self.inspector_sample_button.setToolTip(
+                self.tr("Generate a strain/EOS sampling workflow draft in Make Dataset")
+            )
+        elif acc_meta and acc_meta.get("count"):
+            count = acc_meta["count"]
+            scope_tip = f"{acc_meta['model']} · {acc_meta['quantity']} · {acc_meta['filter']} · {count}"
+            self.inspector_inspect_button.setText(
+                self.tr("Inspect {count} frames").format(count=count)
+            )
+            self.inspector_inspect_button.setToolTip(scope_tip)
+            self.inspector_sample_button.setText(
+                self.tr("Send {count} seeds").format(count=count)
+            )
+            self.inspector_sample_button.setToolTip(scope_tip)
+        else:
+            self.inspector_inspect_button.setText(self.tr("Inspect frames"))
+            self.inspector_inspect_button.setToolTip(
+                self.tr("Open worst or benchmark frames in Dataset Display")
+            )
+            self.inspector_sample_button.setText(self.tr("Send seeds"))
+            self.inspector_sample_button.setToolTip(
+                self.tr("Send worst or benchmark frames to Make Dataset as active-learning seeds")
+            )
+
     def _update_inspector(self, groups) -> None:
-        """Populate the side-by-side multi-model metrics table and 3-tier diagnostic verdict card."""
+        """Populate the side-by-side multi-model metrics table and concise verdict banner."""
         if not self._adaptive_layout or not groups:
             self.inspector_panel.hide()
             return
         self.inspector_panel.setVisible(self._inspector_expanded)
-        from NepTrainKit.ui.widgets.reference_response_plot import is_magnetic_eos
+        from NepTrainKit.core.validation.scorecard import DEFAULT_TOLERANCE, compare as compare_metric
 
-        tag, benchmark, entries = groups[0]
+        active = self._active_group_tuple()
+        tag, benchmark, entries = active if active is not None else groups[0]
         protocol_kind = benchmark.get("protocol", "eos")
         summary = benchmark.get("summary") or {}
         short_name = benchmark.get("name", "").rsplit(" / ", 1)[-1]
-        self.inspector_badge.setText(f"{tag or protocol_kind.upper()} · {summary.get('formula') or short_name}")
-        is_eos_sampling = protocol_kind == "eos" or is_magnetic_eos(benchmark)
+        # Avoid meaningless G1/G3 internal codes; show clean formula/branch identity.
+        branch_label = summary.get("formula") or short_name
+        if len(groups) > 1 and short_name and short_name != branch_label:
+            branch_label = f"{branch_label} · {short_name}"
+        self.inspector_badge.setText(branch_label)
         self.inspector_inspect_button.setVisible(True)
         self.inspector_sample_button.setVisible(True)
-        if is_eos_sampling:
-            self.inspector_sample_button.setText(self.tr("Send to card workflow for sampling"))
-            self.inspector_sample_button.setToolTip(self.tr("Create sampling workflow"))
-        else:
-            self.inspector_sample_button.setText(self.tr("Send to Make Dataset"))
-            self.inspector_sample_button.setToolTip(
-                self.tr("Send failing or benchmark frames to Make Dataset as active-learning seeds")
-            )
+        self._sync_inspector_action_labels(benchmark)
 
         protocol = protocol_for_set(benchmark)
+        self._inspector_col_names = []
         headers = [self.tr("Metric")]
         for key, name, _, _ in entries:
-            # Keep units in the row and compact role labels above the numbers.
-            headers.append(
+            short = (
                 self.tr("Current model")
                 if key == self._current_key
                 else name.split(" / ")[-1].split(" (")[0].split("（")[0].strip()
             )
+            self._inspector_col_names.append(short)
+            headers.append(short)
         self.multi_model_table.setColumnCount(len(headers))
         self.multi_model_table.setHorizontalHeaderLabels(headers)
-        for column, (_, name, _, _) in enumerate(entries, 1):
-            self.multi_model_table.horizontalHeaderItem(column).setToolTip(name)
-        header_view = self.multi_model_table.horizontalHeader()
-        header_view.setStretchLastSection(False)
-        header_view.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        header_view.setMinimumSectionSize(54)
-        header_view.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
-        self.multi_model_table.setColumnWidth(0, 170)
+        metric_hdr = self.multi_model_table.horizontalHeaderItem(0)
+        if metric_hdr is not None:
+            metric_hdr.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        for column, (mkey, name, _, _) in enumerate(entries, 1):
+            hdr_item = self.multi_model_table.horizontalHeaderItem(column)
+            hdr_item.setToolTip(name)
+            hdr_item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            color = self._series_pen(mkey).color()
+            pix = QPixmap(8, 8)
+            pix.fill(Qt.GlobalColor.transparent)
+            p = QPainter(pix)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(color)
+            p.drawEllipse(0, 0, 8, 8)
+            p.end()
+            hdr_item.setIcon(QIcon(pix))
+        self._fit_inspector_table_columns()
         rows_data = []
-        diagnostic_labels = {
-            "energy_span": self.tr("Response energy span"),
-            "check_failures": self.tr("Consistency check failures"),
+        metric_labels = {
+            "shape_rmse": QCoreApplication.translate("ScorecardTableModel", "Curve RMSE (offset removed)"),
+            "max_shape_error": QCoreApplication.translate("ScorecardTableModel", "Max curve error"),
+            "raw_rmse": QCoreApplication.translate("ScorecardTableModel", "Raw RMSE"),
+            "v0_error": QCoreApplication.translate("ScorecardTableModel", "V₀ error"),
+            "b0_error": QCoreApplication.translate("ScorecardTableModel", "B₀ error"),
+            "energy_rmse": QCoreApplication.translate("ScorecardTableModel", "Energy RMSE"),
+            "energy_mae": QCoreApplication.translate("ScorecardTableModel", "Energy MAE"),
+            "force_rmse": QCoreApplication.translate("ScorecardTableModel", "Force RMSE"),
+            "force_mae": QCoreApplication.translate("ScorecardTableModel", "Force MAE"),
+            "mforce_rmse": QCoreApplication.translate("ScorecardTableModel", "Magnetic force RMSE"),
+            "mforce_mae": QCoreApplication.translate("ScorecardTableModel", "Magnetic force MAE"),
+            "virial_rmse": QCoreApplication.translate("ScorecardTableModel", "Virial RMSE"),
+            "virial_mae": QCoreApplication.translate("ScorecardTableModel", "Virial MAE"),
+            "response_rmse": QCoreApplication.translate("ScorecardTableModel", "Response RMSE"),
+            "max_response_error": QCoreApplication.translate("ScorecardTableModel", "Max response error"),
+            "energy_span": QCoreApplication.translate("ScorecardTableModel", "Response energy span"),
+            "check_failures": QCoreApplication.translate("ScorecardTableModel", "Consistency check failures"),
         }
+        cur_entry = next((e for e in entries if e[0] == self._current_key), None)
+        base_entry = next(
+            (e for e in entries if self.baseline_id is not None and e[0] == self.baseline_id and e[0] != self._current_key),
+            None,
+        )
+        cur_metrics = (cur_entry[2].get("metrics") or {}) if cur_entry and cur_entry[2] and cur_entry[2]["status"] == "succeeded" else {}
+        base_metrics = (base_entry[2].get("metrics") or {}) if base_entry and base_entry[2] and base_entry[2]["status"] == "succeeded" else {}
+
+        verdict_notes: list[str] = []
+        regressed_notes: list[str] = []
+        improved_notes: list[str] = []
+        comparable_count = 0
         for metric in protocol.metrics:
             values = []
             for _, _, run, _ in entries:
                 value = (run.get("metrics") or {}).get(metric.key) if run and run["status"] == "succeeded" else None
                 values.append(format_metric(value, metric.better) if value is not None else "—")
             if metric.headline or any(v != "—" for v in values):
-                label = diagnostic_labels.get(metric.key, self.tr(metric.label)) + (
-                    f" ({metric.unit})" if metric.unit else ""
-                )
-                rows_data.append((label, values))
+                name_text = metric_labels.get(metric.key, self.tr(metric.label))
+                short_name_text = name_text.replace("（去除常数偏移）", "").replace(" (offset removed)", "").strip()
+                label = f"{short_name_text} ({metric.unit})" if metric.unit else short_name_text
+                rows_data.append((label, name_text + (f" ({metric.unit})" if metric.unit else ""), values))
+            if metric.headline and metric.better != "none" and cur_entry and base_entry:
+                cv = cur_metrics.get(metric.key)
+                bv = base_metrics.get(metric.key)
+                verdict = compare_metric(cv, bv, metric.better, DEFAULT_TOLERANCE, metric.abs_tolerance)
+                if verdict is not None:
+                    comparable_count += 1
+                    diff = float(cv) - float(bv)
+                    mname = metric_labels.get(metric.key, self.tr(metric.label))
+                    unit_suffix = f" {metric.unit}" if metric.unit else ""
+                    if verdict == "worse":
+                        regressed_notes.append(f"{mname} {diff:+.3g}{unit_suffix}")
+                    elif verdict == "better":
+                        improved_notes.append(f"{mname} {diff:+.3g}{unit_suffix}")
+
         if protocol_kind == "eos":
-            for key, label in (("v0", "V₀ (Å³/atom)"), ("b0_gpa", "B₀ (GPa)")):
+            for key, sym, unit in (("v0", "V₀", "Å³/atom"), ("b0_gpa", "B₀", "GPa")):
                 fits = [(details or {}).get("model_fit") or {} for _, _, _, details in entries]
                 ref = (summary.get("fit") or {}).get(key)
                 if ref is not None:
-                    label += f" · {self.tr('Reference')} {ref:.3g}"
-                rows_data.append((label, [format(fit[key], ".4g") if key in fit else "—" for fit in fits]))
+                    label = f"{sym} ({self.tr('Ref')} {ref:.3g})"
+                    full_label = f"{sym} ({unit}) · {self.tr('Reference')} {ref:.3g}"
+                else:
+                    label = f"{sym} ({unit})"
+                    full_label = label
+                rows_data.append((label, full_label, [format(fit[key], ".4g") if key in fit else "—" for fit in fits]))
 
         self.multi_model_table.setRowCount(len(rows_data))
-        for r_idx, (metric_label, values) in enumerate(rows_data):
+        for r_idx, (metric_label, tooltip_label, values) in enumerate(rows_data):
             label_item = QTableWidgetItem(metric_label)
-            label_item.setToolTip(metric_label)
+            label_item.setToolTip(tooltip_label)
             self.multi_model_table.setItem(r_idx, 0, label_item)
             for c_idx, val_text in enumerate(values, 1):
                 item = QTableWidgetItem(str(val_text))
                 item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 self.multi_model_table.setItem(r_idx, c_idx, item)
+        fit_h = 34 + max(1, len(rows_data)) * 34 + 6
+        self.multi_model_table.setMinimumHeight(min(fit_h, 280))
+        self.multi_model_table.setMaximumHeight(max(fit_h, 120))
 
-        warnings = summary.get("warnings") or []
-        self.verdict_card.setVisible(bool(groups))
-        self.verdict_heading.hide()
-        self.verdict_summary_label.setVisible(bool(warnings))
-        self.verdict_summary_label.setText("\n".join(map(translate_runtime_message, warnings)))
+        # Build concise top-of-inspector verdict header + collect both reference and per-model warnings
+        heading_text = ""
+        heading_color = palette.TEXT_PRIMARY
+        card_bg = "#F8FAFC"
+        card_border = "#E2E8F0"
+        if cur_entry and base_entry:
+            base_short = base_entry[1].split(" / ")[-1]
+            if regressed_notes:
+                heading_text = self.tr("Regressed vs {base}").format(base=base_short)
+                heading_color = palette.DANGER
+                card_bg = "#FEF2F2"
+                card_border = "#FECACA"
+                verdict_notes.append(" · ".join(regressed_notes))
+            elif improved_notes:
+                heading_text = self.tr("Improved vs {base}").format(base=base_short)
+                heading_color = palette.SUCCESS
+                card_bg = "#ECFDF5"
+                card_border = "#A7F3D0"
+                verdict_notes.append(" · ".join(improved_notes))
+            elif comparable_count > 0:
+                heading_text = self.tr("Within tolerance vs {base}").format(base=base_short)
+                heading_color = palette.TEXT_SECONDARY
+            elif cur_metrics and not base_metrics:
+                heading_text = self.tr("Baseline not evaluated on this item")
+                heading_color = palette.WARNING_STRONG
+                card_bg = "#FFFBEB"
+                card_border = "#FDE68A"
+
+        all_warnings: list[str] = []
+        has_failed_run = False
+        for w in summary.get("warnings") or []:
+            msg = translate_runtime_message(w)
+            if msg and msg not in all_warnings:
+                all_warnings.append(msg)
+        for _key, mname, run, details in entries:
+            for w in (details or {}).get("warnings") or []:
+                msg = f"{mname.split(' / ')[-1]}: {translate_runtime_message(w)}"
+                if msg not in all_warnings:
+                    all_warnings.append(msg)
+            if run and run.get("status") == "failed" and run.get("error"):
+                has_failed_run = True
+                msg = f"{mname.split(' / ')[-1]}: {translate_runtime_message(run['error'])}"
+                if msg not in all_warnings:
+                    all_warnings.append(msg)
+
+        if not heading_text and has_failed_run:
+            heading_text = self.tr("Evaluation error")
+            heading_color = palette.DANGER
+            card_bg = "#FEF2F2"
+            card_border = "#FECACA"
+
+        detail_lines = verdict_notes + all_warnings
+        show_card = bool(heading_text or detail_lines)
+        self.verdict_card.setVisible(show_card)
+        self.verdict_card.setStyleSheet(
+            f"#verdictCard {{ background: {card_bg}; border: 1px solid {card_border}; border-radius: 8px; }}"
+        )
+        self.verdict_heading.setVisible(bool(heading_text))
+        if heading_text:
+            self.verdict_heading.setText(heading_text)
+            self.verdict_heading.setStyleSheet(f"color: {heading_color}; font-size: 12px; font-weight: 700;")
+        self.verdict_summary_label.setVisible(bool(detail_lines))
+        self.verdict_summary_label.setText("\n".join(detail_lines))
 
     def reset_series(self):
         self._series_styles.clear()
         self.model_colors.clear()
         self._hidden_series.clear()
 
+    def set_dense_curve_enabled(self, enabled: bool) -> None:
+        self.dense_curve_enabled = bool(enabled)
+        self._redraw()
+
+    def set_dense_curves(self, set_id: str, curves: dict) -> None:
+        self.dense_curves[set_id] = curves
+        if self.dense_curve_enabled:
+            self._redraw()
+
     def _series_pen(self, key):
         eos = bool(self._adaptive_layout and self._groups and uses_curve_chart(self._groups[0][1]))
         if key is None:
-            pen = QPen(QColor(palette.PLOT_AXIS), EOS_REFERENCE_WIDTH if eos else 1.5, Qt.PenStyle.DashLine)
+            ref_color = QColor("#334155")
+            ref_color.setAlpha(110 if self.dense_curve_enabled else 150)
+            style = Qt.PenStyle.DotLine if self.dense_curve_enabled else Qt.PenStyle.DashLine
+            pen = QPen(ref_color, 1.25, style)
             pen.setCosmetic(True)
             return pen
         if key not in self._series_styles:
             index = len(self._series_styles)
-            styles = (
-                Qt.PenStyle.SolidLine,
-                Qt.PenStyle.DashDotLine,
-                Qt.PenStyle.DashLine,
-                Qt.PenStyle.DotLine,
-            )
             self._series_styles[key] = (
                 SERIES_COLORS[index % len(SERIES_COLORS)],
-                styles[index % len(styles)],
+                Qt.PenStyle.SolidLine,
             )
-        color, style = self._series_styles[key]
-        width = 2.8 if key == self._current_key else 1.8
-        pen = QPen(QColor(self.model_colors.get(key, color)), width + (0.9 if eos else 0), style)
+        color, _default_style = self._series_styles[key]
+        if key == self._current_key:
+            style = Qt.PenStyle.SolidLine
+            width = 2.6 if eos else 2.2
+        elif self.baseline_id is not None and key == self.baseline_id:
+            style = Qt.PenStyle.DashLine
+            width = 2.0 if eos else 1.8
+        else:
+            style = Qt.PenStyle.SolidLine
+            width = 1.6 if eos else 1.5
+        pen = QPen(QColor(self.model_colors.get(key, color)), width, style)
         pen.setCosmetic(True)
         return pen
 
@@ -914,7 +1305,8 @@ class RunDetailPanel(QWidget):
         ]
         if self._adaptive_layout:
             residual = self._eos_residual and groups and uses_curve_chart(groups[0][1])
-            keys = [key for key in keys if key is None and not residual]
+            is_efv = bool(groups and groups[0][1].get("protocol") == "efv")
+            keys = [key for key in keys if key is None and not residual and not is_efv]
         else:
             self._hidden_series.intersection_update(keys)
         self.legend_panel.setVisible(bool(groups and keys))
@@ -1016,6 +1408,8 @@ class RunDetailPanel(QWidget):
                 curve.setSymbolBrush(color)
                 if curve.opts["symbolPen"] is not None:
                     curve.setSymbolPen(color)
+        if self._groups or (self._args and self._args[0]):
+            self._update_inspector(self._groups or [("", *self._args)])
 
     def set_current_series(self, key):
         previous = self._current_key
@@ -1069,9 +1463,46 @@ class RunDetailPanel(QWidget):
         plot.viewport().installEventFilter(self)
         plot.getViewBox().state["wheelScaleFactor"] = -0.03
 
+    def _fit_inspector_table_columns(self) -> None:
+        cols = self.multi_model_table.columnCount()
+        if cols < 2:
+            return
+        n_models = cols - 1
+        header_view = self.multi_model_table.horizontalHeader()
+        header_view.setStretchLastSection(False)
+        header_view.setMinimumSectionSize(52)
+        avail = self.multi_model_table.viewport().width()
+        if avail < 260:
+            avail = max(340, self.inspector_panel.width() - 28)
+        if n_models <= 3:
+            metric_min = 172 if n_models <= 2 else 170
+            val_w = max(58, min(88, (avail - metric_min) // n_models))
+            header_view.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            for col in range(1, cols):
+                header_view.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
+                self.multi_model_table.setColumnWidth(col, val_w)
+            self.multi_model_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        else:
+            val_w = 68
+            header_view.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+            self.multi_model_table.setColumnWidth(0, 140)
+            for col in range(1, cols):
+                header_view.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
+                self.multi_model_table.setColumnWidth(col, val_w)
+            self.multi_model_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        fm = header_view.fontMetrics()
+        col_names = getattr(self, "_inspector_col_names", ())
+        text_budget = max(28, val_w - 24)
+        for col in range(1, cols):
+            hdr_item = self.multi_model_table.horizontalHeaderItem(col)
+            if hdr_item is not None and (col - 1) < len(col_names):
+                hdr_item.setText(fm.elidedText(col_names[col - 1], Qt.TextElideMode.ElideRight, text_budget))
+
     def eventFilter(self, obj, event):
         if obj is self.plot_pane and event.type() == QEvent.Type.Resize and self._adaptive_layout:
             self._layout_cards()
+        if obj is self.inspector_panel and event.type() == QEvent.Type.Resize:
+            self._fit_inspector_table_columns()
         if event.type() == QEvent.Type.Wheel and not self.wheel_zoom_checkbox.isChecked():
             # A graphics view consumes wheel events before the surrounding scroll area.
             pixels = event.pixelDelta()

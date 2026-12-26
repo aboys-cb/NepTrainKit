@@ -33,7 +33,7 @@ def accuracy_controls(panel):
     for key, title, _ in QUANTITIES:
         panel.accuracy_picker.addItem(key, panel.tr(title), lambda checked=False, q=key: choose(q))
     layout.addWidget(panel.accuracy_picker)
-    panel.accuracy_compare = TogglePushButton(panel.tr("Error comparison"), tools)
+    panel.accuracy_compare = TogglePushButton(panel.tr("Baseline vs model error"), tools)
     panel.accuracy_compare.setToolTip(panel.tr("Compare baseline and model frame errors. Points below the diagonal improve."))
     panel.accuracy_compare.toggled.connect(lambda *_: panel._redraw())
     layout.addWidget(panel.accuracy_compare)
@@ -212,115 +212,215 @@ def draw_accuracy_cards(panel, benchmark, entries):
         panel.accuracy_compare.blockSignals(False)
     compare = panel.accuracy_compare.isChecked()
     all_values = []
-    for key, name, run, details in targets:
-        card = QFrame(panel.grid_container)
-        card.setObjectName("accuracyComparisonCard")
+    panel._active_accuracy_frames = None
+    panel._active_accuracy_meta = None
+    filter_label = combo.currentText() if combo.isVisible() else panel.tr("All configurations")
+    if not targets:
+        panel._layout_cards()
+        return
+
+    # Overlay all active models on one shared accuracy chart using their top-bar capsule colors.
+    card = QFrame(panel.grid_container)
+    card.setObjectName("accuracyComparisonCard")
+    card.setStyleSheet(
+        f"#accuracyComparisonCard {{background:{palette.SURFACE};border:1px solid {palette.BORDER};border-radius:10px;}}"
+    )
+    layout = QVBoxLayout(card)
+    layout.setContentsMargins(10, 8, 8, 6)
+    layout.setSpacing(4)
+
+    heading = QHBoxLayout()
+    title = BodyLabel(card)
+    title.setTextFormat(Qt.TextFormat.RichText)
+    title_parts = []
+    for key, name, _run, _details in targets:
+        c_hex = panel._series_pen(key).color().name()
+        short_n = name.split(" / ")[-1]
+        title_parts.append(f'<span style="color:{c_hex}">●</span> <b>{escape(short_n)}</b>')
+    title.setText("　".join(title_parts))
+    title.setMinimumWidth(0)
+    heading.addWidget(title, 1)
+    reset = TransparentToolButton(FluentIcon.SYNC, card)
+    reset.setToolTip(panel.tr("Reset view"))
+    reset.setAccessibleName(reset.toolTip())
+    heading.addWidget(reset)
+    inspect_btn = TransparentToolButton(FluentIcon.VIEW, card)
+    inspect_btn.setObjectName("inspectAccuracyFramesButton")
+    inspect_btn.setToolTip(panel.tr("Inspect worst frames in Dataset Display"))
+    inspect_btn.setAccessibleName(inspect_btn.toolTip())
+    heading.addWidget(inspect_btn)
+    send_btn = TransparentToolButton(QIcon(":/images/src/images/make.svg"), card)
+    send_btn.setObjectName("sendAccuracyFramesButton")
+    send_btn.setToolTip(panel.tr("Send worst frames to Make Dataset"))
+    send_btn.setAccessibleName(send_btn.toolTip())
+    heading.addWidget(send_btn)
+    data = TransparentToolButton(TABLE_ICON, card)
+    data.setToolTip(panel.tr("Frame errors"))
+    data.setAccessibleName(data.toolTip())
+    heading.addWidget(data)
+    layout.addLayout(heading)
+
+    any_paired = baseline is not None and any(key != panel.baseline_id for key, *_ in targets)
+    series_points: list[tuple[int, str, str, bool, list[dict]]] = []
+    for key, name, _run, _details in targets:
         color = panel._series_pen(key).color().name()
-        card.setStyleSheet(f"#accuracyComparisonCard {{background:{palette.SURFACE};border:1px solid {palette.BORDER};border-radius:10px;}}")
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(10, 8, 8, 6)
-        layout.setSpacing(4)
-        heading = QHBoxLayout()
-        title = BodyLabel(card)
-        title.setTextFormat(Qt.TextFormat.RichText)
-        title.setText(f'<span style="color:{color}">●</span> <b>{escape(name)}</b>')
-        title.setMinimumWidth(0)
-        heading.addWidget(title, 1)
-        reset = TransparentToolButton(FluentIcon.SYNC, card)
-        reset.setToolTip(panel.tr("Reset view"))
-        reset.setAccessibleName(reset.toolTip())
-        heading.addWidget(reset)
-        inspect_btn = TransparentToolButton(FluentIcon.VIEW, card)
-        inspect_btn.setObjectName("inspectAccuracyFramesButton")
-        inspect_btn.setToolTip(panel.tr("Inspect worst frames in Dataset Display"))
-        inspect_btn.setAccessibleName(inspect_btn.toolTip())
-        heading.addWidget(inspect_btn)
-        send_btn = TransparentToolButton(QIcon(":/images/src/images/make.svg"), card)
-        send_btn.setObjectName("sendAccuracyFramesButton")
-        send_btn.setToolTip(panel.tr("Send worst frames to Make Dataset"))
-        send_btn.setAccessibleName(send_btn.toolTip())
-        heading.addWidget(send_btn)
-        data = TransparentToolButton(TABLE_ICON, card)
-        data.setToolTip(panel.tr("Frame errors"))
-        data.setAccessibleName(data.toolTip())
-        heading.addWidget(data)
-        layout.addLayout(heading)
         errors = ready.get(key, {}).get("frame_errors", {}).get(quantity, [])
         paired = baseline is not None and key != panel.baseline_id
-        points = compare_frame_errors(errors, baseline if paired else None, selected) if errors else []
-        description = CaptionLabel(card)
-        description.setWordWrap(True)
-        if paired:
-            improved = sum(p["delta"] < -1e-9 for p in points)
-            worse = sum(p["delta"] > 1e-9 for p in points)
-            description.setText(f"{panel.tr('Baseline')} · {baseline_name}  |  " + panel.tr("{count} paired frames").format(count=len(points)))
-            stats = CaptionLabel(card)
-            stats.setTextFormat(Qt.TextFormat.RichText)
-            stats.setText(f'<span style="color:#16875b">↓ {panel.tr("Improved")} {improved} ({improved / max(1, len(points)):.0%})</span>　'
-                          f'<span style="color:#c03936">↑ {panel.tr("Worse")} {worse} ({worse / max(1, len(points)):.0%})</span>　'
-                          + panel.tr("Unchanged {count}").format(count=len(points) - improved - worse))
-            layout.addWidget(stats)
+        pts = compare_frame_errors(errors, baseline if paired else None, selected) if errors else []
+        series_points.append((key, name, color, paired, pts))
+
+    primary = next((sp for sp in series_points if sp[0] == panel._current_key and sp[4]), None)
+    if primary is None:
+        primary = next((sp for sp in series_points if sp[4]), series_points[0])
+    p_key, p_name, _p_color, p_paired, p_points = primary
+
+    description = CaptionLabel(card)
+    description.setWordWrap(True)
+    baseline_short = baseline_name.split(" / ")[-1]
+    if any_paired:
+        if p_points:
+            description.setText(
+                f"{panel.tr('Baseline')} · {baseline_short}  |  "
+                + panel.tr("{count} paired frames").format(count=len(p_points))
+            )
         else:
-            description.setText(panel.tr("Absolute frame errors · {count} frames").format(count=len(points)))
-            description.setToolTip(panel.tr("Choose and evaluate a baseline model to compare frame errors."))
-        roles = {"training": "Training regression", "development": "Development validation",
-                 "validation": "Validation (user declared)", "unknown": "Not declared"}
-        description.setText(description.text() + " · " + panel.tr(roles[benchmark["summary"]["analysis"]["role"]]))
-        layout.addWidget(description)
-        xlabel = panel.tr("Rank · baseline error descending") if paired else panel.tr("Rank · model error descending")
-        metric = panel.tr("Absolute energy error") if quantity == "energy" else panel.tr("Frame RMS")
-        ylabel = (panel.tr("{metric} change").format(metric=metric) if paired else metric) + f" ({unit})"
-        if compare:
-            xlabel = panel.tr("Baseline frame error") + f" ({unit})"
-            ylabel = panel.tr("Model frame error") + f" ({unit})"
-        plot, readout = energy_curve_canvas(panel, card, layout, reset, xlabel, ylabel,
-                                            panel.tr("Baseline error {:.6g}") if compare else panel.tr("Rank {}"), unit, paired and not compare)
-        plot.comparison_points = points
-        if points:
-            drawn = sorted(points, key=lambda p: (p["baseline"], p["frame"])) if compare else points
+            description.setText(
+                f"{panel.tr('Baseline')} · {baseline_short}  |  " + panel.tr("Not evaluated yet")
+            )
+    else:
+        description.setText(panel.tr("Absolute frame errors · {count} frames").format(count=len(p_points)))
+        description.setToolTip(panel.tr("Choose and evaluate a baseline model to compare frame errors."))
+    roles = {
+        "training": "Training regression",
+        "development": "Development validation",
+        "validation": "Validation (user declared)",
+    }
+    role_label = roles.get(benchmark["summary"]["analysis"].get("role"))
+    if role_label:
+        description.setText(description.text() + " · " + panel.tr(role_label))
+    layout.addWidget(description)
+
+    stat_lines = []
+    for key, name, color, paired, pts in series_points:
+        if paired and pts:
+            improved = sum(p["delta"] < -1e-9 for p in pts)
+            worse = sum(p["delta"] > 1e-9 for p in pts)
+            prefix = f'<span style="color:{color}">●</span> {escape(name.split(" / ")[-1])}：' if len(series_points) > 1 else ""
+            stat_lines.append(
+                f'{prefix}<span style="color:#16875b">↓ {panel.tr("Improved")} {improved} ({improved / max(1, len(pts)):.0%})</span>　'
+                f'<span style="color:#c03936">↑ {panel.tr("Worse")} {worse} ({worse / max(1, len(pts)):.0%})</span>　'
+                + panel.tr("Unchanged {count}").format(count=len(pts) - improved - worse)
+            )
+    if stat_lines:
+        stats = CaptionLabel(card)
+        stats.setTextFormat(Qt.TextFormat.RichText)
+        stats.setWordWrap(True)
+        stats.setText("<br>".join(stat_lines))
+        layout.addWidget(stats)
+
+    xlabel = panel.tr("Rank · baseline error descending") if any_paired else panel.tr("Rank · model error descending")
+    metric = panel.tr("Absolute energy error") if quantity == "energy" else panel.tr("Frame RMS")
+    ylabel = (panel.tr("{metric} change").format(metric=metric) if any_paired else metric) + f" ({unit})"
+    if compare:
+        xlabel = panel.tr("Baseline frame error") + f" ({unit})"
+        ylabel = panel.tr("Model frame error") + f" ({unit})"
+    plot, readout = energy_curve_canvas(
+        panel,
+        card,
+        layout,
+        reset,
+        xlabel,
+        ylabel,
+        panel.tr("Baseline error {:.6g}") if compare else panel.tr("Rank {}"),
+        unit,
+        any_paired and not compare,
+    )
+    plot.comparison_points = p_points
+    has_any_points = any(bool(pts) for *_rest, pts in series_points)
+    if has_any_points:
+        # Draw comparison models first so the current model stays visible on top if points coincide.
+        ordered_series = sorted(series_points, key=lambda sp: sp[0] == panel._current_key)
+        for key, name, color, paired, pts in ordered_series:
+            if not pts:
+                continue
+            drawn = sorted(pts, key=lambda p: (p["baseline"], p["frame"])) if compare else pts
             x = [p["baseline"] if compare else p["rank"] for p in drawn]
             y = [p["error"] if compare else p["delta"] for p in drawn]
-            curve = plot.plot(x, y, pen=None,
-                              symbol="o", symbolSize=7, symbolBrush=color, symbolPen=color, name=escape(name))
+            curve = plot.plot(
+                x,
+                y,
+                pen=None,
+                symbol="o",
+                symbolSize=7,
+                symbolBrush=color,
+                symbolPen=color,
+                name=escape(name),
+            )
             curve.point_ids = [p["frame"] for p in drawn]
-            curve.point_index = {key: i for i, key in enumerate(curve.point_ids)}
+            curve.point_index = {fid: i for i, fid in enumerate(curve.point_ids)}
             curve.point_labels = [_frame_text(panel, p, unit) for p in drawn]
             panel._register_curve(key, curve)
-            plot.category_labels = {p["rank"]: _frame_text(panel, p, unit) for p in points}
             if readout is not None:
                 curve.read_point = partial(_pin_frame, panel, readout, drawn, unit)
             all_values.extend(x + y if compare else y)
-            plot.finish()
-        else:
-            plot.hide()
-            if hasattr(plot, "residual_placeholder"):
-                plot.residual_placeholder.hide()
-            empty = BodyLabel(panel.tr("No valid frame errors. Double-click the item to evaluate it."), card)
-            empty.setWordWrap(True)
-            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            layout.addWidget(empty, 1)
-        worst_indices = [
-            p["frame"] for p in sorted(points, key=lambda p: (-p["delta"], p["frame"]))[:20]
-        ]
-        inspect_btn.setEnabled(bool(worst_indices))
-        inspect_btn.clicked.connect(
-            lambda checked=False, sid=benchmark["id"], idxs=worst_indices:
-            panel.inspectFramesRequested.emit(sid, idxs)
+        plot.category_labels = {p["rank"]: _frame_text(panel, p, unit) for p in p_points}
+        plot.finish()
+    else:
+        plot.hide()
+        if hasattr(plot, "residual_placeholder"):
+            plot.residual_placeholder.hide()
+        empty = BodyLabel(panel.tr("No valid frame errors. Evaluate this item to inspect per-frame accuracy."), card)
+        empty.setWordWrap(True)
+        empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(empty, 1)
+
+    has_regressed_frames = p_paired and any(p["delta"] > 1e-9 for p in p_points)
+    if has_regressed_frames:
+        ranked_points = sorted(
+            (p for p in p_points if p["delta"] > 1e-9),
+            key=lambda p: (-p["delta"], p["frame"]),
         )
-        send_btn.setEnabled(bool(worst_indices))
-        send_btn.clicked.connect(
-            lambda checked=False, sid=benchmark["id"], idxs=worst_indices:
-            panel.sendFramesToMakeDatasetRequested.emit(sid, idxs)
-        )
-        data.setEnabled(bool(points))
-        statistics = partial(_show_values, panel, benchmark["summary"],
-                             list(range(len(benchmark["summary"]["rows"]))), entries)
-        data.clicked.connect(
-            lambda checked=False, n=name + " · " + panel.tr(quantity_title), p=points, sid=benchmark["id"]:
-            _show_frames(panel, n, p, groups, unit, statistics, set_id=sid)
-        )
-        panel.eos_cards.append(card)
-        panel.eos_plots.append(plot)
+    else:
+        ranked_points = sorted(p_points, key=lambda p: (-p["error"], p["frame"]))
+    worst_indices = [p["frame"] for p in ranked_points[:20]]
+    panel._active_accuracy_frames = list(worst_indices)
+    panel._active_accuracy_meta = {
+        "model": p_name,
+        "quantity": panel.tr(quantity_title),
+        "filter": filter_label,
+        "count": len(worst_indices),
+        "regressed": has_regressed_frames,
+    }
+    inspect_btn.setEnabled(bool(worst_indices))
+    inspect_btn.setToolTip(
+        panel.tr("Inspect {count} regressed frames in Dataset Display").format(count=len(worst_indices))
+        if has_regressed_frames
+        else panel.tr("Inspect top {count} error frames in Dataset Display").format(count=len(worst_indices))
+    )
+    inspect_btn.clicked.connect(
+        lambda checked=False, sid=benchmark["id"], idxs=worst_indices:
+        panel.inspectFramesRequested.emit(sid, idxs)
+    )
+    send_btn.setEnabled(bool(worst_indices))
+    send_btn.setToolTip(
+        panel.tr("Send {count} regressed seeds to Make Dataset").format(count=len(worst_indices))
+        if has_regressed_frames
+        else panel.tr("Send {count} high-error seeds to Make Dataset").format(count=len(worst_indices))
+    )
+    send_btn.clicked.connect(
+        lambda checked=False, sid=benchmark["id"], idxs=worst_indices:
+        panel.sendFramesToMakeDatasetRequested.emit(sid, idxs)
+    )
+    data.setEnabled(bool(p_points))
+    statistics = partial(
+        _show_values, panel, benchmark["summary"], list(range(len(benchmark["summary"]["rows"]))), entries
+    )
+    data.clicked.connect(
+        lambda checked=False, n=p_name + " · " + panel.tr(quantity_title), p=p_points, sid=benchmark["id"]:
+        _show_frames(panel, n, p, groups, unit, statistics, set_id=sid)
+    )
+    panel.eos_cards.append(card)
+    panel.eos_plots.append(plot)
     # Same limits across cards are essential for comparing the size of a regression.
     if all_values:
         lo, hi = (0., max(all_values)) if compare else (min(0., min(all_values)), max(0., max(all_values)))

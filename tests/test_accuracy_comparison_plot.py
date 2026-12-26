@@ -120,13 +120,16 @@ def test_regression_cards_use_frame_error_changes_and_filter_without_prediction(
     assert panel.accuracy_quantity == "energy"
     w._choose_model_role(scored.fresh["id"], "comparison")
     QApplication.processEvents()
-    assert len(panel.eos_plots) == 2
-    assert panel.eos_plots[0].comparison_y_range == panel.eos_plots[1].comparison_y_range
-    assert all(len(p.comparison_points) == 1 for p in panel.eos_plots)
+    assert len(panel.eos_plots) == 1
+    overlaid_items = panel.eos_plots[0].listDataItems()
+    assert len(overlaid_items) == 2
+    assert {c.property("modelId") for c in overlaid_items} == {scored.new["id"], scored.fresh["id"]}
+    assert len(panel.eos_plots[0].comparison_points) == 1
     panel.set_series_color(scored.new["id"], QColor("#123456"))
     assert mkPen(panel._curves[scored.new["id"]][0].opts["symbolPen"]).color().name() == "#123456"
     panel.set_series_visible(scored.fresh["id"], False)
     assert len(panel.eos_plots) == 1
+    assert [c.property("modelId") for c in panel.eos_plots[0].listDataItems()] == [scored.new["id"]]
     assert FakePredictor.calls == calls
     w.close(); w.deleteLater()
 

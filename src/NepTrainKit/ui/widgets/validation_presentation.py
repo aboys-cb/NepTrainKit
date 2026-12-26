@@ -70,6 +70,52 @@ def uses_accuracy_cards(item):
     return item["protocol"] == "response" and item["summary"]["analysis"]["mode"] == "slices"
 
 
+def chart_category(item) -> str:
+    """Return high-level visual category: accuracy, eos, curve, states, or diagnostic."""
+    protocol = item.get("protocol")
+    if protocol == "efv":
+        return "accuracy"
+    if protocol == "eos":
+        return "eos"
+    if protocol == "diagnostic":
+        return "diagnostic"
+    if protocol == "response":
+        mode = ((item.get("summary") or {}).get("analysis") or {}).get("mode", "scan")
+        if mode == "slices":
+            return "accuracy"
+        if mode == "scan":
+            return "curve"
+        return "states"
+    return "curve"
+
+
+def chart_badge_key(item) -> str:
+    """Return an intuitive chart-expression label key (never exposes internal 'Resp')."""
+    protocol = item.get("protocol")
+    if protocol == "efv":
+        return "Accuracy"
+    if protocol == "eos":
+        return "EOS"
+    if protocol == "diagnostic":
+        return "Diagnostic"
+    if protocol == "response":
+        summary = item.get("summary") or {}
+        mode = (summary.get("analysis") or {}).get("mode", "scan")
+        if mode == "slices":
+            return "Accuracy"
+        if mode == "scan":
+            return "mEOS" if is_magnetic_eos(item) else "Curve"
+        if mode == "difference":
+            return "MAE" if is_mae(summary) else "Energy diff"
+        if mode == "four_state":
+            return "4-state"
+        if mode == "cross":
+            return "Cross"
+        if mode == "combination":
+            return "Combo"
+    return presentation_for(protocol).item_badge(item) if protocol in _PRESENTATIONS else str(protocol or "")
+
+
 def presentation_for(kind):
     return _PRESENTATIONS[kind]
 

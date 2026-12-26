@@ -9,15 +9,18 @@ from PySide6.QtCore import (
     QCoreApplication,
     QEvent,
     QItemSelectionModel,
+    QPointF,
     QRect,
+    QRectF,
     QSignalBlocker,
     QSize,
     Qt,
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QAction, QColor, QPainter
+from PySide6.QtGui import QAction, QColor, QFontMetrics, QIcon, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QDialogButtonBox,
     QFrame,
@@ -59,6 +62,7 @@ from qfluentwidgets import (
     SubtitleLabel,
     TableWidget,
     TogglePushButton,
+    ToggleToolButton,
     TransparentToolButton,
 )
 
@@ -66,9 +70,11 @@ from NepTrainKit import palette
 from NepTrainKit.config import Config
 from NepTrainKit.core import MessageManager
 from NepTrainKit.core.validation import ValidationService
+from NepTrainKit.core.validation.dense_curve import build_dense_scan_plan, evaluate_dense_scan
 from NepTrainKit.core.validation.protocols import headline_metrics_for_set, protocol_for_set
 from NepTrainKit.core.validation.service import ModelDraft, parse_model_header
 from NepTrainKit.ui.messages import translate_runtime_message
+from NepTrainKit.ui.threads import BackgroundTask
 from NepTrainKit.ui.views.validation_controller import ValidationController
 from NepTrainKit.ui.views.validation_detail_panel import RunDetailPanel, format_metric
 from NepTrainKit.ui.views.validation_state import (
@@ -88,6 +94,8 @@ from NepTrainKit.ui.widgets.validation_model_picker import (
     model_role,
 )
 from NepTrainKit.ui.widgets.validation_presentation import (
+    chart_badge_key,
+    chart_category,
     presentation_for,
     uses_accuracy_cards,
     uses_curve_chart,
@@ -97,85 +105,471 @@ from NepTrainKit.ui.widgets.validation_presentation import (
 class ComparisonTable(TableWidget):
     """The run column has its own hit target, independent of row selection."""
 
+    groupRowAction = Signal(int, str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._pressed_group: tuple[int, str] | None = None
+
+    def _group_hit(self, pos) -> tuple[int, str] | None:
+        index = self.indexAt(pos)
+        if not index.isValid():
+            return None
+        row = index.row()
+        hdr = self.item(row, 0)
+        meta = hdr.data(Qt.ItemDataRole.UserRole + 2) if hdr is not None else None
+        if not (isinstance(meta, tuple) and len(meta) >= 5 and meta[0] == "group"):
+            return None
+        x = pos.x()
+        if x < 21:
+            return row, "toggle_collapse"
+        if x <= 40:
+            return row, "toggle_check"
+        return row, "open_group"
+
     def _run_cell(self, event):
-        item = self.itemAt(event.position().toPoint())
-        if event.button() == Qt.MouseButton.LeftButton and item and item.flags() & Qt.ItemFlag.ItemIsUserCheckable and item.column() == self.columnCount() - 1:
+        pos = event.position().toPoint()
+        if self._group_hit(pos) is not None:
+            return None
+        item = self.itemAt(pos)
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and item
+            and item.flags() & Qt.ItemFlag.ItemIsUserCheckable
+            and item.column() == self.columnCount() - 1
+        ):
             return item
         return None
 
     def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            hit = self._group_hit(event.position().toPoint())
+            if hit is not None:
+                self._pressed_group = hit
+                event.accept()
+                return
+        self._pressed_group = None
         if self._run_cell(event) is None:
             super().mousePressEvent(event)
         else:
             event.accept()
 
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            hit = self._group_hit(event.position().toPoint())
+            if hit is not None:
+                self._pressed_group = hit
+                event.accept()
+                return
+        if self._run_cell(event) is None:
+            super().mouseDoubleClickEvent(event)
+        else:
+            event.accept()
+
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._pressed_group is not None:
+            pressed = self._pressed_group
+            self._pressed_group = None
+            released = self._group_hit(event.position().toPoint())
+            if released == pressed:
+                self.groupRowAction.emit(pressed[0], pressed[1])
+            event.accept()
+            return
         item = self._run_cell(event)
         if item is None:
             super().mouseReleaseEvent(event)
         else:
-            item.setCheckState(Qt.CheckState.Unchecked if item.checkState() == Qt.CheckState.Checked else Qt.CheckState.Checked)
+            item.setCheckState(
+                Qt.CheckState.Unchecked
+                if item.checkState() == Qt.CheckState.Checked
+                else Qt.CheckState.Checked
+            )
             event.accept()
+
+    def keyPressEvent(self, event):
+        row = self.currentRow()
+        if row >= 0:
+            hdr = self.item(row, 0)
+            meta = hdr.data(Qt.ItemDataRole.UserRole + 2) if hdr is not None else None
+            if isinstance(meta, tuple) and len(meta) >= 5 and meta[0] == "group":
+                collapsed = bool(meta[4])
+                key = event.key()
+                if key == Qt.Key.Key_Right and collapsed:
+                    self.groupRowAction.emit(row, "toggle_collapse")
+                    event.accept()
+                    return
+                if key == Qt.Key.Key_Left and not collapsed:
+                    self.groupRowAction.emit(row, "toggle_collapse")
+                    event.accept()
+                    return
+                if key == Qt.Key.Key_Space:
+                    self.groupRowAction.emit(row, "toggle_check")
+                    event.accept()
+                    return
+                if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                    self.groupRowAction.emit(row, "open_group")
+                    event.accept()
+                    return
+        super().keyPressEvent(event)
+
+
+class _FluentTriCheckButton(QPushButton):
+    """Compact Fluent-styled tri-state checkbox button for the sidebar header bar."""
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        self._state = Qt.CheckState.Unchecked
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFlat(True)
+        self.setFixedHeight(22)
+        font = self.font()
+        font.setPixelSize(11)
+        font.setWeight(font.Weight.Medium)
+        self.setFont(font)
+
+    def check_state(self) -> Qt.CheckState:
+        return self._state
+
+    def set_check_state(self, state: Qt.CheckState, text: str | None = None) -> None:
+        self._state = state
+        if text is not None:
+            self.setText(text)
+        self.updateGeometry()
+        self.update()
+
+    def sizeHint(self) -> QSize:
+        fm = self.fontMetrics()
+        text_w = fm.horizontalAdvance(self.text()) if self.text() else 0
+        return QSize(4 + 14 + 6 + text_w + 4, 22)
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        hovered = self.underMouse() and self.isEnabled()
+        cy = self.height() / 2.0
+        box = QRectF(4.0, cy - 7.0, 14.0, 14.0)
+        _SuiteItemDelegate._draw_fluent_checkbox(painter, box, self._state, hovered)
+        text_color = (
+            QColor(palette.ACCENT_PRESSED)
+            if self._state != Qt.CheckState.Unchecked and self.isEnabled()
+            else QColor("#334155" if hovered else "#64748B")
+        )
+        if not self.isEnabled():
+            text_color = QColor("#CBD5E1")
+        painter.setPen(text_color)
+        painter.setFont(self.font())
+        painter.drawText(
+            QRectF(24.0, 0.0, max(10.0, self.width() - 26.0), float(self.height())),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            self.text(),
+        )
+        painter.end()
+
+
+class _OverviewCheckDelegate(QStyledItemDelegate):
+    """Paint crisp centered Fluent checkboxes in the Overview table check column."""
+
+    def paint(self, painter: QPainter, option, index) -> None:
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if option.state & QStyle.StateFlag.State_Selected:
+            painter.fillRect(option.rect, QColor("#F0FDFA"))
+        elif option.state & QStyle.StateFlag.State_MouseOver:
+            painter.fillRect(option.rect, QColor("#F8FAFC"))
+        painter.setPen(QColor("#F1F5F9"))
+        painter.drawLine(option.rect.bottomLeft(), option.rect.bottomRight())
+        checked = index.data(Qt.ItemDataRole.CheckStateRole) == Qt.CheckState.Checked.value
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        cx = option.rect.center().x()
+        cy = option.rect.center().y()
+        box = QRectF(cx - 7.0, cy - 7.0, 14.0, 14.0)
+        _SuiteItemDelegate._draw_fluent_checkbox(painter, box, checked, hovered)
+        painter.restore()
+
+
+class _OverviewHeaderView(QHeaderView):
+    """Draw right-aligned model column headers with their color dot tightly hugging the text."""
+
+    DotColorRole = Qt.ItemDataRole.UserRole + 42
+
+    def __init__(self, parent=None):
+        super().__init__(Qt.Orientation.Horizontal, parent)
+        self.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+
+    def paintSection(self, painter: QPainter, rect: QRect, logical_index: int) -> None:
+        model = self.model()
+        dot_hex = model.headerData(logical_index, self.orientation(), self.DotColorRole) if model else None
+        if not dot_hex:
+            super().paintSection(painter, rect, logical_index)
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillRect(rect, QColor("#F8FAFC"))
+        painter.setPen(QColor("#E2E8F0"))
+        painter.drawLine(rect.bottomLeft(), rect.bottomRight())
+        text = str(model.headerData(logical_index, self.orientation(), Qt.ItemDataRole.DisplayRole) or "")
+        font = self.font()
+        font.setPixelSize(12)
+        font.setWeight(font.Weight.DemiBold)
+        painter.setFont(font)
+        fm = painter.fontMetrics()
+        pad_r = 10
+        dot_d = 8
+        gap = 6
+        max_text_w = max(16, rect.width() - pad_r - dot_d - gap - 8)
+        elided = fm.elidedText(text, Qt.TextElideMode.ElideRight, max_text_w)
+        tw = fm.horizontalAdvance(elided)
+        text_x = rect.right() - pad_r - tw
+        dot_x = text_x - gap - dot_d
+        dot_y = rect.center().y() - dot_d / 2.0
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(dot_hex))
+        painter.drawEllipse(QRectF(dot_x, dot_y, dot_d, dot_d))
+        painter.setPen(QColor("#475569"))
+        painter.drawText(
+            QRect(text_x, rect.top(), tw + 2, rect.height()),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+            elided,
+        )
+        painter.restore()
 
 
 class _SuiteItemDelegate(QStyledItemDelegate):
-    """Paint a card across both columns while preserving native table hit targets."""
+    """Paint indented hierarchical topic groups and sleek Fluent flat validation rows."""
+
+    _BADGE_COLORS = {
+        "accuracy": ("#4338CA", "#EEF2FF"),
+        "eos": ("#0F766E", "#E6F4F1"),
+        "curve": ("#0369A1", "#EBF6FE"),
+        "states": ("#6D28D9", "#F3EFFE"),
+        "mae": ("#B45309", "#FEF3C7"),
+        "diagnostic": ("#475569", "#F1F5F9"),
+    }
+
+    @staticmethod
+    def _draw_fluent_checkbox(
+        painter: QPainter,
+        box: QRectF,
+        state: Qt.CheckState | bool,
+        hovered: bool,
+    ) -> None:
+        if isinstance(state, bool):
+            state = Qt.CheckState.Checked if state else Qt.CheckState.Unchecked
+        painter.save()
+        if state == Qt.CheckState.Checked:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(palette.ACCENT))
+            painter.drawRoundedRect(box, 3.8, 3.8)
+            check_pen = QPen(QColor(Qt.GlobalColor.white), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(check_pen)
+            path = QPainterPath()
+            path.moveTo(box.left() + box.width() * 0.22, box.center().y() + 0.2)
+            path.lineTo(box.left() + box.width() * 0.42, box.bottom() - box.height() * 0.24)
+            path.lineTo(box.right() - box.width() * 0.21, box.top() + box.height() * 0.25)
+            painter.drawPath(path)
+        elif state == Qt.CheckState.PartiallyChecked:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(palette.ACCENT))
+            painter.drawRoundedRect(box, 3.8, 3.8)
+            bar_pen = QPen(QColor(Qt.GlobalColor.white), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+            painter.setPen(bar_pen)
+            y = box.center().y()
+            painter.drawLine(QPointF(box.left() + 3.4, y), QPointF(box.right() - 3.4, y))
+        else:
+            border_color = QColor(palette.ACCENT if hovered else "#CBD5E1")
+            painter.setPen(QPen(border_color, 1.25))
+            painter.setBrush(QColor("white"))
+            painter.drawRoundedRect(box.adjusted(0.5, 0.5, -0.5, -0.5), 3.8, 3.8)
+        painter.restore()
 
     def paint(self, painter, option, index):
         table = self.parent()
         rect = option.rect
-        card = QRect(1, rect.y() + 3, table.viewport().width() - 3, rect.height() - 6)
-        selected = table.currentRow() == index.row()
+        row_width = table.viewport().width()
+        right_edge = row_width - 14  # Keep clear of macOS overlay scrollbar
+        first_idx = index.sibling(index.row(), 0)
+        meta = first_idx.data(Qt.ItemDataRole.UserRole + 2)
+        is_group = isinstance(meta, tuple) and len(meta) >= 5 and meta[0] == "group"
+
         painter.save()
         painter.setClipRect(rect)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QColor(palette.ACCENT if selected else palette.BORDER))
-        painter.setBrush(QColor(palette.ACCENT_SOFT if selected else "white"))
-        painter.drawRoundedRect(card, 8, 8)
+
+        if is_group:
+            _, _gkey, label, count, collapsed = meta[:5]
+            checked_count = int(meta[5]) if len(meta) >= 6 else 0
+            hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+            active_group = table.property("activeGalleryGroupKey") == _gkey
+            top_pad = 6 if index.row() > 0 else 2
+            hdr_rect = QRectF(4, rect.y() + top_pad, max(40, right_edge - 2), rect.height() - top_pad - 2)
+            painter.setPen(Qt.PenStyle.NoPen)
+            if active_group:
+                painter.setBrush(QColor("#E8F6F4"))
+            else:
+                painter.setBrush(QColor("#EBF0F6" if hovered else "#F4F7FA"))
+            painter.drawRoundedRect(hdr_rect, 6.0, 6.0)
+            if active_group:
+                painter.setBrush(QColor(palette.ACCENT))
+                painter.drawRoundedRect(
+                    QRectF(hdr_rect.left() + 1.0, hdr_rect.top() + 5.0, 3.0, max(12.0, hdr_rect.height() - 10.0)),
+                    1.5,
+                    1.5,
+                )
+
+            cy = hdr_rect.center().y()
+            # Crisp vector chevron aligned directly above child tree guide line
+            cx = 13.5
+            chev_pen = QPen(QColor(palette.ACCENT_PRESSED if active_group else "#475569"), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(chev_pen)
+            chev = QPainterPath()
+            if collapsed:
+                chev.moveTo(cx - 2.0, cy - 3.5)
+                chev.lineTo(cx + 2.2, cy)
+                chev.lineTo(cx - 2.0, cy + 3.5)
+            else:
+                chev.moveTo(cx - 3.5, cy - 1.8)
+                chev.lineTo(cx, cy + 2.2)
+                chev.lineTo(cx + 3.5, cy - 1.8)
+            painter.drawPath(chev)
+
+            # Group tri-state checkbox (toggle entire group without expanding/collapsing)
+            if checked_count <= 0:
+                gstate = Qt.CheckState.Unchecked
+            elif checked_count >= count:
+                gstate = Qt.CheckState.Checked
+            else:
+                gstate = Qt.CheckState.PartiallyChecked
+            cb_box = QRectF(23.0, cy - 7.0, 14.0, 14.0)
+            self._draw_fluent_checkbox(painter, cb_box, gstate, hovered)
+
+            # Group count pill (highlights checked/total in teal when group has checked items)
+            count_font = option.font
+            count_font.setPixelSize(10)
+            count_font.setBold(True)
+            painter.setFont(count_font)
+            count_text = f"{checked_count}/{count}" if checked_count > 0 else str(count)
+            count_w = max(20, painter.fontMetrics().horizontalAdvance(count_text) + 10)
+            count_box = QRectF(hdr_rect.right() - count_w - 6, cy - 8.5, count_w, 17.0)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#D8F3EF" if checked_count > 0 else "#E2E8F0"))
+            painter.drawRoundedRect(count_box, 8.5, 8.5)
+            painter.setPen(QColor("#0F766E" if checked_count > 0 else "#475569"))
+            painter.drawText(count_box, Qt.AlignmentFlag.AlignCenter, count_text)
+
+            # Group label
+            title_font = option.font
+            title_font.setPixelSize(12)
+            title_font.setBold(True)
+            painter.setFont(title_font)
+            painter.setPen(QColor(palette.ACCENT_PRESSED if active_group else "#1E293B"))
+            title_rect = QRectF(43.0, hdr_rect.top(), max(20.0, count_box.left() - 49.0), hdr_rect.height())
+            painter.drawText(
+                title_rect,
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                painter.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, int(title_rect.width())),
+            )
+            painter.restore()
+            return
+
+        is_indented = isinstance(meta, tuple) and len(meta) >= 4 and meta[0] == "item" and bool(meta[1])
+        is_last_in_group = isinstance(meta, tuple) and len(meta) >= 4 and meta[0] == "item" and bool(meta[2])
+        badge_tone = meta[3] if isinstance(meta, tuple) and len(meta) >= 4 and meta[0] == "item" else "curve"
+        show_marker = bool(meta[4]) if isinstance(meta, tuple) and len(meta) >= 5 and meta[0] == "item" else False
+
+        group_active = table.property("activeGalleryGroupKey") is not None
+        selected = (not group_active) and (table.currentRow() == index.row())
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+
+        # Draw vertical tree guide line for indented group members
+        if is_indented:
+            guide_pen = QPen(QColor("#E2E8F0"), 1.2)
+            painter.setPen(guide_pen)
+            y_end = rect.center().y() + 2 if is_last_in_group else rect.bottom() + 1
+            painter.drawLine(QPointF(13.5, rect.top()), QPointF(13.5, y_end))
+
+        hl_left = 20 if is_indented else 4
+        hl_rect = QRectF(hl_left, rect.y() + 2, max(40, right_edge - hl_left + 2), rect.height() - 4)
+        if selected:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#E8F6F4"))
+            painter.drawRoundedRect(hl_rect, 6.0, 6.0)
+            painter.setBrush(QColor(palette.ACCENT))
+            painter.drawRoundedRect(QRectF(hl_rect.left() + 1.0, hl_rect.top() + 5.0, 3.0, max(12.0, hl_rect.height() - 10.0)), 1.5, 1.5)
+        elif hovered:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#F8FAFC"))
+            painter.drawRoundedRect(hl_rect, 6.0, 6.0)
+        elif not is_last_in_group:
+            painter.setPen(QColor("#F1F5F9"))
+            painter.drawLine(int(hl_left + 6), rect.bottom(), int(right_edge - 4), rect.bottom())
+
         if index.column() == 1:
-            check = QStyleOptionButton()
-            check.initFrom(table)
             checked = index.data(Qt.ItemDataRole.CheckStateRole) == Qt.CheckState.Checked.value
-            check.state |= QStyle.StateFlag.State_On if checked else QStyle.StateFlag.State_Off
-            check.rect = QRect(0, 0, 16, 16)
-            check.rect.moveCenter(rect.center())
-            table.style().drawPrimitive(QStyle.PrimitiveElement.PE_IndicatorCheckBox, check, painter, table)
+            cb_x = 28.0 if is_indented else 9.0
+            cb_box = QRectF(cb_x, rect.center().y() - 7.0, 14.0, 14.0)
+            self._draw_fluent_checkbox(painter, cb_box, checked, hovered)
         else:
             data = index.data(Qt.ItemDataRole.UserRole + 1)
             if data:
-                subtitle, protocol, status, ink, fill = data
-                left, right = rect.left() + 1, card.right() - 11
-                font = option.font
-                font.setPixelSize(11)
-                painter.setFont(font)
-                small = painter.fontMetrics()
-                alignment = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft
+                _subtitle, badge_text, status_text, ink, _fill = data
+                left = rect.left() + 2
+                # Refined status indicator dot with subtle halo, inset safely from overlay scrollbar
+                dot_cx = right_edge - 6.0
+                dot_cy = rect.center().y()
+                dot_color = QColor("#CBD5E1")
+                halo_color = None
+                if status_text:
+                    if ink == palette.SUCCESS:
+                        dot_color = QColor("#10B981")
+                        halo_color = QColor(16, 185, 129, 36)
+                    elif ink == palette.DANGER:
+                        dot_color = QColor("#EF4444")
+                        halo_color = QColor(239, 68, 68, 36)
+                    elif ink == palette.WARNING_STRONG:
+                        dot_color = QColor("#F59E0B")
+                        halo_color = QColor(245, 158, 11, 36)
+                painter.setPen(Qt.PenStyle.NoPen)
+                if halo_color is not None:
+                    painter.setBrush(halo_color)
+                    painter.drawEllipse(QPointF(dot_cx, dot_cy), 5.2, 5.2)
+                painter.setBrush(dot_color)
+                painter.drawEllipse(QPointF(dot_cx, dot_cy), 3.1, 3.1)
+                end = int(dot_cx - 10)
 
-                def badge(text, top, foreground, background):
-                    width = small.horizontalAdvance(text) + 10
-                    box = QRect(right - width, top, width, 16)
-                    painter.setPen(Qt.PenStyle.NoPen)
-                    painter.setBrush(QColor(background))
-                    painter.drawRoundedRect(box, 4, 4)
-                    painter.setPen(QColor(foreground))
-                    painter.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
-                    return box.left() - 5
+                # Tasteful color-coded chart-type pill
+                small_font = option.font
+                small_font.setPixelSize(10)
+                small_font.setBold(True)
+                painter.setFont(small_font)
+                small_fm = painter.fontMetrics()
+                pill_w = small_fm.horizontalAdvance(badge_text) + 10
+                pill_rect = QRectF(end - pill_w, dot_cy - 8.5, pill_w, 17.0)
+                fg_hex, bg_hex = self._BADGE_COLORS.get(badge_tone, ("#475569", "#F1F5F9"))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(bg_hex))
+                painter.drawRoundedRect(pill_rect, 4.5, 4.5)
+                painter.setPen(QColor(fg_hex))
+                painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, badge_text)
+                end = int(pill_rect.left()) - 6
 
-                end = badge(protocol, card.top() + 7, palette.TEXT_SECONDARY, palette.SURFACE_SUBTLE)
-                meta_end = badge(status, card.bottom() - 20, ink, fill) if status else right
-                painter.setPen(QColor(palette.TEXT_SECONDARY))
-                painter.drawText(QRect(left, card.bottom() - 20, meta_end - left, 16), alignment,
-                                 small.elidedText(subtitle, Qt.TextElideMode.ElideRight, meta_end - left))
-                font.setPixelSize(13)
-                font.setBold(True)
-                painter.setFont(font)
-                painter.setPen(QColor(palette.TEXT_PRIMARY))
-                marker = index.data(Qt.ItemDataRole.DecorationRole)
-                if marker:
-                    marker.paint(painter, QRect(left, card.top() + 8, 13, 13))
-                    left += 17
-                title = painter.fontMetrics().elidedText(index.data() or "", Qt.TextElideMode.ElideMiddle, end - left)
-                painter.drawText(QRect(left, card.top() + 5, end - left, 20), alignment, title)
+                # Laser-aligned item title (+ compact plot symbol only for multi-branch families)
+                title_font = option.font
+                title_font.setPixelSize(12)
+                title_font.setBold(selected)
+                painter.setFont(title_font)
+                painter.setPen(QColor(palette.ACCENT_PRESSED if selected else "#1E293B"))
+                if show_marker:
+                    marker = index.data(Qt.ItemDataRole.DecorationRole)
+                    if marker:
+                        marker.paint(painter, QRect(left, int(dot_cy - 5), 10, 10))
+                        left += 14
+                title_w = max(20, end - left)
+                title = painter.fontMetrics().elidedText(index.data() or "", Qt.TextElideMode.ElideMiddle, title_w)
+                painter.drawText(
+                    QRect(left, rect.y(), title_w, rect.height()),
+                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                    title,
+                )
         painter.restore()
 
 
@@ -183,12 +577,15 @@ class _ModelCard(QFrame):
     def __init__(self, workspace, key):
         super().__init__(workspace.card_scroll.widget())
         self.setObjectName("comparisonModelCard")
-        self.setStyleSheet(f"#comparisonModelCard {{ background: white; border: 1px solid {palette.BORDER_STRONG}; border-radius: 8px; }}")
+        self.setStyleSheet(
+            "#comparisonModelCard { background: white; border: 1px solid #DDE3EC; border-radius: 8px; }"
+            "#comparisonModelCard:hover { border-color: #CBD5E1; }"
+        )
         body = QVBoxLayout(self)
-        body.setContentsMargins(6, 2, 6, 3)
+        body.setContentsMargins(9, 5, 7, 5)
         body.setSpacing(0)
         self.heading = QHBoxLayout()
-        self.heading.setSpacing(3)
+        self.heading.setSpacing(5)
         body.addLayout(self.heading)
         self.color_button = ModelColorButton(self)
         self.color_button.colorChanged.connect(lambda color: workspace._set_model_color(key, color))
@@ -201,13 +598,21 @@ class _ModelCard(QFrame):
         self.heading.addWidget(self.name, 1)
         self.badge = CaptionLabel(self)
         self.badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        badge_font = self.badge.font()
+        badge_font.setBold(True)
+        badge_fm = QFontMetrics(badge_font)
         roles = (workspace.tr("Current model"), workspace.tr("Baseline model"), workspace.tr("Comparison model"))
-        self.badge.setFixedWidth(max(self.badge.fontMetrics().horizontalAdvance(role) for role in roles) + 8)
+        self.badge.setFixedWidth(max(badge_fm.horizontalAdvance(role) for role in roles) + 18)
+        self.badge.setFixedHeight(22)
         self.heading.addWidget(self.badge)
         self.metrics = CaptionLabel(self)
         self.metrics.setStyleSheet(f"color: {palette.TEXT_SECONDARY}; font-size: 11px;")
         self.metrics.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.metrics.hide()
         body.addWidget(self.metrics)
+        self.save_temp = self.action(FluentIcon.SAVE, workspace.tr("Save model version to project…"))
+        self.save_temp.clicked.connect(lambda: workspace._controller.save_model_by_id(key))
+        self.save_temp.hide()
         self.pin = self.action(FluentIcon.PIN, workspace.tr("Set baseline model"))
         self.normal_pin_style = self.pin.styleSheet()
         self.pin.clicked.connect(lambda: workspace._choose_model_role(key, "baseline", reveal=False))
@@ -215,18 +620,23 @@ class _ModelCard(QFrame):
         self.eye.setCheckable(True)
         self.eye.toggled.connect(lambda shown: workspace.detail.set_series_visible(key, shown))
         self.remove = self.action(FluentIcon.CLOSE, workspace.tr("Remove comparison model"))
+        retain = self.remove.sizePolicy()
+        retain.setRetainSizeWhenHidden(True)
+        self.remove.setSizePolicy(retain)
         self.remove.clicked.connect(lambda: workspace.remove_comparison(key))
-        policy = self.remove.sizePolicy()
-        policy.setRetainSizeWhenHidden(True)
-        self.remove.setSizePolicy(policy)
 
     def set_contents(self, title, short_title, role, colors, metrics, color):
         self.short_title = short_title
-        self.name.setToolTip(title)
+        tip = f"{title}\n{metrics}" if metrics else title
+        self.setToolTip(tip)
+        self.name.setToolTip(tip)
         self.badge.setText(role)
         foreground, background = colors
-        self.badge.setStyleSheet(f"background: {background}; color: {foreground}; padding: 1px 4px; border-radius: 3px;")
+        self.badge.setStyleSheet(f"background: {background}; color: {foreground}; padding: 1px 7px; border-radius: 5px; font-weight: 600;")
         self.metrics.setToolTip(metrics)
+        self.metrics.setText(metrics)
+        # Keep validation top bar sleek single-line; unverified training RMSE stays in hover tooltip.
+        self.metrics.hide()
         self._fit_labels()
         self.color_button.set_color(color)
         self.color_button.setAccessibleName(f"{title} · {self.color_button.toolTip()}")
@@ -234,13 +644,9 @@ class _ModelCard(QFrame):
 
     def _fit_labels(self):
         font = self.name.fontMetrics()
-        width = self.name.contentsRect().width()
-        title = self.name.toolTip()
-        if font.horizontalAdvance(title) > width:
-            title = self.short_title
+        width = max(40, self.name.contentsRect().width())
+        title = self.short_title or (self.name.toolTip().splitlines()[0] if self.name.toolTip() else "")
         self.name.setText(font.elidedText(title, Qt.TextElideMode.ElideMiddle, width))
-        self.metrics.setText(self.metrics.fontMetrics().elidedText(
-            self.metrics.toolTip(), Qt.TextElideMode.ElideRight, self.metrics.contentsRect().width()))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -278,7 +684,7 @@ class _ModelStrip(QScrollArea):
         content = QWidget()
         self.flow = AdaptiveFlowLayout(content)
         self.flow.setWidgetMaximumWidth(360)
-        self.flow.setContentsMargins(0, 0, 0, 0)
+        self.flow.setContentsMargins(0, 0, 0, 2)
         self.flow.setHorizontalSpacing(8)
         self.flow.setVerticalSpacing(4)
         self.setWidget(content)
@@ -296,7 +702,7 @@ class _ModelStrip(QScrollArea):
         gap = self.flow.horizontalSpacing()
         slots = min(4, len(cards))
         self.flow.setWidgetMinimumWidth(max(readable, (available - (slots - 1) * gap) // slots))
-        two_rows = 2 * max(card.sizeHint().height() for card in cards) + self.flow.verticalSpacing()
+        two_rows = 2 * max(card.sizeHint().height() for card in cards) + self.flow.verticalSpacing() + 2
         if self.flow.heightForWidth(max(available, readable)) > two_rows:
             available -= self.verticalScrollBar().sizeHint().width()
             self.flow.setWidgetMinimumWidth(max(readable, (available - (slots - 1) * gap) // slots))
@@ -305,7 +711,10 @@ class _ModelStrip(QScrollArea):
         self.widget().resize(width, height)
         self.flow.setGeometry(self.widget().rect())
         scrollbar = self.horizontalScrollBar().sizeHint().height() if width > available else 0
-        self.setFixedHeight(min(height, two_rows) + scrollbar)
+        self.setFixedHeight(min(height, two_rows) + scrollbar + 2)
+        self.updateGeometry()
+        if self.parentWidget() is not None and self.parentWidget().layout() is not None:
+            self.parentWidget().layout().activate()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -335,6 +744,17 @@ class ValidationWorkspace(QWidget):
         self._loading_scorecard = False
         self._inspector_user_preference: bool | None = None
         self._syncing_auto_inspector = False
+        self._type_filter_value = "all"
+        self._regressed_only = False
+        self._gallery_group_key: str | None = None
+        self._return_to_gallery: tuple[str | None, int, str] | None = None
+        self._collapsed_topics: set[str] = set()
+        self._nav_row_for_id: dict[str, int] = {}
+        self._item_row_for_id: dict[str, int] = {}
+        self._dense_task = None
+        self._dense_request_id = 0
+        self._dense_cache: dict[tuple, dict] = {}
+        self._dense_eligible_cache: dict[str, tuple[bool, str]] = {}
 
         self._state = ValidationWorkspaceState()
         self._controller = ValidationController(self, self._state, service=service)
@@ -351,6 +771,7 @@ class ValidationWorkspace(QWidget):
         self.detail.response_view_changed = self._update_detail
         self.detail.set_inspector_expanded(False)
         self.detail.inspectorExpandedChanged.connect(self._sync_inspector_toggle)
+        self.detail.runItemRequested.connect(self._run_focused_item)
         self.add_benchmark_menu = RoundMenu(parent=self)
         self.add_benchmark_menu.addAction(self.import_action)
         self.add_benchmark_menu.addAction(self.accuracy_action)
@@ -371,49 +792,106 @@ class ValidationWorkspace(QWidget):
         tools.setContentsMargins(0, 0, 0, 0)
         tools.setSpacing(8)
         self.plot_switches = []
-        for label, icon, check in (
-            (self.detail.tr("Reference"), FluentIcon.VIEW, None),
-            (self.detail.relative_checkbox.text(), None, self.detail.relative_checkbox),
-            (self.detail.offset_checkbox.text(), FluentIcon.ALIGNMENT, self.detail.offset_checkbox),
-            (self.detail.wheel_zoom_checkbox.text(), FluentIcon.ZOOM_IN, self.detail.wheel_zoom_checkbox),
-        ):
+        for idx, (label, short_text, icon, check) in enumerate((
+            (self.detail.tr("Reference"), self.tr("Ref"), FluentIcon.VIEW, None),
+            (self.detail.relative_checkbox.text(), self.tr("Relative"), None, self.detail.relative_checkbox),
+            (self.detail.offset_checkbox.text(), self.tr("Align mean"), FluentIcon.ALIGNMENT, "offset"),
+            (self.detail.wheel_zoom_checkbox.text(), "", FluentIcon.ZOOM_IN, self.detail.wheel_zoom_checkbox),
+        )):
             action = QAction(label, self.chart_tools)
             action.setCheckable(True)
-            action.setToolTip(label if check is None else label + "\n" + check.toolTip())
-            action.setChecked(self.detail.series_visible(None) if check is None else check.isChecked())
-            if icon:
-                action.setIcon(icon.icon())
-            else:
-                action.setIconText("E₀")
-            if check is None:
+            if check == "offset":
+                action.setToolTip(self.detail.offset_checkbox.toolTip())
+                action.setChecked(self.detail.offset_checkbox.isChecked())
+                action.toggled.connect(self._on_offset_switch_toggled)
+                self.detail.offset_checkbox.toggled.connect(lambda _on: self._sync_offset_switch())
+                self.detail.scan_offset_checkbox.toggled.connect(lambda _on: self._sync_offset_switch())
+            elif check is None:
+                action.setToolTip(label)
+                action.setChecked(self.detail.series_visible(None))
                 action.triggered.connect(lambda on: self.detail.set_series_visible(None, on))
                 self.detail.seriesVisibilityChanged.connect(lambda key, on, ref=action: ref.setChecked(on) if key is None else None)
             else:
+                action.setToolTip(label + "\n" + check.toolTip())
+                action.setChecked(check.isChecked())
                 action.toggled.connect(check.setChecked)
                 check.toggled.connect(action.setChecked)
+            if icon:
+                action.setIcon(icon.icon())
+            if short_text:
+                action.setIconText(short_text)
             button = QToolButton(self.chart_tools)
             button.setDefaultAction(action)
             button.setAccessibleName(label)
-            button.setFixedSize(30, 30)
-            button.setIconSize(QSize(16, 16))
-            button.setStyleSheet(f"QToolButton {{ border: 1px solid transparent; border-radius: 5px; font-weight: 600; }}"
-                                 f"QToolButton:checked {{ background: {palette.ACCENT_SOFT}; border-color: {palette.ACCENT}; }}"
-                                 f"QToolButton:hover {{ background: {palette.SURFACE_HOVER}; border-color: {palette.BORDER_STRONG}; }}")
+            if short_text:
+                button.setToolButtonStyle(
+                    Qt.ToolButtonStyle.ToolButtonTextBesideIcon if icon else Qt.ToolButtonStyle.ToolButtonTextOnly
+                )
+                button.setFixedHeight(28)
+                fm = button.fontMetrics()
+                pad = 42 if icon else 22
+                button.setFixedWidth(fm.horizontalAdvance(short_text) + pad)
+            else:
+                button.setFixedSize(28, 28)
+            button.setIconSize(QSize(14, 14))
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setStyleSheet(
+                "QToolButton { background: white; border: 1px solid #DDE3EC; border-radius: 6px; "
+                "color: #334155; font-size: 12px; font-weight: 500; padding: 0 8px; }"
+                "QToolButton:hover { background: #F8FAFC; border-color: #CBD5E1; color: #0F172A; }"
+                f"QToolButton:checked {{ background: #E8F6F4; border: 1px solid {palette.ACCENT}; color: {palette.ACCENT_PRESSED}; font-weight: 600; }}"
+            )
             tools.addWidget(button)
             self.plot_switches.append(button)
-        self.eos_grid_mode = TogglePushButton(self.tr("Residual"), self.chart_tools)
+        toolbar_pill_style = (
+            "QPushButton, QToolButton { background: white; border: 1px solid #DDE3EC; "
+            "border-radius: 6px; color: #334155; font-size: 12px; font-weight: 500; padding: 0 10px; }"
+            "QPushButton:hover, QToolButton:hover { background: #F8FAFC; border-color: #CBD5E1; color: #0F172A; }"
+            f"QPushButton:checked, QToolButton:checked {{ background: #E8F6F4; border: 1px solid {palette.ACCENT}; "
+            f"color: {palette.ACCENT_PRESSED}; font-weight: 600; }}"
+            "QPushButton:disabled, QToolButton:disabled { color: #CBD5E1; background: #F8FAFC; border-color: #EEF2F6; }"
+        )
+        self._soft_toggle_style = toolbar_pill_style
+        self.eos_grid_mode = QPushButton(self.tr("Residual"), self.chart_tools)
+        self.eos_grid_mode.setCheckable(True)
+        self.eos_grid_mode.setFixedHeight(28)
+        self.eos_grid_mode.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.eos_grid_mode.setStyleSheet(toolbar_pill_style)
         self.eos_grid_mode.setToolTip(self.tr("Show residuals instead of energy"))
         self.eos_grid_mode.toggled.connect(self.detail._change_eos_view)
         self.eos_grid_mode.toggled.connect(lambda _: self._present_workspace())
         tools.addWidget(self.eos_grid_mode)
-        self.eos_layout = TogglePushButton(self.tr("Overlay groups"), self.chart_tools)
+        self.dense_curve_button = QPushButton(self.tr("Dense curve"), self.chart_tools)
+        self.dense_curve_button.setCheckable(True)
+        self.dense_curve_button.setFixedHeight(28)
+        self.dense_curve_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.dense_curve_button.setStyleSheet(toolbar_pill_style)
+        self.dense_curve_button.setToolTip(
+            self.tr("Interpolate intermediate structures along this 1D scan and draw smooth model trend lines (display only; metrics stay on DFT points)")
+        )
+        self.dense_curve_button.toggled.connect(self._on_dense_curve_toggled)
+        self.dense_curve_button.hide()
+        tools.addWidget(self.dense_curve_button)
+        self.eos_layout = QPushButton(self.tr("Overlay groups"), self.chart_tools)
+        self.eos_layout.setCheckable(True)
+        self.eos_layout.setFixedHeight(28)
+        self.eos_layout.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.eos_layout.setStyleSheet(toolbar_pill_style)
         self.eos_layout.setToolTip(self.tr("Overlay groups on shared axes"))
         self.eos_layout.toggled.connect(self.detail.set_eos_overlay)
         tools.addWidget(self.eos_layout)
-        self.add_eos_groups = PushButton(FluentIcon.ADD, self.tr("Comparison groups"), self.chart_tools)
+        self.add_eos_groups = QPushButton(FluentIcon.ADD.icon(), self.tr("Comparison groups"), self.chart_tools)
+        self.add_eos_groups.setFixedHeight(28)
+        self.add_eos_groups.setIconSize(QSize(13, 13))
+        self.add_eos_groups.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.add_eos_groups.setStyleSheet(toolbar_pill_style)
         self.add_eos_groups.clicked.connect(self.groups.open_picker)
         tools.addWidget(self.add_eos_groups)
-        self.chart_options = TransparentToolButton(FluentIcon.MORE, self.chart_tools)
+        self.chart_options = QToolButton(self.chart_tools)
+        self.chart_options.setIcon(FluentIcon.MORE.icon())
+        self.chart_options.setFixedSize(28, 28)
+        self.chart_options.setIconSize(QSize(14, 14))
+        self.chart_options.setCursor(Qt.CursorShape.PointingHandCursor)
         self.chart_options.setToolTip(self.tr("Chart options"))
         self.chart_options.setAccessibleName(self.chart_options.toolTip())
         menu = QMenu(self.chart_options)
@@ -421,7 +899,9 @@ class ValidationWorkspace(QWidget):
         self.chart_options.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.add_eos_groups.setToolTip(self.tr("Comparison groups"))
         self.add_eos_groups.setAccessibleName(self.add_eos_groups.toolTip())
-        self.chart_options.setStyleSheet("QToolButton::menu-indicator { image: none; }")
+        self.chart_options.setStyleSheet(
+            toolbar_pill_style + "QToolButton { padding: 0; } QToolButton::menu-indicator { image: none; }"
+        )
         menu.aboutToShow.connect(self._chart_options_menu)
         tools.addWidget(self.chart_options)
         self.chart_tools.hide()
@@ -434,17 +914,19 @@ class ValidationWorkspace(QWidget):
             options.addWidget(widget)
         self.detail.header_layout.addWidget(self.standard_options)
 
+        self.setObjectName("validationWorkspace")
+        self.setStyleSheet("#validationWorkspace { background: #F6F8FB; }")
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
+        root.setContentsMargins(14, 12, 14, 12)
+        root.setSpacing(10)
 
         self.controls_panel = QFrame(self)
         self.controls_panel.setObjectName("validationControls")
         self.controls_panel.setStyleSheet(
-            f"#validationControls {{ background: {palette.SURFACE}; border: 0; border-bottom: 1px solid {palette.BORDER}; }}"
+            f"#validationControls {{ background: white; border: 1px solid {palette.BORDER}; border-radius: 10px; }}"
         )
         controls = QVBoxLayout(self.controls_panel)
-        controls.setContentsMargins(12, 5, 12, 5)
+        controls.setContentsMargins(12, 8, 12, 8)
         controls.setSpacing(0)
         self._model_bar = QHBoxLayout()
         self._model_bar.setSpacing(8)
@@ -452,37 +934,34 @@ class ValidationWorkspace(QWidget):
         root.addWidget(self.controls_panel)
 
         status_row = QHBoxLayout()
-        status_row.setContentsMargins(16, 2, 16, 4)
+        status_row.setContentsMargins(4, 0, 4, 0)
         status_row.addWidget(self.run_summary, 1)
         status_row.addWidget(self.retry_button)
         root.addLayout(status_row)
         self.result_panel.setObjectName("comparisonDetails")
+        self.result_panel.setStyleSheet("#comparisonDetails { background: transparent; border: none; }")
+        self.curves_placeholder.setObjectName("curvesPlaceholder")
+        self.curves_placeholder.setStyleSheet(
+            f"#curvesPlaceholder {{ background: white; border: 1px solid {palette.BORDER}; border-radius: 10px; }}"
+        )
+        self.overview_label.setStyleSheet("color: #334155; font-size: 14px; font-weight: 600;")
+        self.curves_hint.setStyleSheet(f"color: {palette.TEXT_SECONDARY}; font-size: 12px;")
 
         self.sidebar = QFrame(self)
         self.sidebar.setObjectName("validationSidebar")
         self.sidebar.setStyleSheet(
-            f"#validationSidebar {{ background: {palette.SURFACE}; border-right: 1px solid {palette.BORDER}; }}"
+            f"#validationSidebar {{ background: white; border: 1px solid {palette.BORDER}; border-radius: 10px; }}"
         )
         side = QVBoxLayout(self.sidebar)
-        side.setContentsMargins(10, 7, 10, 6)
-        side.setSpacing(5)
+        side.setContentsMargins(8, 9, 8, 9)
+        side.setSpacing(6)
 
         side_header = QHBoxLayout()
+        side_header.setContentsMargins(2, 0, 0, 0)
         side_header.setSpacing(2)
-        side_title = CaptionLabel(self.tr("Validation suites"), self.sidebar)
-        side_title.setStyleSheet(f"color: {palette.TEXT_SECONDARY}; font-weight: bold;")
+        side_title = BodyLabel(self.tr("Validation suites"), self.sidebar)
+        side_title.setStyleSheet(f"color: {palette.TEXT_PRIMARY}; font-size: 13px; font-weight: 650;")
         side_header.addWidget(side_title, 1)
-        self.sidebar_add_button = TransparentToolButton(FluentIcon.ADD, self.sidebar)
-        self.sidebar_add_button.setFixedSize(24, 24)
-        self.sidebar_add_button.setIconSize(QSize(13, 13))
-        self.sidebar_add_button.setToolTip(self.tr("Add benchmark / diagnostic"))
-        self.sidebar_add_button.setAccessibleName(self.tr("Add benchmark / diagnostic"))
-        self.sidebar_add_button.clicked.connect(
-            lambda: self.add_benchmark_menu.exec(
-                self.sidebar_add_button.mapToGlobal(self.sidebar_add_button.rect().bottomLeft())
-            )
-        )
-        side_header.addWidget(self.sidebar_add_button)
         self.new_suite_button = QPushButton(FluentIcon.ADD.icon(), self.tr("New suite"), self.sidebar)
         self.new_suite_button.clicked.connect(self.create_suite)
         side_header.addWidget(self.new_suite_button)
@@ -504,11 +983,79 @@ class ValidationWorkspace(QWidget):
             f"QPushButton:checked {{ background: {palette.ACCENT_PRESSED}; color: white; }}"
         )
         side.addWidget(self.topic_chips)
+        search_row = QHBoxLayout()
+        search_row.setContentsMargins(0, 0, 0, 0)
+        search_row.setSpacing(6)
         self.sidebar_search = SearchLineEdit(self.sidebar)
         self.sidebar_search.setFixedHeight(29)
-        self.sidebar_search.setPlaceholderText(self.tr("Search items, topics or protocols…"))
+        self.sidebar_search.setPlaceholderText(self.tr("Search validation items…"))
         self.sidebar_search.textChanged.connect(self._on_sidebar_search)
-        side.addWidget(self.sidebar_search)
+        search_row.addWidget(self.sidebar_search, 1)
+        self.type_filter = ComboBox(self.sidebar)
+        self.type_filter.setFixedHeight(29)
+        self.type_filter.setToolTip(self.tr("Filter by chart type"))
+        for label, key in (
+            ("All types", "all"),
+            ("Accuracy", "accuracy"),
+            ("EOS", "eos"),
+            ("Curve", "curve"),
+            ("States", "states"),
+            ("Diagnostic", "diagnostic"),
+        ):
+            self.type_filter.addItem(self.tr(label), userData=key)
+        # Ensure widest label + dropdown arrow never clips while staying compact in narrow sidebar
+        fm = self.type_filter.fontMetrics()
+        widest = max(fm.horizontalAdvance(self.type_filter.itemText(i)) for i in range(self.type_filter.count()))
+        self.type_filter.setFixedWidth(max(84, min(98, widest + 30)))
+        self.type_filter.currentIndexChanged.connect(self._on_type_filter_changed)
+        search_row.addWidget(self.type_filter)
+        side.addLayout(search_row)
+
+        self.sidebar_selection_bar = QFrame(self.sidebar)
+        self.sidebar_selection_bar.setObjectName("sidebarSelectionBar")
+        self.sidebar_selection_bar.setStyleSheet(
+            "#sidebarSelectionBar { background: transparent; border: none; border-bottom: 1px solid #EEF2F6; }"
+        )
+        sel_row = QHBoxLayout(self.sidebar_selection_bar)
+        sel_row.setContentsMargins(2, 0, 2, 4)
+        sel_row.setSpacing(6)
+        self.select_all_button = _FluentTriCheckButton(self.tr("Select all"), self.sidebar_selection_bar)
+        self.select_all_button.setToolTip(self.tr("Click to check or uncheck all visible items"))
+        self.select_all_button.clicked.connect(self._toggle_visible_checks)
+        sel_row.addWidget(self.select_all_button)
+        self.clear_checks_button = QPushButton(self.tr("Clear"), self.sidebar_selection_bar)
+        self.clear_checks_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.clear_checks_button.setFixedHeight(20)
+        self.clear_checks_button.setStyleSheet(
+            "QPushButton { background: transparent; border: none; color: #94A3B8; font-size: 11px; padding: 0 3px; }"
+            f"QPushButton:hover {{ color: {palette.ACCENT_PRESSED}; }}"
+        )
+        self.clear_checks_button.clicked.connect(self.clear_checks)
+        self.clear_checks_button.hide()
+        sel_row.addWidget(self.clear_checks_button)
+        sel_row.addStretch(1)
+        self.check_unrun_button = QPushButton(self.sidebar_selection_bar)
+        self.check_unrun_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.check_unrun_button.setFixedHeight(20)
+        self.check_unrun_button.setStyleSheet(
+            f"QPushButton {{ background: #EFFAF8; border: none; border-radius: 4px; "
+            f"color: {palette.ACCENT_PRESSED}; font-size: 11px; font-weight: 600; padding: 0 6px; }}"
+            "QPushButton:hover { background: #D8F3EF; }"
+        )
+        self.check_unrun_button.setToolTip(
+            self.tr("Select visible items that have not been run or failed for active models")
+        )
+        self.check_unrun_button.clicked.connect(self.check_unrun_visible)
+        self.check_unrun_button.hide()
+        sel_row.addWidget(self.check_unrun_button)
+        self.collapse_all_button = TransparentToolButton(FluentIcon.UP, self.sidebar_selection_bar)
+        self.collapse_all_button.setFixedSize(22, 22)
+        self.collapse_all_button.setIconSize(QSize(11, 11))
+        self.collapse_all_button.setToolTip(self.tr("Collapse all groups"))
+        self.collapse_all_button.clicked.connect(self._toggle_collapse_all_groups)
+        self.collapse_all_button.hide()
+        sel_row.addWidget(self.collapse_all_button)
+        side.addWidget(self.sidebar_selection_bar)
 
         self.sidebar_item_list = ComparisonTable(self.sidebar)
         self.sidebar_item_list.setColumnCount(2)
@@ -517,10 +1064,17 @@ class ValidationWorkspace(QWidget):
         self.sidebar_item_list.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.sidebar_item_list.horizontalHeader().hide()
         self.sidebar_item_list.setAlternatingRowColors(False)
-        self.sidebar_item_list.horizontalHeader().setMinimumSectionSize(26)
-        self.sidebar_item_list.setColumnWidth(1, 33)
-        self.sidebar_item_list.verticalHeader().setDefaultSectionSize(59)
-        self.sidebar_item_list.setStyleSheet(f"QTableView {{ background: {palette.SURFACE}; border: none; }}")
+        self.sidebar_item_list.setMouseTracking(True)
+        self.sidebar_item_list.horizontalHeader().setMinimumSectionSize(24)
+        self.sidebar_item_list.setColumnWidth(1, 30)
+        self.sidebar_item_list.verticalHeader().setDefaultSectionSize(38)
+        self.sidebar_item_list.setStyleSheet(
+            f"QTableView {{ background: {palette.SURFACE}; border: none; outline: none; "
+            f"selection-background-color: transparent; selection-color: transparent; }}"
+            f"QTableView::item, QTableView::item:selected, QTableView::item:hover {{"
+            f" background: transparent; border: none; outline: none;"
+            f"}}"
+        )
         delegate = _SuiteItemDelegate(self.sidebar_item_list)
         for column in (0, 1):
             self.sidebar_item_list.setItemDelegateForColumn(column, delegate)
@@ -529,16 +1083,53 @@ class ValidationWorkspace(QWidget):
         self.sidebar_item_list.setSelectionBehavior(TableWidget.SelectionBehavior.SelectRows)
         self.sidebar_item_list.setSelectionMode(TableWidget.SelectionMode.SingleSelection)
         self.sidebar_item_list.currentCellChanged.connect(self._navigate_item)
-        self.sidebar_item_list.cellClicked.connect(
-            lambda row, col: self._navigate_item(row, col) if self.pages.currentWidget() is not self.result_page else None)
-        self.sidebar_item_list.cellDoubleClicked.connect(self._run_item_missing)
+        self.sidebar_item_list.cellClicked.connect(self._on_sidebar_cell_clicked)
+        self.sidebar_item_list.groupRowAction.connect(self._on_sidebar_group_action)
         self.sidebar_item_list.itemChanged.connect(self._navigator_checked)
         side.addWidget(self.sidebar_item_list, 1)
 
-        self.empty_items = CaptionLabel(self.sidebar)
+        self.empty_items_box = QWidget(self.sidebar)
+        empty_items_layout = QVBoxLayout(self.empty_items_box)
+        empty_items_layout.setContentsMargins(8, 20, 8, 8)
+        empty_items_layout.setSpacing(8)
+        self.empty_items = CaptionLabel(self.empty_items_box)
         self.empty_items.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
-        self.empty_items.setStyleSheet(f"color: {palette.TEXT_SECONDARY}; padding-top: 16px;")
-        side.addWidget(self.empty_items, 1)
+        self.empty_items.setStyleSheet(f"color: {palette.TEXT_SECONDARY};")
+        empty_items_layout.addWidget(self.empty_items)
+        self.clear_filters_button = PushButton(self.tr("Clear filters"), self.empty_items_box)
+        self.clear_filters_button.setFixedHeight(28)
+        self.clear_filters_button.clicked.connect(self._clear_sidebar_filters)
+        self.clear_filters_button.hide()
+        empty_items_layout.addWidget(self.clear_filters_button, 0, Qt.AlignmentFlag.AlignHCenter)
+        empty_items_layout.addStretch(1)
+        side.addWidget(self.empty_items_box, 1)
+
+        sidebar_footer_sep = QFrame(self.sidebar)
+        sidebar_footer_sep.setFrameShape(QFrame.Shape.HLine)
+        sidebar_footer_sep.setFixedHeight(1)
+        sidebar_footer_sep.setStyleSheet("background: #EEF2F6; border: none;")
+        side.addWidget(sidebar_footer_sep)
+        self.sidebar_add_button = QPushButton(
+            FluentIcon.ADD.icon(color=palette.ACCENT_PRESSED),
+            self.tr("Add validation item"),
+            self.sidebar,
+        )
+        self.sidebar_add_button.setFixedHeight(30)
+        self.sidebar_add_button.setIconSize(QSize(13, 13))
+        self.sidebar_add_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sidebar_add_button.setStyleSheet(
+            "QPushButton { background: white; border: 1px solid #DDE3EC; border-radius: 6px; "
+            "color: #1E293B; font-size: 12px; font-weight: 500; padding: 0 10px; }"
+            f"QPushButton:hover {{ background: #F0FDFA; border-color: {palette.ACCENT}; color: {palette.ACCENT_PRESSED}; }}"
+        )
+        self.sidebar_add_button.setToolTip(self.tr("Add benchmark / diagnostic"))
+        self.sidebar_add_button.setAccessibleName(self.tr("Add benchmark / diagnostic"))
+        self.sidebar_add_button.clicked.connect(
+            lambda: self.add_benchmark_menu.exec(
+                self.sidebar_add_button.mapToGlobal(self.sidebar_add_button.rect().topLeft())
+            )
+        )
+        side.addWidget(self.sidebar_add_button)
 
         self.new_topic_button = PushButton(self.tr("New topic"), self.sidebar)
         self.new_topic_button.clicked.connect(self.create_topic)
@@ -556,6 +1147,8 @@ class ValidationWorkspace(QWidget):
         self.topic_actions = []
         for label, callback in (("Rename topic…", self.rename_topic), ("Remove topic", self.remove_topic)):
             self.topic_actions.append(self.suite_tools.addAction(self.tr(label), callback))
+        self.manage_topics_menu = self.suite_tools.addMenu(self.tr("Manage topics"))
+        self.manage_topics_menu.aboutToShow.connect(self._populate_manage_topics_menu)
         suite_tools_button = QPushButton(FluentIcon.FOLDER.icon(), self.tr("Organize"), self.sidebar)
         for button in (self.new_suite_button, suite_tools_button):
             button.setFixedHeight(24)
@@ -573,25 +1166,66 @@ class ValidationWorkspace(QWidget):
         self.main_panel = main
         body = QVBoxLayout(main)
         body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(0)
+        body.setSpacing(6)
 
         top_bar = QHBoxLayout()
         top_bar.setSpacing(8)
-        top_bar.setContentsMargins(4, 2, 4, 2)
+        top_bar.setContentsMargins(0, 0, 0, 0)
+        self.sidebar_toggle = QToolButton(main)
+        self.sidebar_toggle.setIcon(FluentIcon.MENU.icon(color=palette.TEXT_PRIMARY))
+        self.sidebar_toggle.setIconSize(QSize(14, 14))
+        self.sidebar_toggle.setCheckable(True)
+        self.sidebar_toggle.setFixedSize(28, 28)
+        self.sidebar_toggle.setChecked(True)
+        self.sidebar_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sidebar_toggle.setStyleSheet(
+            "QToolButton { background: white; border: 1px solid #DDE3EC; border-radius: 6px; }"
+            "QToolButton:hover { background: #F8FAFC; border-color: #CBD5E1; }"
+            "QToolButton:checked { background: #EEF2F6; border-color: #CBD5E1; }"
+        )
+        self.sidebar_toggle.setToolTip(self.tr("Show or hide suite sidebar"))
+        self.sidebar_toggle.setAccessibleName(self.tr("Show or hide suite sidebar"))
+        self.sidebar_toggle.toggled.connect(self._toggle_sidebar)
+        top_bar.addWidget(self.sidebar_toggle)
         self.view_picker = SegmentedWidget(main)
         self.compact_view_picker = ComboBox(main)
         self.compact_view_picker.setAccessibleName(self.tr("Results"))
-        for label, key in (("Validation curve", "result"), ("Overview", "items"), ("Suite plots", "gallery")):
-            self.view_picker.addItem(key, self.tr(label), lambda checked=False, page=key: self.show_page(page))
+        for label, key in (("Overview", "items"), ("Gallery", "gallery"), ("Item details", "result")):
+            self.view_picker.addItem(
+                key,
+                self.tr(label),
+                lambda checked=False, page=key: self._on_view_picker_selected(page),
+            )
             self.compact_view_picker.addItem(self.tr(label), userData=key)
-        self.compact_view_picker.activated.connect(lambda i: self.show_page(self.compact_view_picker.itemData(i)))
+        self.compact_view_picker.activated.connect(
+            lambda i: self._on_view_picker_selected(self.compact_view_picker.itemData(i))
+        )
         top_bar.addWidget(self.view_picker)
         top_bar.addWidget(self.compact_view_picker)
+        self.back_to_gallery_button = QPushButton(
+            FluentIcon.LEFT_ARROW.icon(), self.tr("Back to gallery"), main
+        )
+        self.back_to_gallery_button.setFixedHeight(28)
+        self.back_to_gallery_button.setIconSize(QSize(13, 13))
+        self.back_to_gallery_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.back_to_gallery_button.setStyleSheet(self._soft_toggle_style)
+        self.back_to_gallery_button.setToolTip(self.tr("Return to previous gallery view (Esc)"))
+        self.back_to_gallery_button.clicked.connect(self._return_from_detail_to_gallery)
+        self.back_to_gallery_button.hide()
+        top_bar.addWidget(self.back_to_gallery_button)
+        self._esc_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+        self._esc_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._esc_shortcut.activated.connect(self._on_escape_pressed)
         top_bar.addStretch()
         top_bar.addWidget(self.chart_tools)
-        self.inspector_toggle = TogglePushButton(
-            FluentIcon.INFO, self.tr("Metrics & verdict"), main
+        self.inspector_toggle = QPushButton(
+            FluentIcon.INFO.icon(), self.tr("Metrics & verdict"), main
         )
+        self.inspector_toggle.setCheckable(True)
+        self.inspector_toggle.setFixedHeight(28)
+        self.inspector_toggle.setIconSize(QSize(14, 14))
+        self.inspector_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.inspector_toggle.setStyleSheet(self._soft_toggle_style)
         self.inspector_toggle.setToolTip(
             self.tr("Show or hide the quantitative metrics & verdict inspector")
         )
@@ -608,6 +1242,8 @@ class ValidationWorkspace(QWidget):
         body.addWidget(self.pages, 1)
         self.page_widgets = {}
         self.item_table = ComparisonTable(self)
+        self.item_table.setHorizontalHeader(_OverviewHeaderView(self.item_table))
+        self._overview_check_delegate = _OverviewCheckDelegate(self.item_table)
         self.item_table.setColumnCount(7)
         self.item_table.setHorizontalHeaderLabels(
             [
@@ -629,6 +1265,7 @@ class ValidationWorkspace(QWidget):
         self.item_table.itemChanged.connect(self._item_checked)
         self.item_table.cellActivated.connect(self._compare_cell)
         self.item_table.itemSelectionChanged.connect(self._management_state)
+        self.item_table.horizontalHeader().sectionClicked.connect(self._on_overview_header_clicked)
         matrix_card = QFrame(self)
         matrix_card.setObjectName("validationMatrix")
         matrix_card.setStyleSheet(f"#validationMatrix {{background: {palette.SURFACE}; border: 1px solid {palette.BORDER}; border-radius: 10px;}}")
@@ -640,7 +1277,25 @@ class ValidationWorkspace(QWidget):
         font.setBold(True)
         self.matrix_title.setFont(font)
         matrix_header = QHBoxLayout()
-        matrix_header.addWidget(self.matrix_title, 1)
+        matrix_header.setSpacing(10)
+        matrix_header.addWidget(self.matrix_title)
+
+        self.verdict_strip = QFrame(matrix_card)
+        self.verdict_strip.setObjectName("overviewVerdictStrip")
+        self.verdict_strip.setStyleSheet("#overviewVerdictStrip { background: transparent; border: none; }")
+        verdict_row = QHBoxLayout(self.verdict_strip)
+        verdict_row.setContentsMargins(0, 0, 0, 0)
+        verdict_row.setSpacing(6)
+        self._overview_verdict_pills = self._create_verdict_pills(self.verdict_strip, verdict_row)
+        self.verdict_eval_pill = self._overview_verdict_pills["eval"]
+        self.verdict_better_pill = self._overview_verdict_pills["better"]
+        self.verdict_worse_pill = self._overview_verdict_pills["worse"]
+        self.verdict_same_pill = self._overview_verdict_pills["same"]
+        self.verdict_pending_pill = self._overview_verdict_pills["pending"]
+        self.verdict_strip.hide()
+        matrix_header.addWidget(self.verdict_strip)
+        matrix_header.addStretch(1)
+
         self.table_metric = ComboBox(matrix_card)
         self.table_metric.setAccessibleName(self.tr("Comparison metric"))
         self.table_metric.currentIndexChanged.connect(self._render_workspace)
@@ -655,6 +1310,7 @@ class ValidationWorkspace(QWidget):
         self.add_benchmark_button.setAccessibleName(self.tr("Add benchmark / diagnostic"))
         matrix_header.addWidget(self.add_benchmark_button)
         matrix_layout.addLayout(matrix_header)
+
         matrix_layout.addWidget(self.item_table, 1)
 
         self.empty_suite_panel = QWidget(matrix_card)
@@ -670,8 +1326,8 @@ class ValidationWorkspace(QWidget):
         empty_layout.addWidget(empty_title)
         empty_subtitle = CaptionLabel(
             self.tr(
-                "Import a reference dataset, compare labelled E/F/V/MF errors, "
-                "create a reference-free diagnostic, or import a sharing package to get started."
+                "Drop EXTXYZ files (.xyz / .extxyz) or folders directly onto this window — validation types are detected automatically — "
+                "or choose an action below."
             ),
             self.empty_suite_panel,
         )
@@ -720,17 +1376,71 @@ class ValidationWorkspace(QWidget):
         self.detail_scroll = QScrollArea(self)
         self.detail_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.detail_scroll.setWidgetResizable(True)
+        self.detail_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self.detail_scroll.viewport().setAutoFillBackground(False)
         self.detail_scroll.setWidget(self.result_panel)
         self.result_page = self.detail_scroll
-        self.gallery = ValidationGallery(self._plot_thumbnail, main)
-        self.gallery.itemOpened.connect(self.open_item)
+        self.gallery_page = QFrame(main)
+        self.gallery_page.setObjectName("validationGalleryCard")
+        self.gallery_page.setMinimumWidth(0)
+        self.gallery_page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.gallery_page.setStyleSheet(
+            f"#validationGalleryCard {{ background: {palette.SURFACE}; border: 1px solid {palette.BORDER}; border-radius: 10px; }}"
+        )
+        gallery_layout = QVBoxLayout(self.gallery_page)
+        gallery_layout.setContentsMargins(12, 9, 12, 8)
+        gallery_layout.setSpacing(6)
+        gallery_header = QHBoxLayout()
+        gallery_header.setSpacing(10)
+        self.gallery_title = BodyLabel(self.gallery_page)
+        self.gallery_title.setMinimumWidth(0)
+        gfont = self.gallery_title.font()
+        gfont.setPixelSize(13)
+        gfont.setBold(True)
+        self.gallery_title.setFont(gfont)
+        gallery_header.addWidget(self.gallery_title)
+        self.gallery_verdict_strip = QFrame(self.gallery_page)
+        self.gallery_verdict_strip.setObjectName("galleryVerdictStrip")
+        self.gallery_verdict_strip.setStyleSheet("#galleryVerdictStrip { background: transparent; border: none; }")
+        gverdict_row = QHBoxLayout(self.gallery_verdict_strip)
+        gverdict_row.setContentsMargins(0, 0, 0, 0)
+        gverdict_row.setSpacing(6)
+        self._gallery_verdict_pills = self._create_verdict_pills(self.gallery_verdict_strip, gverdict_row)
+        self.gallery_verdict_strip.hide()
+        gallery_header.addWidget(self.gallery_verdict_strip)
+        gallery_header.addStretch(1)
+        self.gallery_hint = CaptionLabel(self.tr("Click any plot for interactive details"), self.gallery_page)
+        self.gallery_hint.setMinimumWidth(0)
+        self.gallery_hint.setStyleSheet("color: #94A3B8; font-size: 11px;")
+        gallery_header.addWidget(self.gallery_hint)
+        self.gallery_show_all_button = QPushButton(self.tr("Show all"), self.gallery_page)
+        self.gallery_show_all_button.setFixedHeight(26)
+        self.gallery_show_all_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.gallery_show_all_button.setStyleSheet(self._soft_toggle_style)
+        self.gallery_show_all_button.clicked.connect(self.clear_gallery_group)
+        self.gallery_show_all_button.hide()
+        gallery_header.addWidget(self.gallery_show_all_button)
+        gallery_layout.addLayout(gallery_header)
+        self.gallery = ValidationGallery(self._plot_thumbnail, self.gallery_page)
+        self.gallery.itemOpened.connect(self._open_item_from_gallery)
+        gallery_layout.addWidget(self.gallery, 1)
         self._thumbnail_renderer = None
-        for key, widget in (("result", self.result_page), ("items", matrix_card), ("gallery", self.gallery)):
+        for key, widget in (("result", self.result_page), ("items", matrix_card), ("gallery", self.gallery_page)):
             self.page_widgets[key] = widget
             self.pages.addWidget(widget)
         self.item_table.setAlternatingRowColors(False)
+        self.item_table.setShowGrid(False)
         self.item_table.verticalHeader().hide()
-        self.item_table.verticalHeader().setDefaultSectionSize(36)
+        self.item_table.verticalHeader().setDefaultSectionSize(38)
+        self.item_table.horizontalHeader().setFixedHeight(34)
+        self.item_table.setStyleSheet(
+            "QTableView { background: white; border: none; outline: none; font-size: 12.5px; "
+            "selection-background-color: #F0FDFA; selection-color: #0F172A; }"
+            "QTableView::item { border-bottom: 1px solid #F1F5F9; padding: 0 8px; }"
+            "QTableView::item:hover { background: #F8FAFC; }"
+            "QHeaderView::section { background: #F8FAFC; color: #475569; font-size: 12px; font-weight: 600; "
+            "border: none; border-bottom: 1px solid #E2E8F0; padding: 0 8px; }"
+        )
 
         self.manage_actions = {}
         for label, method in [
@@ -752,7 +1462,8 @@ class ValidationWorkspace(QWidget):
 
         self.workspace_split = QSplitter(Qt.Orientation.Horizontal, self)
         self.workspace_split.setChildrenCollapsible(False)
-        self.workspace_split.setHandleWidth(5)
+        self.workspace_split.setHandleWidth(8)
+        self.workspace_split.setStyleSheet("QSplitter::handle { background: transparent; }")
         self.workspace_split.addWidget(self.sidebar)
         self.workspace_split.addWidget(main)
         self.workspace_split.setStretchFactor(1, 1)
@@ -766,18 +1477,23 @@ class ValidationWorkspace(QWidget):
         self._card_state = None
         self.card_scroll = _ModelStrip(self.controls_panel)
         self.detail.seriesVisibilityChanged.connect(self._sync_card_visibility)
-        self.edit_models = PushButton("+  " + self.tr("Add models"), self.controls_panel)
+        self.edit_models = QPushButton("+  " + self.tr("Add models"), self.controls_panel)
         self.edit_models.setAccessibleName(self.tr("Manage comparison models"))
         self.edit_models.setToolTip(self.tr("Manage comparison models"))
-        self.edit_models.setMinimumHeight(30)
-        self.edit_models.setStyleSheet(f"PushButton {{ color: {palette.ACCENT_PRESSED}; border: 1px dashed {palette.ACCENT}; border-radius: 6px; padding: 3px 9px; background: {palette.ACCENT_SOFT}; }}")
+        self.edit_models.setFixedHeight(34)
+        self.edit_models.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.edit_models.setStyleSheet(
+            f"QPushButton {{ color: {palette.ACCENT_PRESSED}; border: 1px dashed {palette.ACCENT}; "
+            f"border-radius: 8px; padding: 0 11px; background: #F0FDFA; font-size: 12.5px; font-weight: 600; }}"
+            f"QPushButton:hover {{ background: #CCFBF1; border-color: {palette.ACCENT_PRESSED}; }}"
+        )
         self.edit_models.clicked.connect(self._open_role_dialog)
         self._model_bar.addWidget(self.card_scroll, 1)
         self._model_bar.addWidget(self.edit_models)
         self._model_bar.addWidget(self.run_selected_button)
         self.sidebar.setMinimumWidth(212)
-        self.sidebar.setMaximumWidth(420)
-        self.workspace_split.setSizes([304, 960])
+        self.sidebar.setMaximumWidth(360)
+        self.workspace_split.setSizes([248, 1020])
         self.setMinimumWidth(500)
         self._sync_curve_visibility()
         self._workspace_ready = True
@@ -1006,11 +1722,38 @@ class ValidationWorkspace(QWidget):
     def import_validation_package(self) -> None:
         self._controller.import_validation_package()
 
-    def import_reference_batch(self, *, folder: bool = False):
-        return self._controller.import_reference_batch(folder=folder)
+    def import_reference_batch(self, *, folder: bool = False, paths: list[str] | None = None):
+        return self._controller.import_reference_batch(folder=folder, paths=paths)
 
-    def import_benchmark(self, *, accuracy: bool = False) -> list[dict] | None:
-        return self._controller.import_benchmark(accuracy=accuracy)
+    def import_benchmark(
+        self, *, accuracy: bool = False, initial_path: str | Path | None = None
+    ) -> list[dict] | None:
+        return self._controller.import_benchmark(accuracy=accuracy, initial_path=initial_path)
+
+    def import_dropped_references(self, paths: list[str], from_folder: bool = False) -> None:
+        """Route dropped EXTXYZ files/folders to single-file auto-detect or batch import."""
+        if not paths or self._run_task is not None:
+            return
+        if len(paths) == 1 and not from_folder:
+            self.import_benchmark(initial_path=paths[0])
+        else:
+            self.import_reference_batch(folder=from_folder, paths=paths)
+
+    def _run_focused_item(self, set_id: str) -> None:
+        if self._run_task is not None:
+            return
+        benchmark = next((i for i in self._items if i["id"] == set_id), None)
+        if benchmark is None:
+            return
+        models = self.selected_model_ids() or self.comparison_curve_ids()
+        if not models:
+            self._open_role_dialog()
+            return
+        jobs = self._pending_jobs_for([benchmark])
+        if not jobs:
+            jobs = self.run_jobs(model_ids=models, benchmarks=[benchmark])
+        if jobs:
+            self._run_validation(jobs=jobs)
 
     def run_jobs(self, model_id=None, *, model_ids=None, benchmarks=None):
         return self._controller.run_jobs(model_id, model_ids=model_ids, benchmarks=benchmarks)
@@ -1093,6 +1836,12 @@ class ValidationWorkspace(QWidget):
             card.hide()
             card.deleteLater()
         self._card_context = context
+        # Only prefix project name in capsules when two active models share the same name across projects.
+        name_counts: dict[str, int] = {}
+        for k in keys:
+            r = self.model.row(self.model.row_of_model(k))
+            if r is not None:
+                name_counts[r["name"]] = name_counts.get(r["name"], 0) + 1
         for key in keys:
             row = self.model.row(self.model.row_of_model(key))
             if row is None:
@@ -1113,7 +1862,7 @@ class ValidationWorkspace(QWidget):
                 self.cards[key] = card
                 self.card_scroll.flow.addWidget(card)
             card = self.cards[key]
-            short_title = row["name"] if row["project_name"] == self.suite_combo.currentText() else title
+            short_title = title if name_counts.get(row["name"], 0) > 1 else row["name"]
             card.set_contents(title, short_title, role, colors, self._card_metrics(row), self.detail._series_pen(key).color())
             pin_color = QColor(Qt.GlobalColor.white) if is_base else palette.TEXT_SECONDARY
             card.pin.setIcon(FluentIcon.PIN.colored(pin_color, pin_color))
@@ -1122,6 +1871,7 @@ class ValidationWorkspace(QWidget):
             card.pin.setAccessibleName(label)
             card.pin.setToolTip(self.tr("Save to a project to use as baseline") if row["temporary"] else label)
             card.pin.setEnabled(is_base or (not row["temporary"] and self.current_suite_id() is not None and self._run_task is None))
+            card.save_temp.setVisible(bool(row["temporary"]) and self._run_task is None)
             card.show_visibility(self.detail.series_visible(key))
             card.remove.setVisible(not is_current and not is_base)
             card.show()
@@ -1201,6 +1951,7 @@ class ValidationWorkspace(QWidget):
             self.cards[key].color_button.set_color(color)
         if self.role_dialog is not None and key in self.role_dialog.color_buttons:
             self.role_dialog.color_buttons[key].set_color(color)
+        self._sync_overview_header_dots()
         self._reload_gallery()
 
     def is_suite_loaded(self, suite_id):
@@ -1309,7 +2060,12 @@ class ValidationWorkspace(QWidget):
             self._sync_role_dialog()
             return
         if key == current and role != "current":
-            current = None
+            # When pinning the current model as baseline while a baseline already exists,
+            # swap current <-> baseline instead of leaving the workspace with no current model.
+            if role == "baseline" and base is not None and base != key:
+                current = base
+            else:
+                current = None
         if role == "baseline":
             if self._run_task or self.current_suite_id() is None or row["temporary"]:
                 self._sync_role_dialog()
@@ -1374,7 +2130,7 @@ class ValidationWorkspace(QWidget):
             if value is not None:
                 values.append(f"{symbol} {value:.3g} {unit}")
         if not values:
-            return self.tr("No recorded RMSE")
+            return ""
         source = self.service().imported_accuracy(row["model_id"])
         group = source.get("group")
         reported = source.get("metrics", {})
@@ -1428,27 +2184,315 @@ class ValidationWorkspace(QWidget):
         self.cta_new_diagnostic.setEnabled(self.diagnostic_action.isEnabled())
         self.cta_import_package.setEnabled(self.import_package_action.isEnabled())
 
+    def _toggle_sidebar(self, visible: bool) -> None:
+        self.sidebar.setVisible(bool(visible))
+        self.add_benchmark_button.setVisible(not bool(visible))
+        self._present_workspace()
+
+    def _on_type_filter_changed(self, _index: int) -> None:
+        self._type_filter_value = self.type_filter.currentData() or "all"
+        self._refresh_filtered_items()
+
+    def _create_verdict_pills(self, parent: QWidget, layout: QHBoxLayout) -> dict[str, QWidget]:
+        pills: dict[str, QWidget] = {}
+        for key in ("eval", "better", "worse", "same", "missing_base", "failed", "pending", "diag_fail"):
+            if key == "worse":
+                btn = QPushButton(parent)
+                btn.setCheckable(True)
+                btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn.setToolTip(self.tr("Click to filter only regressed items"))
+                btn.clicked.connect(self._toggle_regressed_filter)
+                widget: QWidget = btn
+            else:
+                widget = CaptionLabel(parent)
+            widget.hide()
+            layout.addWidget(widget)
+            pills[key] = widget
+        return pills
+
+    def _toggle_regressed_filter(self, checked: bool) -> None:
+        self._regressed_only = bool(checked)
+        self._refresh_filtered_items()
+
+    def _clear_sidebar_filters(self) -> None:
+        self._regressed_only = False
+        self._type_filter_value = "all"
+        with QSignalBlocker(self.type_filter):
+            self.type_filter.setCurrentIndex(0)
+        self.sidebar_search.clear()
+        self._search_filter = ""
+        self._refresh_filtered_items()
+
+    def _populate_manage_topics_menu(self) -> None:
+        self.manage_topics_menu.clear()
+        saved = (self.current_suite_id() or 0) > 0
+        idle = self._run_task is None
+        if not self._topics:
+            empty = self.manage_topics_menu.addAction(self.tr("No topics yet"))
+            empty.setEnabled(False)
+            return
+        for topic in self._topics:
+            sub = self.manage_topics_menu.addMenu(topic["name"])
+            rename_act = sub.addAction(
+                self.tr("Rename topic…"),
+                lambda tk=topic["id"]: self._rename_topic_by_id(tk),
+            )
+            remove_act = sub.addAction(
+                self.tr("Remove topic"),
+                lambda tk=topic["id"]: self._remove_topic_by_id(tk),
+            )
+            rename_act.setEnabled(idle and saved)
+            remove_act.setEnabled(idle and saved)
+
+    def _on_view_picker_selected(self, page: str) -> None:
+        if page == "gallery":
+            self._gallery_group_key = None
+        if page != "result":
+            self._return_to_gallery = None
+        self.show_page(page)
+
+    def _on_sidebar_group_action(self, row: int, action: str) -> None:
+        if self._rendering or row < 0:
+            return
+        hdr = self.sidebar_item_list.item(row, 0)
+        gcheck = self.sidebar_item_list.item(row, 1)
+        if hdr is None:
+            return
+        meta = hdr.data(Qt.ItemDataRole.UserRole + 2)
+        if not (isinstance(meta, tuple) and len(meta) >= 5 and meta[0] == "group"):
+            return
+        gkey = meta[1]
+        if action == "toggle_collapse":
+            if gkey in self._collapsed_topics:
+                self._collapsed_topics.discard(gkey)
+            else:
+                self._collapsed_topics.add(gkey)
+            self._render_workspace()
+        elif action == "toggle_check":
+            gmeta = gcheck.data(Qt.ItemDataRole.UserRole + 3) if gcheck is not None else None
+            member_ids = list(gmeta[2]) if isinstance(gmeta, tuple) and len(gmeta) >= 3 else []
+            if member_ids:
+                all_checked = all(sid in self.checked_ids for sid in member_ids)
+                self._check_group(member_ids, not all_checked)
+        elif action == "open_group":
+            self.open_group_gallery(gkey)
+
+    def open_group_gallery(self, gkey: str) -> None:
+        self._gallery_group_key = gkey
+        self._return_to_gallery = None
+        self.show_page("gallery", defer_curves=False)
+        self.sidebar_item_list.viewport().update()
+        self._management_state()
+
+    def clear_gallery_group(self) -> None:
+        self._gallery_group_key = None
+        self.sidebar_item_list.setProperty("activeGalleryGroupKey", None)
+        self.sidebar_item_list.viewport().update()
+        self._show_gallery()
+        self._management_state()
+
+    def _open_item_from_gallery(self, set_id: str) -> None:
+        scroll_val = self.gallery.verticalScrollBar().value()
+        self._return_to_gallery = (self._gallery_group_key, scroll_val, set_id)
+        self.open_item(set_id, preserve_return=True)
+
+    def _return_from_detail_to_gallery(self) -> None:
+        if self._return_to_gallery is None:
+            return
+        gkey, scroll_val, _set_id = self._return_to_gallery
+        self._return_to_gallery = None
+        self._gallery_group_key = gkey
+        self.show_page("gallery", defer_curves=False)
+        QTimer.singleShot(0, lambda v=scroll_val: self.gallery.verticalScrollBar().setValue(v))
+
+    def _on_escape_pressed(self) -> None:
+        if (
+            self.pages.currentWidget() is self.result_page
+            and self.editor_scroll.isHidden()
+            and self._return_to_gallery is not None
+        ):
+            self._return_from_detail_to_gallery()
+
+    def _on_sidebar_cell_clicked(self, row: int, col: int) -> None:
+        if self._rendering or row < 0:
+            return
+        first = self.sidebar_item_list.item(row, 0)
+        if first is None:
+            return
+        group_info = first.data(Qt.ItemDataRole.UserRole + 2)
+        if isinstance(group_info, tuple) and len(group_info) >= 2 and group_info[0] == "group":
+            action = "toggle_collapse" if col == 1 else "open_group"
+            self._on_sidebar_group_action(row, action)
+            return
+        if self.pages.currentWidget() is not self.result_page:
+            self._navigate_item(row, col)
+
+    def _translate_chart_badge(self, item: dict) -> str:
+        key = chart_badge_key(item)
+        labels = {
+            "Accuracy": self.tr("Accuracy"),
+            "EOS": "EOS",
+            "mEOS": "mEOS",
+            "Curve": self.tr("Curve"),
+            "MAE": "MAE",
+            "Energy diff": self.tr("Energy diff"),
+            "4-state": self.tr("4-state"),
+            "Cross": self.tr("Cross"),
+            "Combo": self.tr("Combo"),
+            "Diagnostic": self.tr("Diagnostic"),
+        }
+        return labels.get(key, key)
+
+    def _overview_type_label(self, item: dict) -> str:
+        protocol = item.get("protocol")
+        summary = item.get("summary") or {}
+        if protocol == "eos":
+            return self.tr("EOS curve")
+        if protocol == "efv":
+            return self.tr("Accuracy")
+        if protocol == "diagnostic":
+            return self.tr("Reference-free diagnostic")
+        mode = (summary.get("analysis") or {}).get("mode", "")
+        mode_labels = {
+            "scan": self.tr("Reference scan"),
+            "difference": self.tr("State differences"),
+            "four_state": self.tr("Four-state response"),
+            "cross": self.tr("Cross response"),
+            "combination": self.tr("Signed combination"),
+            "slices": self.tr("Accuracy"),
+        }
+        return mode_labels.get(mode, self._translate_chart_badge(item))
+
+    def _check_dense_eligible(self, benchmark: dict | None) -> tuple[bool, str]:
+        if not benchmark:
+            return False, ""
+        sid = benchmark.get("id")
+        if not sid:
+            return False, ""
+        if sid in self._dense_eligible_cache:
+            return self._dense_eligible_cache[sid]
+        protocol = benchmark.get("protocol")
+        summary = benchmark.get("summary") or {}
+        spec = summary.get("analysis") or {}
+        if protocol != "eos" and not (
+            protocol == "response"
+            and spec.get("mode") == "scan"
+            and not spec.get("second_axis")
+            and spec.get("quantity", "energy") == "energy"
+        ):
+            res = (False, "")
+            self._dense_eligible_cache[sid] = res
+            return res
+        try:
+            frames = self.service().set_frames(sid)
+            plan, reason = build_dense_scan_plan(benchmark, frames)
+            res = (plan is not None, reason)
+        except Exception as error:
+            res = (False, str(error))
+        self._dense_eligible_cache[sid] = res
+        return res
+
+    def _on_dense_curve_toggled(self, enabled: bool) -> None:
+        self.detail.set_dense_curve_enabled(enabled)
+        if enabled:
+            self._ensure_dense_curves()
+
+    def _ensure_dense_curves(self) -> None:
+        if not self.detail.dense_curve_enabled or not self.detail._groups:
+            return
+        benchmark = self.detail._active_benchmark()
+        if benchmark is None:
+            return
+        eligible, reason = self._check_dense_eligible(benchmark)
+        if not eligible:
+            if reason:
+                MessageManager.send_info_message(translate_runtime_message(reason))
+            with QSignalBlocker(self.dense_curve_button):
+                self.dense_curve_button.setChecked(False)
+            self.detail.set_dense_curve_enabled(False)
+            return
+        model_ids = [mid for mid in self.comparison_curve_ids() if mid is not None]
+        if not model_ids:
+            return
+        hashes = tuple(
+            (mid, (self.model.row(self.model.row_of_model(mid)) or {}).get("content_hash", ""))
+            for mid in model_ids
+        )
+        cache_key = (benchmark["id"], hashes)
+        if cache_key in self._dense_cache:
+            self.detail.set_dense_curves(benchmark["id"], self._dense_cache[cache_key])
+            return
+        if self._dense_task is not None:
+            return
+        self._dense_request_id += 1
+        req_id = self._dense_request_id
+        target_set_id = benchmark["id"]
+        task = BackgroundTask(QApplication.instance(), show_tip=False)
+        self._dense_task = task
+
+        def _done(payload):
+            self._dense_task = None
+            curves, err = payload
+            if curves:
+                self._dense_cache[cache_key] = curves
+                # Ignore stale result if the user already navigated to another item.
+                active_bm = self.detail._active_benchmark()
+                if req_id == self._dense_request_id and active_bm and active_bm.get("id") == target_set_id:
+                    self.detail.set_dense_curves(target_set_id, curves)
+                    if len(curves) < len(model_ids):
+                        MessageManager.send_info_message(
+                            self.tr("Dense curve generated for {done}/{total} models.").format(
+                                done=len(curves), total=len(model_ids)
+                            )
+                        )
+            elif err:
+                MessageManager.send_info_message(translate_runtime_message(err))
+
+        def _failed(msg):
+            self._dense_task = None
+            if msg:
+                MessageManager.send_info_message(translate_runtime_message(msg))
+
+        task.succeeded.connect(_done)
+        task.failed.connect(_failed)
+        task.finished.connect(task.deleteLater)
+        task.start_work(evaluate_dense_scan, self.service(), model_ids, benchmark)
+
     def _present_workspace(self):
         if not hasattr(self, "edit_models"):
             return
-        width = self.sidebar.contentsRect().width() - 20
-        height = self.topic_flow.heightForWidth(width)
-        chips_fit = height <= 72 and self.topic_flow.minimumSize().width() <= width
-        self.topic_chips.setFixedHeight(height if chips_fit else 0)
-        self.topic_chips.setVisible(chips_fit)
-        self.topic_picker.setVisible(not chips_fit)
+        # Left tree already organizes items into collapsible topic groups; hide redundant top topic selectors.
+        self.topic_chips.setFixedHeight(0)
+        self.topic_chips.hide()
+        self.topic_picker.hide()
         has_items = self.sidebar_item_list.rowCount() > 0
         self.sidebar_item_list.setVisible(has_items)
-        self.empty_items.setVisible(not has_items)
+        self.empty_items_box.setVisible(not has_items)
+        has_active_filter = bool(
+            self._search_filter
+            or (self._type_filter_value and self._type_filter_value != "all")
+            or self._regressed_only
+        )
+        self.clear_filters_button.setVisible(not has_items and bool(self._items) and has_active_filter)
         suite_empty = len(self._items) == 0
         self.item_table.setVisible(not suite_empty)
         self.empty_suite_panel.setVisible(suite_empty)
-        self.edit_models.setText("+" if self.width() < 700 else "+  " + self.tr("Add models"))
+        self.add_benchmark_button.setVisible(self.sidebar.isHidden())
+        self.edit_models.setText("+" if self.width() < 700 else "+  " + self.tr("Manage models"))
         width = self.main_panel.width()
+        on_gallery = self.pages.currentWidget() is self.gallery_page
+        self.sidebar_item_list.setProperty(
+            "activeGalleryGroupKey",
+            self._gallery_group_key if on_gallery else None,
+        )
         on_result_item = bool(
             self.pages.currentWidget() is self.result_page
             and self.editor_scroll.isHidden()
+            and has_items
             and (self.detail._groups or (self.detail._args and self.detail._args[0]))
+        )
+        self.back_to_gallery_button.setVisible(
+            on_result_item and self._return_to_gallery is not None
         )
         eos = bool(
             on_result_item
@@ -1456,13 +2500,35 @@ class ValidationWorkspace(QWidget):
             and uses_curve_chart(self.detail._groups[0][1])
         )
         self.chart_tools.setVisible(eos)
+        if eos and not self.detail._eos_residual:
+            active_bm = self.detail._active_benchmark() or self.detail._groups[0][1]
+            is_scan_protocol = active_bm.get("protocol") == "eos" or (
+                active_bm.get("protocol") == "response"
+                and ((active_bm.get("summary") or {}).get("analysis") or {}).get("mode") == "scan"
+                and not ((active_bm.get("summary") or {}).get("analysis") or {}).get("second_axis")
+                and ((active_bm.get("summary") or {}).get("analysis") or {}).get("quantity", "energy") == "energy"
+            )
+            self.dense_curve_button.setVisible(is_scan_protocol)
+            cached = self._dense_eligible_cache.get(active_bm.get("id", ""))
+            if cached is not None and not cached[0]:
+                self.dense_curve_button.setEnabled(False)
+                self.dense_curve_button.setToolTip(translate_runtime_message(cached[1]))
+            else:
+                self.dense_curve_button.setEnabled(True)
+                self.dense_curve_button.setToolTip(
+                    self.tr("Interpolate intermediate structures along this 1D scan and draw smooth model trend lines (display only; metrics stay on DFT points)")
+                )
+        else:
+            self.dense_curve_button.hide()
         self.inspector_toggle.setVisible(on_result_item)
         self.inspector_toggle.setText(self.tr("Metrics & verdict") if width >= 580 else "")
         if on_result_item:
+            # Keep at least ~560px for the main plot before auto-expanding the inspector drawer.
+            inspector_min = self.detail.inspector_panel.minimumWidth() or 360
             desired_inspector = (
                 self._inspector_user_preference
                 if self._inspector_user_preference is not None
-                else (len(self.comparison_curve_ids()) >= 2 and width >= 860)
+                else (len(self.comparison_curve_ids()) >= 2 and (width - inspector_min) >= 560)
             )
             self._syncing_auto_inspector = True
             try:
@@ -1471,40 +2537,136 @@ class ValidationWorkspace(QWidget):
                     self.inspector_toggle.setChecked(bool(desired_inspector))
             finally:
                 self._syncing_auto_inspector = False
-        self.add_eos_groups.setText(self.tr("Comparison groups") if width >= 530 else "")
+        self.add_eos_groups.setText(self.tr("Comparison branches") if width >= 530 else "")
         candidates = [b for i, b in enumerate(self.plot_switches) if self._plot_switch_available(i)] if eos else []
         gap = self.chart_tools.layout().spacing()
         inspector_width = (self.inspector_toggle.sizeHint().width() + gap) if on_result_item else 0
+        back_width = (self.back_to_gallery_button.sizeHint().width() + gap) if not self.back_to_gallery_button.isHidden() else 0
         basic = (
             sum(
                 w.sizeHint().width() + gap
-                for w in (self.eos_grid_mode, self.eos_layout, self.add_eos_groups)
+                for w in (self.eos_grid_mode, self.dense_curve_button, self.eos_layout, self.add_eos_groups)
                 if not w.isHidden()
             )
             if eos
             else 0
-        ) + inspector_width
-        nav_width = self.view_picker.width()
+        ) + inspector_width + back_width
+        nav_width = self.view_picker.width() + self.sidebar_toggle.width() + gap
         compact = width < nav_width + basic + (self.chart_options.sizeHint().width() if eos else 0) + 32
         self.view_picker.setVisible(not compact)
         self.compact_view_picker.setVisible(compact)
         if eos:
-            nav_width = self.compact_view_picker.sizeHint().width() if compact else nav_width
+            self._sync_offset_switch()
+            # Tuck wheel-zoom into More menu to reduce top-bar noise; keep switches 0..2 inline when space permits.
+            inline_candidates = [b for i, b in enumerate(self.plot_switches[:3]) if self._plot_switch_available(i)]
+            nav_width = (self.compact_view_picker.sizeHint().width() if compact else self.view_picker.width()) + self.sidebar_toggle.width() + gap
             budget = width - nav_width - basic - 32
-            step = self.plot_switches[0].width() + gap
-            overflow = budget < len(candidates) * step
-            slots = max(0, (budget - self.chart_options.sizeHint().width() - gap) // step) if overflow else len(candidates)
+            overflow_needed = self._plot_switch_available(3)
+            used = 0
+            shown_buttons = set()
+            for btn in inline_candidates:
+                bw = btn.width() + gap
+                reserve = (self.chart_options.sizeHint().width() + gap) if overflow_needed else 0
+                if used + bw <= budget - reserve:
+                    shown_buttons.add(btn)
+                    used += bw
+                else:
+                    overflow_needed = True
             for button in self.plot_switches:
-                button.setVisible(button in candidates[:slots])
-            self.chart_options.setVisible(overflow)
+                button.setVisible(button in shown_buttons)
+            self.chart_options.setVisible(overflow_needed)
 
     def _reload_gallery(self):
         self.gallery.invalidate()
         self._show_gallery()
 
+    def _gallery_records(self) -> tuple[list[dict], str | None]:
+        visible = self.visible_items()
+        if self._gallery_group_key is None:
+            return visible, None
+        gkey = self._gallery_group_key
+        matched = [
+            item
+            for item in visible
+            if (str(item["group_id"]) if item.get("group_id") is not None else "__ungrouped__") == gkey
+        ]
+        if not matched:
+            self._gallery_group_key = None
+            return visible, None
+        glabel = matched[0].get("group_name") or self.tr("Ungrouped")
+        return matched, glabel
+
+    def _build_gallery_meta(self, records: list[dict], scoped_group: bool) -> dict[str, dict]:
+        current = self._state.current_model_id
+        meta_map: dict[str, dict] = {}
+        open_hint = self.tr("Details →")
+        for item in records:
+            view = presentation_for(item["protocol"])
+            title = view.item_title(item)
+            badge = self._translate_chart_badge(item)
+            cat = chart_category(item)
+            tone = "mae" if (cat == "states" and chart_badge_key(item) == "MAE") else cat
+            metric = headline_metrics_for_set(item)[0]
+            display, cur_cell = self._headline_display_for_model(current, item, metric)
+            state = self._cell_status(current, item["id"]) if current is not None else {"status": "missing"}
+            if current is None or state["status"] == "missing":
+                metric_text = self.tr("Not run")
+                verdict = "pending"
+            elif state["status"] in ("failed", "unsupported"):
+                metric_text = self._status_text(state["status"])
+                verdict = "worse" if state["status"] == "failed" else "pending"
+            else:
+                metric_text = display if display != "—" else self.tr("Computed")
+                if state.get("worse"):
+                    verdict = "worse"
+                    if "↑" not in metric_text and state.get("worse_metrics"):
+                        metric_text = self.tr("{value} · {metric} regressed").format(
+                            value=metric_text, metric=state["worse_metrics"][0]
+                        )
+                elif state.get("better"):
+                    verdict = "better"
+                else:
+                    verdict = "same"
+            meta_map[item["id"]] = {
+                "title": title,
+                "badge": badge,
+                "badge_tone": tone,
+                "metric_text": metric_text,
+                "verdict": verdict,
+                "group_name": "" if scoped_group else (item.get("group_name") or self.tr("Ungrouped")),
+                "open_hint": open_hint,
+            }
+        return meta_map
+
     def _show_gallery(self):
-        if self.pages.currentWidget() is self.gallery:
-            self.gallery.set_records(self.visible_items())
+        if self.pages.currentWidget() is not self.gallery_page:
+            return
+        records, glabel = self._gallery_records()
+        total_visible = len(self.visible_items())
+        if glabel is not None:
+            self.gallery_title.setText(
+                self.tr("All suite items › {topic}  ·  {count}").format(
+                    topic=glabel, count=len(records)
+                )
+            )
+            self.gallery_show_all_button.setText(
+                self.tr("Show all ({count})").format(count=total_visible)
+            )
+            self.gallery_show_all_button.show()
+            self.gallery_hint.hide()
+        else:
+            self.gallery_title.setText(self.tr("Gallery") + f"  ·  {len(records)}")
+            self.gallery_show_all_button.hide()
+            self.gallery_hint.setVisible(bool(records))
+        self._populate_verdict_strip(
+            self.gallery_verdict_strip,
+            self._gallery_verdict_pills,
+            records,
+            self._state.current_model_id,
+            self._state.baseline_model_id,
+        )
+        meta_map = self._build_gallery_meta(records, scoped_group=glabel is not None)
+        self.gallery.set_records(records, meta_map)
 
     def _plot_thumbnail(self, item, size):
         if self._thumbnail_renderer is None:
@@ -1513,15 +2675,32 @@ class ValidationWorkspace(QWidget):
         renderer = self._thumbnail_renderer
         rows = [self.model.row(self.model.row_of_model(key)) for key in self.comparison_curve_ids()]
         entries = self._curve_entries(item, [row for row in rows if row])
+        has_succeeded = any(run and run.get("status") == "succeeded" for _, _, run, _ in entries)
+        is_accuracy = uses_accuracy_cards(item) or item.get("protocol") == "efv"
+        if is_accuracy and not has_succeeded:
+            has_failed = any(run and run.get("status") == "failed" for _, _, run, _ in entries)
+            empty = CaptionLabel(self.tr("Evaluation failed") if has_failed else self.tr("Not evaluated yet"))
+            empty.setStyleSheet("background: #F8FAFC; color: #94A3B8; font-size: 12px; border-radius: 6px;")
+            empty.resize(size)
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            return empty.grab(), "", ""
+
+        renderer.baseline_id = self._state.baseline_model_id
+        renderer._current_key = self._state.current_model_id
+        renderer.accuracy_quantity = getattr(self.detail, "accuracy_quantity", "force")
         renderer.group_markers = self.groups.markers
         renderer.model_colors = self.detail.model_colors.copy()
         renderer._series_styles = self.detail._series_styles.copy()
         renderer._hidden_series = self.detail._hidden_series.copy()
         renderer.show_runs(item, entries)
-        chart = renderer.eos_plots[0] if renderer._groups and renderer.eos_plots else renderer.plot
-        plots = [] if renderer._groups and not renderer.eos_plots else chart.listDataItems()
-        if not any(line.isVisible() and line.xData is not None and len(line.xData) for line in plots):
-            empty = CaptionLabel(self.tr("No plotted data"))
+        if renderer._groups:
+            chart = renderer.eos_plots[0] if renderer.eos_plots else None
+        else:
+            chart = renderer.plot
+        plots = chart.listDataItems() if chart is not None else []
+        if chart is None or not any(line.isVisible() and line.xData is not None and len(line.xData) for line in plots):
+            empty = CaptionLabel(self.tr("Not evaluated yet") if not has_succeeded else self.tr("No plotted data"))
+            empty.setStyleSheet("background: #F8FAFC; color: #94A3B8; font-size: 12px; border-radius: 6px;")
             empty.resize(size)
             empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
             return empty.grab(), "", ""
@@ -1529,7 +2708,12 @@ class ValidationWorkspace(QWidget):
         chart.x_label.hide()
         chart.y_label.hide()
         chart.setFixedSize(size)
-        if getattr(chart, "category_labels", None):
+        is_discrete_state = (
+            item.get("protocol") == "response"
+            and ((item.get("summary") or {}).get("analysis") or {}).get("mode")
+            in ("combination", "four_state", "cross", "difference")
+        )
+        if getattr(chart, "category_labels", None) and is_discrete_state:
             # Thumbnails use state indices; full labels remain on the interactive curve.
             chart.set_category_ticks([(x, str(x)) for x in chart.category_labels])
             x_label = renderer.tr("Combination index")
@@ -1540,20 +2724,45 @@ class ValidationWorkspace(QWidget):
         if self._rendering or row < 0 or column != 0:
             return
         item = self.sidebar_item_list.item(row, 0)
-        if item is not None:
-            self.open_item(item.data(Qt.ItemDataRole.UserRole))
+        if item is None:
+            return
+        set_id = item.data(Qt.ItemDataRole.UserRole)
+        if set_id:
+            self.open_item(set_id)
 
     def _run_item_missing(self, row, column):
         if column != 0 or self._run_task is not None:
             return
         item = self.sidebar_item_list.item(row, 0)
         key = item.data(Qt.ItemDataRole.UserRole) if item else None
+        if not key:
+            return
         benchmark = next((i for i in self._items if i["id"] == key), None)
         if benchmark:
             jobs = [job for job in self.run_jobs(model_ids=self.comparison_curve_ids(), benchmarks=[benchmark])
                     if self._cell_status(*job)["status"] in ("missing", "failed")]
             if jobs:
                 self._run_validation(jobs=jobs)
+
+    def _active_offset_checkbox(self):
+        bm = self.detail._active_benchmark()
+        if bm is not None and bm.get("protocol") == "response":
+            return self.detail.scan_offset_checkbox
+        return self.detail.offset_checkbox
+
+    def _on_offset_switch_toggled(self, checked: bool) -> None:
+        cb = self._active_offset_checkbox()
+        if cb.isChecked() != checked:
+            cb.setChecked(checked)
+
+    def _sync_offset_switch(self) -> None:
+        if len(self.plot_switches) < 3:
+            return
+        cb = self._active_offset_checkbox()
+        action = self.plot_switches[2].defaultAction()
+        with QSignalBlocker(action):
+            action.setChecked(cb.isChecked())
+        action.setToolTip(cb.toolTip())
 
     def _plot_switch_available(self, index):
         if self.detail._groups and index in (1, 2):
@@ -1579,7 +2788,24 @@ class ValidationWorkspace(QWidget):
     def _navigator_checked(self, item):
         if self._rendering or item.column() != 1:
             return
-        self.item_table.item(item.row(), self.check_column).setCheckState(item.checkState())
+        group_meta = item.data(Qt.ItemDataRole.UserRole + 3)
+        if isinstance(group_meta, tuple) and len(group_meta) >= 3 and group_meta[0] == "group_check":
+            member_ids = group_meta[2]
+            if item.checkState() == Qt.CheckState.Checked:
+                self.checked_ids.update(member_ids)
+            else:
+                self.checked_ids.difference_update(member_ids)
+            self._sync_all_check_widgets()
+            self._update_run_scope()
+            return
+        set_id = item.data(Qt.ItemDataRole.UserRole)
+        if not set_id:
+            return
+        target_row = self._item_row_for_id.get(set_id)
+        if target_row is not None:
+            check_item = self.item_table.item(target_row, self.check_column)
+            if check_item is not None:
+                check_item.setCheckState(item.checkState())
 
     def tr(self, text, disambiguation=None, n=-1):
         # Preserve dual-context fallback to ModelLibraryWidget for shared workbench translations.
@@ -1630,6 +2856,9 @@ class ValidationWorkspace(QWidget):
         if context != self._workspace_suite:
             self._state.reset_for_suite_switch(suite_id)
             self.groups.set_candidates(None, [])
+            self._gallery_group_key = None
+            self._return_to_gallery = None
+            self._regressed_only = False
             self._workspace_suite = context
             self._detail_dirty = True
         self._items = self.service().suite_items(suite_id) if suite_id is not None else []
@@ -1691,6 +2920,8 @@ class ValidationWorkspace(QWidget):
 
     def visible_items(self):
         items = [i for i in self._items if self.topic_id == "all" or i["group_id"] == self.topic_id]
+        if self._type_filter_value and self._type_filter_value != "all":
+            items = [i for i in items if chart_category(i) == self._type_filter_value]
         if self._search_filter:
             items = [
                 i
@@ -1698,7 +2929,11 @@ class ValidationWorkspace(QWidget):
                 if self._search_filter in i["name"].casefold()
                 or self._search_filter in (i.get("group_name") or "").casefold()
                 or self._search_filter in i.get("protocol", "").casefold()
+                or self._search_filter in self._translate_chart_badge(i).casefold()
             ]
+        if self._regressed_only and self._state.current_model_id is not None:
+            current = self._state.current_model_id
+            items = [i for i in items if self._cell_status(current, i["id"]).get("worse")]
         return items
 
     def selected_benchmarks(self):
@@ -1708,16 +2943,52 @@ class ValidationWorkspace(QWidget):
 
     def _cell_status(self, model_id, set_id):
         row = self.model.row(self.model.row_of_model(model_id))
-        cells = (
-            [cell for col, cell in zip(self.model._columns, row["cells"]) if col["set_id"] == set_id]
+        pairs = (
+            [(col, cell) for col, cell in zip(self.model._columns, row["cells"]) if col["set_id"] == set_id]
             if row
             else []
         )
-        first = cells[0] if cells else {"status": "missing", "error": ""}
+        first = pairs[0][1] if pairs else {"status": "missing", "error": ""}
+        ranked = [(col, cell) for col, cell in pairs if col.get("better", "none") != "none"]
+        comparable_verdicts = [
+            cell.get("verdict")
+            for _, cell in ranked
+            if cell.get("verdict") in ("better", "worse", "same")
+        ]
+        worse_metrics = [
+            QCoreApplication.translate("ScorecardTableModel", col["label"])
+            for col, cell in ranked
+            if cell.get("verdict") == "worse"
+        ]
+        has_worse = bool(worse_metrics)
+        has_better = any(v == "better" for v in comparable_verdicts) and not has_worse
+        all_same = (
+            bool(ranked)
+            and len(comparable_verdicts) == len(ranked)
+            and all(v == "same" for v in comparable_verdicts)
+        )
+        missing_baseline = (
+            first.get("status") == "succeeded"
+            and bool(ranked)
+            and len(comparable_verdicts) < len(ranked)
+            and not has_worse
+        )
+        diag_failures = 0
+        for col, cell in pairs:
+            if col.get("protocol") == "diagnostic" and col.get("metric") == "check_failures":
+                val = cell.get("value")
+                if cell.get("status") == "succeeded" and val is not None:
+                    diag_failures = int(round(float(val)))
         return dict(
             first,
-            worse=any(c.get("verdict") == "worse" for c in cells),
-            better=any(c.get("verdict") == "better" for c in cells),
+            worse=has_worse,
+            better=has_better,
+            same=all_same,
+            comparable=bool(comparable_verdicts) and len(comparable_verdicts) == len(ranked),
+            missing_baseline=missing_baseline,
+            worse_metrics=worse_metrics,
+            is_diagnostic=bool(pairs and pairs[0][0].get("protocol") == "diagnostic"),
+            diag_failures=diag_failures,
         )
 
     def _headline_display_for_model(self, model_id, item, metric):
@@ -1789,11 +3060,14 @@ class ValidationWorkspace(QWidget):
                 current_label = self._state.model_labels.get(current, "")
                 base_headers[5] = current_label.split(" / ")[-1]
             self.item_table.setHorizontalHeaderLabels(base_headers + extra_headers + ["✓"])
-            self.item_table.horizontalHeaderItem(self.check_column).setToolTip(self.tr("Evaluate checked items"))
+            self.item_table.horizontalHeaderItem(self.check_column).setToolTip(
+                self.tr("Click to check or uncheck all visible items")
+            )
             header = self.item_table.horizontalHeader()
             # Keep model values adjacent, with run checkboxes separate from navigation.
             model_columns = {key: column for column, key in enumerate(extra_models, 7)}
             model_columns[current] = 5
+            self._overview_model_columns = dict(model_columns)
             ordered_columns = [model_columns[key] for key in models] or [5]
             for position, column in enumerate([self.check_column, 0, 2, *ordered_columns, 6]):
                 header.moveSection(header.visualIndex(column), position)
@@ -1802,8 +3076,20 @@ class ValidationWorkspace(QWidget):
             for column in (5, 6):
                 self.item_table.setColumnHidden(column, current is None and bool(extra_models))
             self.item_table.setColumnHidden(self.check_column, False)
-            self.item_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-            self.item_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            for col, align in (
+                (0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                (2, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                (6, Qt.AlignmentFlag.AlignCenter),
+                (self.check_column, Qt.AlignmentFlag.AlignCenter),
+            ):
+                hdr_item = self.item_table.horizontalHeaderItem(col)
+                if hdr_item is not None:
+                    hdr_item.setTextAlignment(align)
+            for col in ordered_columns:
+                hdr_item = self.item_table.horizontalHeaderItem(col)
+                if hdr_item is not None:
+                    hdr_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self._sync_overview_header_dots()
 
             items = self.visible_items()
             kinds = {item["protocol"] for item in items}
@@ -1823,7 +3109,11 @@ class ValidationWorkspace(QWidget):
                 self._set_curves_expanded(False)
                 self._sync_comparison_groups(None)
             if not self._state.curves_expanded:
-                self.curves_hint.setText(self.tr("Click a cell to see its details"))
+                self.curves_hint.setText(
+                    self.tr("No matching items")
+                    if not items and self._items
+                    else self.tr("Select a validation item on the left to inspect its curves")
+                )
                 self.overview_label.setText(self.tr("Item details"))
             self.item_table.setRowCount(len(items))
             roles = {
@@ -1834,13 +3124,40 @@ class ValidationWorkspace(QWidget):
             }
 
             self.sidebar_item_list.blockSignals(True)
-            self.sidebar_item_list.setRowCount(len(items))
+            self._item_row_for_id = {}
+            self._nav_row_for_id = {}
+            nav_entries = []
+
+            title_counts: dict[str, int] = {}
+            eos_family_counts: dict[str, int] = {}
+            for item in items:
+                v = presentation_for(item["protocol"])
+                short_t = v.item_title(item)
+                title_counts[short_t] = title_counts.get(short_t, 0) + 1
+                if v.source_group:
+                    fam = v.family(item) or item["id"]
+                    eos_family_counts[fam] = eos_family_counts.get(fam, 0) + 1
+
+            def _needs_marker(item_dict: dict) -> bool:
+                v = presentation_for(item_dict["protocol"])
+                if not v.source_group:
+                    return False
+                fam = v.family(item_dict) or item_dict["id"]
+                return eos_family_counts.get(fam, 0) > 1
 
             for row, item in enumerate(items):
+                self._item_row_for_id[item["id"]] = row
                 view = presentation_for(item["protocol"])
-                name = QTableWidgetItem(view.item_title(item))
+                short_title = view.item_title(item)
+                group_label = item.get("group_name") or self.tr("Ungrouped")
+                table_title = (
+                    f"{group_label} / {short_title}"
+                    if title_counts.get(short_title, 0) > 1 and item.get("group_name")
+                    else short_title
+                )
+                name = QTableWidgetItem(table_title)
                 marker = self.groups.markers.get(item["id"])
-                if marker:
+                if marker and _needs_marker(item):
                     name.setIcon(group_marker_icon(marker))
                 name.setData(Qt.ItemDataRole.UserRole, item["id"])
                 name.setToolTip(item["name"])
@@ -1853,23 +3170,25 @@ class ValidationWorkspace(QWidget):
                 self.item_table.setItem(row, 0, name)
                 protocol = protocol_for_set(item)
                 summary = item["summary"] or {}
-                analysis = (summary.get("analysis") or {}).get("mode")
-                mode_labels = {
-                    "scan": self.tr("Reference scan"),
-                    "difference": self.tr("State differences"),
-                    "four_state": self.tr("Four-state response"),
-                    "cross": self.tr("Cross response"),
-                    "combination": self.tr("Signed combination"),
-                    "slices": self.tr("Accuracy by group"),
-                }
                 role = (summary.get("analysis") or {}).get("role", item.get("provenance", {}).get("role", "unknown"))
                 metric = protocol.metric(self.table_metric.currentData()) if choices else headline_metrics_for_set(item)[0]
                 display, cur_cell = self._headline_display_for_model(current, item, metric)
                 state = self._cell_status(current, item["id"])
+                other_regressed = bool(
+                    state.get("worse")
+                    and (cur_cell is None or cur_cell.get("verdict") != "worse")
+                    and state.get("worse_metrics")
+                )
+                if other_regressed:
+                    display = self.tr("{value} · {metric} ↑ Regressed").format(
+                        value=display, metric=state["worse_metrics"][0]
+                    )
                 status_label = self.tr("Update needed") if state.get("previous_version") else self._status_text(state["status"])
                 values = [
-                    item.get("group_name") or self.tr("Ungrouped"),
-                    QCoreApplication.translate("ScorecardTableModel", metric.label) if view.choose_table_metric else mode_labels.get(analysis, protocol.title),
+                    group_label,
+                    QCoreApplication.translate("ScorecardTableModel", metric.label)
+                    if choices
+                    else self._overview_type_label(item),
                     roles.get(role, role),
                     str(summary.get("frames", len(summary.get("volumes", [])))),
                     display,
@@ -1879,10 +3198,34 @@ class ValidationWorkspace(QWidget):
                     entry = QTableWidgetItem(str(value))
                     entry.setData(Qt.ItemDataRole.UserRole, item["id"])
                     entry.setToolTip(str(value))
-                    if c == 5 and value == "—" and cur_cell and cur_cell["status"] == "succeeded":
-                        entry.setToolTip("\n".join(translate_runtime_message(w) for w in summary.get("warnings", [])) or str(value))
-                    if c == 5 and cur_cell and cur_cell.get("verdict") in ("better", "worse"):
-                        entry.setForeground(QColor(palette.PLOT_SHOW if cur_cell["verdict"] == "better" else palette.PLOT_REJECT))
+                    if c == 2:
+                        entry.setForeground(QColor("#64748B"))
+                    elif c == 5:
+                        entry.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                        if value == "—" and cur_cell and cur_cell["status"] == "succeeded":
+                            entry.setToolTip("\n".join(translate_runtime_message(w) for w in summary.get("warnings", [])) or str(value))
+                        if other_regressed:
+                            entry.setForeground(QColor(palette.PLOT_REJECT))
+                        elif cur_cell and cur_cell.get("verdict") in ("better", "worse"):
+                            entry.setForeground(QColor(palette.PLOT_SHOW if cur_cell["verdict"] == "better" else palette.PLOT_REJECT))
+                        elif cur_cell and cur_cell.get("status") == "failed":
+                            entry.setForeground(QColor(palette.DANGER))
+                        elif cur_cell and cur_cell.get("status") == "unsupported":
+                            entry.setForeground(QColor(palette.WARNING_STRONG))
+                        elif value == "—":
+                            entry.setForeground(QColor("#94A3B8"))
+                    elif c == 6:
+                        entry.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                        if state.get("previous_version"):
+                            entry.setForeground(QColor(palette.WARNING_STRONG))
+                        elif state["status"] == "succeeded":
+                            entry.setForeground(QColor("#0F766E"))
+                        elif state["status"] == "failed":
+                            entry.setForeground(QColor(palette.DANGER))
+                        elif state["status"] == "unsupported":
+                            entry.setForeground(QColor(palette.WARNING_STRONG))
+                        else:
+                            entry.setForeground(QColor("#94A3B8"))
                     self.item_table.setItem(row, c, entry)
 
                 for extra_idx, mid in enumerate(extra_models):
@@ -1890,8 +3233,15 @@ class ValidationWorkspace(QWidget):
                     extra_item = QTableWidgetItem(str(extra_display))
                     extra_item.setData(Qt.ItemDataRole.UserRole, item["id"])
                     extra_item.setToolTip(str(extra_display))
+                    extra_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                     if extra_cell and extra_cell.get("verdict") in ("better", "worse"):
                         extra_item.setForeground(QColor(palette.PLOT_SHOW if extra_cell["verdict"] == "better" else palette.PLOT_REJECT))
+                    elif extra_cell and extra_cell.get("status") == "failed":
+                        extra_item.setForeground(QColor(palette.DANGER))
+                    elif extra_cell and extra_cell.get("status") == "unsupported":
+                        extra_item.setForeground(QColor(palette.WARNING_STRONG))
+                    elif extra_display == "—":
+                        extra_item.setForeground(QColor("#94A3B8"))
                     self.item_table.setItem(row, 7 + extra_idx, extra_item)
 
                 if item["id"] in focused:
@@ -1900,7 +3250,7 @@ class ValidationWorkspace(QWidget):
                         QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
                     )
 
-                nav_item = QTableWidgetItem(name.text() if view.source_group else item["name"].removeprefix(values[0] + " / "))
+                nav_item = QTableWidgetItem(short_title)
                 if marker:
                     nav_item.setIcon(name.icon())
                 status = status_label if current is not None else ""
@@ -1915,17 +3265,104 @@ class ValidationWorkspace(QWidget):
                 if protocol.kind == "diagnostic":
                     count_label = self.tr("{count} scan points").format(count=len(summary.get("coordinates", [])))
                 subtitle = f"{values[0]} · {count_label}"
-                badge = view.item_badge(item)
+                badge = self._translate_chart_badge(item)
                 nav_item.setData(Qt.ItemDataRole.UserRole + 1, (subtitle, badge, status, ink, fill))
                 nav_item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, f"{subtitle} · {badge} · {status}")
                 nav_item.setData(Qt.ItemDataRole.UserRole, item["id"])
                 nav_item.setToolTip(f"{item['name']}\n{subtitle} · {self.tr('Current model')}: {status}" if status else item["name"])
-                nav_item.setToolTip(nav_item.toolTip() + "\n" + self.tr("Double-click to evaluate missing or failed models for this item."))
-                self.sidebar_item_list.setItem(row, 0, nav_item)
-                # A native clone leaves a live PySide wrapper after Qt replaces the item.
-                self.sidebar_item_list.setItem(row, 1, QTableWidgetItem(check))
-                if item["id"] == self._focused_reference:
-                    self.sidebar_item_list.setCurrentCell(row, 0)
+                nav_entries.append((item, group_label, nav_item, QTableWidgetItem(check)))
+
+            use_groups = bool(self._topics) and self.topic_id == "all" and bool(nav_entries)
+            self.sidebar_item_list.setColumnWidth(1, 46 if use_groups else 28)
+
+            def _item_tone(item_dict: dict) -> str:
+                cat = chart_category(item_dict)
+                if cat == "states" and chart_badge_key(item_dict) == "MAE":
+                    return "mae"
+                return cat
+
+            self._visible_group_members: dict[str, list[str]] = {}
+            if use_groups:
+                grouped_order: list[tuple[str, str, list]] = []
+                group_buckets: dict[str, list] = {}
+                for entry in nav_entries:
+                    item, glabel, _, _ = entry
+                    gkey = str(item["group_id"]) if item.get("group_id") is not None else "__ungrouped__"
+                    if gkey not in group_buckets:
+                        group_buckets[gkey] = []
+                        grouped_order.append((gkey, glabel, group_buckets[gkey]))
+                    group_buckets[gkey].append(entry)
+
+                nav_rows: list[tuple] = []
+                for gkey, glabel, members in grouped_order:
+                    member_ids = [e[0]["id"] for e in members]
+                    self._visible_group_members[gkey] = member_ids
+                    checked_count = sum(1 for sid in member_ids if sid in self.checked_ids)
+                    collapsed = gkey in self._collapsed_topics
+                    nav_rows.append(("group", gkey, glabel, len(members), collapsed, checked_count, member_ids))
+                    if not collapsed:
+                        for idx_in_group, entry in enumerate(members):
+                            is_last = idx_in_group == len(members) - 1
+                            nav_rows.append(("item", entry, True, is_last, _needs_marker(entry[0])))
+
+                self.sidebar_item_list.setRowCount(len(nav_rows))
+                for nav_row, payload in enumerate(nav_rows):
+                    if payload[0] == "group":
+                        _, gkey, glabel, count, collapsed, checked_count, member_ids = payload
+                        hdr = QTableWidgetItem(glabel)
+                        hdr.setData(Qt.ItemDataRole.UserRole, None)
+                        hdr.setData(
+                            Qt.ItemDataRole.UserRole + 2,
+                            ("group", gkey, glabel, count, collapsed, checked_count),
+                        )
+                        hdr.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                        hdr.setToolTip(
+                            self.tr("Click checkbox to toggle all items in {topic}; click header to expand or collapse").format(
+                                topic=glabel
+                            )
+                        )
+                        gcheck = QTableWidgetItem()
+                        gcheck.setData(Qt.ItemDataRole.UserRole, None)
+                        gcheck.setData(Qt.ItemDataRole.UserRole + 3, ("group_check", gkey, member_ids))
+                        gcheck.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                        if checked_count <= 0:
+                            gstate = Qt.CheckState.Unchecked
+                        elif checked_count >= count:
+                            gstate = Qt.CheckState.Checked
+                        else:
+                            gstate = Qt.CheckState.PartiallyChecked
+                        gcheck.setCheckState(gstate)
+                        gcheck.setToolTip(hdr.toolTip())
+                        self.sidebar_item_list.setItem(nav_row, 0, hdr)
+                        self.sidebar_item_list.setItem(nav_row, 1, gcheck)
+                        self.sidebar_item_list.setRowHeight(nav_row, 34 if nav_row > 0 else 30)
+                    else:
+                        _, entry, indented, is_last, show_marker = payload
+                        item, _glabel, nav_item, nav_check = entry
+                        nav_item.setData(
+                            Qt.ItemDataRole.UserRole + 2,
+                            ("item", indented, is_last, _item_tone(item), show_marker),
+                        )
+                        self._nav_row_for_id[item["id"]] = nav_row
+                        self.sidebar_item_list.setItem(nav_row, 0, nav_item)
+                        self.sidebar_item_list.setItem(nav_row, 1, nav_check)
+                        self.sidebar_item_list.setRowHeight(nav_row, 34)
+                        if item["id"] == self._focused_reference:
+                            self.sidebar_item_list.setCurrentCell(nav_row, 0)
+            else:
+                self.sidebar_item_list.setRowCount(len(nav_entries))
+                for nav_row, (item, _glabel, nav_item, nav_check) in enumerate(nav_entries):
+                    is_last = nav_row == len(nav_entries) - 1
+                    nav_item.setData(
+                        Qt.ItemDataRole.UserRole + 2,
+                        ("item", False, is_last, _item_tone(item), _needs_marker(item)),
+                    )
+                    self._nav_row_for_id[item["id"]] = nav_row
+                    self.sidebar_item_list.setItem(nav_row, 0, nav_item)
+                    self.sidebar_item_list.setItem(nav_row, 1, nav_check)
+                    self.sidebar_item_list.setRowHeight(nav_row, 34)
+                    if item["id"] == self._focused_reference:
+                        self.sidebar_item_list.setCurrentCell(nav_row, 0)
 
             self.empty_items.setText(self.tr("No matching items") if self._items else self.tr("No validation items"))
         finally:
@@ -1935,12 +3372,139 @@ class ValidationWorkspace(QWidget):
             self.sidebar_item_list.setUpdatesEnabled(True)
             self._rendering = False
         self.matrix_title.setText(self.tr("Overview") + f"  ·  {len(items)}")
+        self._fit_overview_table_columns()
+        self._update_verdict_strip(items, current, baseline)
+        self._sync_sidebar_selection_bar(items)
         self._update_header(baseline)
         if self.role_dialog is not None and self.role_dialog.isVisible():
             self._sync_role_dialog()
         self._management_state()
         self._present_workspace()
         self._show_gallery()
+
+    def _populate_verdict_strip(self, strip: QFrame, pills: dict[str, QWidget], items, current, baseline) -> None:
+        if not items or current is None:
+            strip.hide()
+            return
+        done = better = worse = same = missing_base = failed = pending = diag_fail = 0
+        has_base = baseline is not None and baseline != current
+        for item in items:
+            state = self._cell_status(current, item["id"])
+            status = state["status"]
+            if status == "succeeded":
+                done += 1
+                if state.get("is_diagnostic"):
+                    diag_fail += int(state.get("diag_failures") or 0)
+                elif has_base:
+                    if state.get("worse"):
+                        worse += 1
+                    elif state.get("better"):
+                        better += 1
+                    elif state.get("same"):
+                        same += 1
+                    elif state.get("missing_baseline"):
+                        missing_base += 1
+            elif status == "failed":
+                failed += 1
+            elif status == "missing":
+                pending += 1
+
+        def _style_pill(widget: QWidget, text: str, fg: str, bg: str, *, active: bool = False) -> None:
+            widget.setText(text)
+            border = f"1px solid {fg}" if active else "none"
+            if isinstance(widget, QPushButton):
+                with QSignalBlocker(widget):
+                    widget.setChecked(active)
+                widget.setStyleSheet(
+                    f"QPushButton {{ color:{fg}; background:{bg}; border:{border}; border-radius:6px; "
+                    f"padding:2px 8px; font-size:11.5px; font-weight:600; }}"
+                    f"QPushButton:hover {{ border: 1px solid {fg}; }}"
+                )
+            else:
+                widget.setStyleSheet(
+                    f"color:{fg}; background:{bg}; border-radius:6px; padding:2px 8px; font-size:11.5px; font-weight:600;"
+                )
+            widget.show()
+
+        _style_pill(
+            pills["eval"],
+            self.tr("Evaluated {done}/{total}").format(done=done, total=len(items)),
+            palette.TEXT_PRIMARY,
+            "#EEF2F6",
+        )
+        if has_base:
+            _style_pill(
+                pills["better"],
+                self.tr("Improved {count}").format(count=better),
+                palette.SUCCESS if better else palette.TEXT_MUTED,
+                palette.SUCCESS_SOFT if better else "#F1F5F9",
+            )
+            _style_pill(
+                pills["worse"],
+                self.tr("Regressed {count}").format(count=worse),
+                palette.DANGER if (worse or self._regressed_only) else palette.TEXT_MUTED,
+                palette.DANGER_SOFT if (worse or self._regressed_only) else "#F1F5F9",
+                active=self._regressed_only,
+            )
+            pills["worse"].setEnabled(worse > 0 or self._regressed_only)
+            if same:
+                _style_pill(
+                    pills["same"],
+                    self.tr("Unchanged {count}").format(count=same),
+                    palette.TEXT_SECONDARY,
+                    "#F1F5F9",
+                )
+            else:
+                pills["same"].hide()
+            if missing_base:
+                _style_pill(
+                    pills["missing_base"],
+                    self.tr("No baseline {count}").format(count=missing_base),
+                    palette.WARNING_STRONG,
+                    palette.WARNING_SOFT,
+                )
+            else:
+                pills["missing_base"].hide()
+        else:
+            for key in ("better", "worse", "same", "missing_base"):
+                pills[key].hide()
+        if failed:
+            _style_pill(
+                pills["failed"],
+                self.tr("Failed {count}").format(count=failed),
+                palette.DANGER,
+                palette.DANGER_SOFT,
+            )
+        else:
+            pills["failed"].hide()
+        if pending:
+            _style_pill(
+                pills["pending"],
+                self.tr("Not run {count}").format(count=pending),
+                palette.TEXT_SECONDARY,
+                "#F1F5F9",
+            )
+        else:
+            pills["pending"].hide()
+        if diag_fail:
+            _style_pill(
+                pills["diag_fail"],
+                self.tr("Check failures {count}").format(count=diag_fail),
+                palette.WARNING_STRONG,
+                palette.WARNING_SOFT,
+            )
+        else:
+            pills["diag_fail"].hide()
+        strip.show()
+
+    def _update_verdict_strip(self, items, current, baseline) -> None:
+        self._populate_verdict_strip(
+            self.verdict_strip,
+            self._overview_verdict_pills,
+            items,
+            current,
+            baseline,
+        )
 
     def _refresh_progressive_items(self, completed_set_ids: set[str]) -> None:
         """Incrementally update completed scorecard rows, status badges, and active curves."""
@@ -2022,7 +3586,8 @@ class ValidationWorkspace(QWidget):
                             )
                         else:
                             extra_item.setData(Qt.ItemDataRole.ForegroundRole, None)
-                nav_item = self.sidebar_item_list.item(row, 0)
+                nav_row = self._nav_row_for_id.get(set_id)
+                nav_item = self.sidebar_item_list.item(nav_row, 0) if nav_row is not None else None
                 if nav_item is not None:
                     data = nav_item.data(Qt.ItemDataRole.UserRole + 1)
                     if data:
@@ -2045,19 +3610,20 @@ class ValidationWorkspace(QWidget):
                             if status
                             else item["name"]
                         )
-                        nav_item.setToolTip(
-                            tip + "\n" + self.tr("Double-click to evaluate missing or failed models for this item.")
-                        )
+                        nav_item.setToolTip(tip)
             self.sidebar_item_list.viewport().update()
             self.item_table.viewport().update()
         finally:
             self.sidebar_item_list.blockSignals(False)
             self.item_table.blockSignals(False)
             self._rendering = False
+        self._update_verdict_strip(items, current, baseline)
         self._update_header(self._state.baseline_model_id)
-        self.gallery.invalidate()
-        if self.pages.currentWidget() is self.gallery:
+        self._sync_sidebar_selection_bar()
+        if self.pages.currentWidget() is self.gallery_page:
             self._show_gallery()
+        else:
+            self.gallery.invalidate()
         if self._focused_reference in completed_set_ids:
             self._detail_dirty = True
             if (
@@ -2083,12 +3649,175 @@ class ValidationWorkspace(QWidget):
             self.checked_ids.add(key)
         else:
             self.checked_ids.discard(key)
-        nav = self.sidebar_item_list.item(item.row(), 1)
+        nav_row = self._nav_row_for_id.get(key)
+        nav = self.sidebar_item_list.item(nav_row, 1) if nav_row is not None else None
         if nav is not None:
             self.sidebar_item_list.blockSignals(True)
             nav.setCheckState(item.checkState())
             self.sidebar_item_list.blockSignals(False)
+        self._sync_sidebar_group_headers()
+        self._sync_sidebar_selection_bar()
         self._update_run_scope()
+
+    def _pending_jobs_for(self, items: list[dict]) -> list[tuple[int, str]]:
+        """Unified compatible pending (missing or failed) jobs using active batch comparison models."""
+        model_ids = self.selected_model_ids()
+        if not model_ids or not items:
+            return []
+        jobs = self.run_jobs(model_ids=model_ids, benchmarks=items)
+        return [
+            job
+            for job in jobs
+            if self._cell_status(*job)["status"] in ("missing", "failed")
+        ]
+
+    def _unrun_ids_for(self, items: list[dict]) -> list[str]:
+        unrun: list[str] = []
+        seen: set[str] = set()
+        for _mid, sid in self._pending_jobs_for(items):
+            if sid not in seen:
+                seen.add(sid)
+                unrun.append(sid)
+        return unrun
+
+    def _sync_sidebar_group_headers(self) -> None:
+        self.sidebar_item_list.blockSignals(True)
+        try:
+            for row in range(self.sidebar_item_list.rowCount()):
+                hdr = self.sidebar_item_list.item(row, 0)
+                gcheck = self.sidebar_item_list.item(row, 1)
+                if hdr is None or gcheck is None:
+                    continue
+                meta = hdr.data(Qt.ItemDataRole.UserRole + 2)
+                gmeta = gcheck.data(Qt.ItemDataRole.UserRole + 3)
+                if not (isinstance(meta, tuple) and len(meta) >= 5 and meta[0] == "group"):
+                    continue
+                member_ids = gmeta[2] if isinstance(gmeta, tuple) and len(gmeta) >= 3 else []
+                checked_count = sum(1 for sid in member_ids if sid in self.checked_ids)
+                count = meta[3]
+                hdr.setData(
+                    Qt.ItemDataRole.UserRole + 2,
+                    ("group", meta[1], meta[2], count, meta[4], checked_count),
+                )
+                if checked_count <= 0:
+                    gstate = Qt.CheckState.Unchecked
+                elif checked_count >= count:
+                    gstate = Qt.CheckState.Checked
+                else:
+                    gstate = Qt.CheckState.PartiallyChecked
+                gcheck.setCheckState(gstate)
+        finally:
+            self.sidebar_item_list.blockSignals(False)
+        self.sidebar_item_list.viewport().update()
+
+    def _sync_all_check_widgets(self) -> None:
+        self.item_table.blockSignals(True)
+        self.sidebar_item_list.blockSignals(True)
+        try:
+            for row in range(self.item_table.rowCount()):
+                cell = self.item_table.item(row, self.check_column)
+                if cell is not None:
+                    sid = cell.data(Qt.ItemDataRole.UserRole)
+                    cell.setCheckState(
+                        Qt.CheckState.Checked if sid in self.checked_ids else Qt.CheckState.Unchecked
+                    )
+            for row in range(self.sidebar_item_list.rowCount()):
+                cell = self.sidebar_item_list.item(row, 1)
+                if cell is None:
+                    continue
+                sid = cell.data(Qt.ItemDataRole.UserRole)
+                if sid:
+                    cell.setCheckState(
+                        Qt.CheckState.Checked if sid in self.checked_ids else Qt.CheckState.Unchecked
+                    )
+        finally:
+            self.sidebar_item_list.blockSignals(False)
+            self.item_table.blockSignals(False)
+        self._sync_sidebar_group_headers()
+        self._sync_sidebar_selection_bar()
+        self.item_table.viewport().update()
+
+    def _sync_sidebar_selection_bar(self, items: list[dict] | None = None) -> None:
+        if not hasattr(self, "sidebar_selection_bar"):
+            return
+        visible = self.visible_items() if items is None else items
+        total = len(visible)
+        self.sidebar_selection_bar.setVisible(total > 0)
+        if total == 0:
+            return
+        vis_checked = sum(1 for item in visible if item["id"] in self.checked_ids)
+        if vis_checked == 0:
+            state = Qt.CheckState.Unchecked
+            label = self.tr("Select all")
+        elif vis_checked >= total:
+            state = Qt.CheckState.Checked
+            label = self.tr("Selected {checked}/{total}").format(checked=vis_checked, total=total)
+        else:
+            state = Qt.CheckState.PartiallyChecked
+            label = self.tr("Selected {checked}/{total}").format(checked=vis_checked, total=total)
+        self.select_all_button.set_check_state(state, label)
+        hidden_checked = max(0, len(self.checked_ids) - vis_checked)
+        self.clear_checks_button.setText(self.tr("Clear all") if hidden_checked else self.tr("Clear"))
+        self.clear_checks_button.setVisible(bool(self.checked_ids))
+
+        unrun_ids = self._unrun_ids_for(visible)
+        self.check_unrun_button.setVisible(bool(unrun_ids))
+        if unrun_ids:
+            self.check_unrun_button.setText(self.tr("Select unrun ({count})").format(count=len(unrun_ids)))
+
+        group_keys = list(getattr(self, "_visible_group_members", {}).keys())
+        self.collapse_all_button.setVisible(len(group_keys) >= 2)
+        if len(group_keys) >= 2:
+            all_collapsed = all(gkey in self._collapsed_topics for gkey in group_keys)
+            self.collapse_all_button.setIcon(
+                FluentIcon.CHEVRON_DOWN_MED if all_collapsed else FluentIcon.UP
+            )
+            self.collapse_all_button.setToolTip(
+                self.tr("Expand all groups") if all_collapsed else self.tr("Collapse all groups")
+            )
+
+    def _on_overview_header_clicked(self, logical_index: int) -> None:
+        if logical_index == self.check_column:
+            self._toggle_visible_checks()
+
+    def _toggle_visible_checks(self) -> None:
+        visible_ids = [i["id"] for i in self.visible_items()]
+        if not visible_ids:
+            return
+        if all(sid in self.checked_ids for sid in visible_ids):
+            self.checked_ids.difference_update(visible_ids)
+        else:
+            self.checked_ids.update(visible_ids)
+        self._sync_all_check_widgets()
+        self._update_run_scope()
+
+    def check_unrun_visible(self) -> None:
+        visible = self.visible_items()
+        visible_ids = {item["id"] for item in visible}
+        unrun_ids = self._unrun_ids_for(visible)
+        # Only update visible items so checked items outside current filters are preserved.
+        self.checked_ids.difference_update(visible_ids)
+        self.checked_ids.update(unrun_ids)
+        self._sync_all_check_widgets()
+        self._update_run_scope()
+
+    def _check_group(self, member_ids: list[str], checked: bool) -> None:
+        if checked:
+            self.checked_ids.update(member_ids)
+        else:
+            self.checked_ids.difference_update(member_ids)
+        self._sync_all_check_widgets()
+        self._update_run_scope()
+
+    def _toggle_collapse_all_groups(self) -> None:
+        group_keys = list(getattr(self, "_visible_group_members", {}).keys())
+        if not group_keys:
+            return
+        if all(gkey in self._collapsed_topics for gkey in group_keys):
+            self._collapsed_topics.difference_update(group_keys)
+        else:
+            self._collapsed_topics.update(group_keys)
+        self._render_workspace()
 
     def check_visible(self):
         self.checked_ids.update(i["id"] for i in self.visible_items())
@@ -2133,19 +3862,29 @@ class ValidationWorkspace(QWidget):
             if item is not None:
                 self.open_item(item.data(Qt.ItemDataRole.UserRole))
 
-    def open_item(self, set_id):
+    def open_item(self, set_id, *, preserve_return: bool = False):
         items = self.visible_items()
         index = next((i for i, item in enumerate(items) if item["id"] == set_id), None)
         if index is None:
             return
+        if not preserve_return:
+            self._return_to_gallery = None
         self.editor_scroll.hide()
         self.diagnostic_editor.hide()
         self._focused_reference = set_id
         self._set_property_kind(items[index]["protocol"], load_groups=False)
         self._load_groups(update_detail=False)
-        self.sidebar_item_list.blockSignals(True)
-        self.sidebar_item_list.setCurrentCell(index, 0)
-        self.sidebar_item_list.blockSignals(False)
+        nav_row = self._nav_row_for_id.get(set_id)
+        if nav_row is None and bool(self._topics) and self.topic_id == "all":
+            gkey = str(items[index]["group_id"]) if items[index].get("group_id") is not None else "__ungrouped__"
+            if gkey in self._collapsed_topics:
+                self._collapsed_topics.discard(gkey)
+                self._render_workspace()
+                nav_row = self._nav_row_for_id.get(set_id)
+        if nav_row is not None:
+            self.sidebar_item_list.blockSignals(True)
+            self.sidebar_item_list.setCurrentCell(nav_row, 0)
+            self.sidebar_item_list.blockSignals(False)
         if not self.item_table.selectionModel().isRowSelected(index):
             self.item_table.selectRow(index)
         self.item_table.scrollToItem(self.item_table.item(index, 0))
@@ -2269,12 +4008,78 @@ class ValidationWorkspace(QWidget):
             if self._focused_reference and self.detail._args[0] and group_rows is None:
                 self.detail.title_label.setText(self.detail._args[0]["name"])
             self._present_workspace()
+            if self.detail.dense_curve_enabled and not self.dense_curve_button.isHidden():
+                self._ensure_dense_curves()
 
     def open_scorecard(self, suite_id, model_id=None, *, draft=None, expected_hash=None):
         self._controller.open_scorecard(
             suite_id, model_id, draft=draft, expected_hash=expected_hash, show_curves=False
         )
-        self.show_page("result", defer_curves=False)
+        self.show_page("items" if not self._items else "result", defer_curves=False)
+
+    def _sync_overview_header_dots(self) -> None:
+        model_columns = getattr(self, "_overview_model_columns", None) or {}
+        for col in range(self.item_table.columnCount()):
+            hdr_item = self.item_table.horizontalHeaderItem(col)
+            if hdr_item is not None:
+                hdr_item.setData(_OverviewHeaderView.DotColorRole, None)
+        for mid, col in model_columns.items():
+            if mid is None or col >= self.item_table.columnCount():
+                continue
+            hdr_item = self.item_table.horizontalHeaderItem(col)
+            if hdr_item is None:
+                continue
+            hdr_item.setData(_OverviewHeaderView.DotColorRole, self.detail._series_pen(mid).color().name())
+        self.item_table.horizontalHeader().viewport().update()
+
+    def _fit_overview_table_columns(self) -> None:
+        cols = self.item_table.columnCount()
+        if cols < 7 or not hasattr(self, "check_column"):
+            return
+        header = self.item_table.horizontalHeader()
+        header.setStretchLastSection(False)
+        header.setMinimumSectionSize(38)
+        fm = self.item_table.fontMetrics()
+
+        # Assign crisp Fluent checkbox delegate to the active check column only
+        for c in range(cols):
+            self.item_table.setItemDelegateForColumn(
+                c, self._overview_check_delegate if c == self.check_column else None
+            )
+
+        # Fixed compact checkbox column
+        header.setSectionResizeMode(self.check_column, QHeaderView.ResizeMode.Fixed)
+        self.item_table.setColumnWidth(self.check_column, 40)
+
+        # Validation item column: fit actual content cleanly without hogging half the table
+        max_name_w = fm.horizontalAdvance(self.item_table.horizontalHeaderItem(0).text() if self.item_table.horizontalHeaderItem(0) else "") + 28
+        for r in range(self.item_table.rowCount()):
+            it = self.item_table.item(r, 0)
+            if it is not None:
+                extra = 22 if not it.icon().isNull() else 0
+                max_name_w = max(max_name_w, fm.horizontalAdvance(it.text()) + 28 + extra)
+        name_w = max(132, min(208, max_name_w))
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        self.item_table.setColumnWidth(0, name_w)
+
+        # Analysis column: compact content-fitted
+        max_type_w = fm.horizontalAdvance(self.item_table.horizontalHeaderItem(2).text() if self.item_table.horizontalHeaderItem(2) else "") + 24
+        for r in range(self.item_table.rowCount()):
+            it = self.item_table.item(r, 2)
+            if it is not None:
+                max_type_w = max(max_type_w, fm.horizontalAdvance(it.text()) + 24)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
+        self.item_table.setColumnWidth(2, max(78, min(116, max_type_w)))
+
+        # Status column: compact fixed-feel width
+        header.setSectionResizeMode(6, QHeaderView.ResizeMode.Interactive)
+        self.item_table.setColumnWidth(6, 78)
+
+        # Model metric columns: share remaining space evenly so comparisons breathe
+        model_cols = sorted(set((getattr(self, "_overview_model_columns", None) or {0: 5}).values()))
+        for col in model_cols:
+            if col < cols and not self.item_table.isColumnHidden(col):
+                header.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
 
     def _select_model_from_proxy(self, model_id):
         if not self._workspace_ready:
@@ -2310,7 +4115,22 @@ class ValidationWorkspace(QWidget):
             return
         self.run_selected_button.setToolTip(self._scope_hint_text + "\n" + self._scope_hint_tooltip)
         if self._run_task is None:
-            self.run_selected_button.setText(self.tr("Evaluate checked items"))
+            total_checked = len(self.checked_ids)
+            if total_checked == 0:
+                self.run_selected_button.setText(self.tr("Evaluate checked items"))
+            else:
+                visible_ids = {item["id"] for item in self.visible_items()}
+                hidden_checked = sum(1 for sid in self.checked_ids if sid not in visible_ids)
+                if hidden_checked > 0:
+                    self.run_selected_button.setText(
+                        self.tr("Evaluate {total} ({hidden} hidden)").format(
+                            total=total_checked, hidden=hidden_checked
+                        )
+                    )
+                else:
+                    self.run_selected_button.setText(
+                        self.tr("Evaluate {total} items").format(total=total_checked)
+                    )
         idle = self._run_task is None
         saved = self.current_suite_id() is not None and self.current_suite_id() > 0
         self.new_suite_button.setEnabled(idle)
@@ -2322,12 +4142,90 @@ class ValidationWorkspace(QWidget):
     def _item_menu(self, table, pos):
         menu = QMenu(table)
         row = table.rowAt(pos.y())
+        valid_item_row = row >= 0
+        group_ctx = None
         if row >= 0:
             if table is self.sidebar_item_list:
-                table.setCurrentCell(row, 0)
-                self.item_table.selectRow(row)
+                cell = table.item(row, 0)
+                meta = cell.data(Qt.ItemDataRole.UserRole + 2) if cell is not None else None
+                if isinstance(meta, tuple) and len(meta) >= 5 and meta[0] == "group":
+                    gcheck = table.item(row, 1)
+                    gmeta = gcheck.data(Qt.ItemDataRole.UserRole + 3) if gcheck is not None else None
+                    member_ids = gmeta[2] if isinstance(gmeta, tuple) and len(gmeta) >= 3 else []
+                    group_ctx = (meta[1], meta[2], member_ids)
+                    valid_item_row = False
+                else:
+                    set_id = cell.data(Qt.ItemDataRole.UserRole) if cell is not None else None
+                    if not set_id:
+                        valid_item_row = False
+                    else:
+                        table.setCurrentCell(row, 0)
+                        target = self._item_row_for_id.get(set_id)
+                        if target is not None:
+                            self.item_table.selectRow(target)
             elif not table.selectionModel().isRowSelected(row):
                 table.selectRow(row)
+        if group_ctx is not None:
+            gkey, _glabel, member_ids = group_ctx
+            menu.addAction(
+                self.tr("View group plots"),
+                lambda key=gkey: self.open_group_gallery(key),
+            )
+            is_collapsed = gkey in self._collapsed_topics
+            menu.addAction(
+                self.tr("Expand group") if is_collapsed else self.tr("Collapse group"),
+                lambda key=gkey: (
+                    self._collapsed_topics.discard(key) if key in self._collapsed_topics else self._collapsed_topics.add(key),
+                    self._render_workspace(),
+                ),
+            )
+            menu.addSeparator()
+            all_checked = bool(member_ids) and all(sid in self.checked_ids for sid in member_ids)
+            if all_checked:
+                menu.addAction(
+                    self.tr("Uncheck group"),
+                    lambda ids=list(member_ids): self._check_group(ids, False),
+                )
+            else:
+                menu.addAction(
+                    self.tr("Check entire group"),
+                    lambda ids=list(member_ids): self._check_group(ids, True),
+                )
+            group_items = [i for i in self.visible_items() if i["id"] in set(member_ids)]
+            group_unrun = self._unrun_ids_for(group_items)
+            if group_unrun:
+                menu.addAction(
+                    self.tr("Select unrun in group ({count})").format(count=len(group_unrun)),
+                    lambda gids=list(member_ids), uids=list(group_unrun): (
+                        self.checked_ids.difference_update(gids),
+                        self._check_group(uids, True),
+                    ),
+                )
+            group_keys = list(getattr(self, "_visible_group_members", {}).keys())
+            if len(group_keys) >= 2:
+                menu.addSeparator()
+                all_collapsed = all(k in self._collapsed_topics for k in group_keys)
+                menu.addAction(
+                    self.tr("Expand all groups") if all_collapsed else self.tr("Collapse all groups"),
+                    self._toggle_collapse_all_groups,
+                )
+            if gkey != "__ungrouped__" and (self.current_suite_id() or 0) > 0 and self._run_task is None:
+                try:
+                    topic_key = int(gkey)
+                except ValueError:
+                    topic_key = None
+                if topic_key is not None:
+                    menu.addSeparator()
+                    menu.addAction(
+                        self.tr("Rename topic…"),
+                        lambda tk=topic_key: self._rename_topic_by_id(tk),
+                    )
+                    menu.addAction(
+                        self.tr("Remove topic"),
+                        lambda tk=topic_key: self._remove_topic_by_id(tk),
+                    )
+            menu.addSeparator()
+        elif valid_item_row:
             for name, action in self.manage_actions.items():
                 if table is self.item_table or name != "Open details":
                     menu.addAction(action)
@@ -2417,10 +4315,13 @@ class ValidationWorkspace(QWidget):
             self._change(lambda: self.service().create_group(self.current_suite_id(), name))
 
     def rename_topic(self):
-        key = self.topic_id
-        if not isinstance(key, int):
+        if isinstance(self.topic_id, int):
+            self._rename_topic_by_id(self.topic_id)
+
+    def _rename_topic_by_id(self, key: int):
+        topic = next((t for t in self._topics if t["id"] == key), None)
+        if topic is None:
             return
-        topic = next(t for t in self._topics if t["id"] == key)
         name, ok = QInputDialog.getText(
             self, self.tr("Rename topic"), self.tr("Topic name"), text=topic["name"]
         )
@@ -2428,9 +4329,11 @@ class ValidationWorkspace(QWidget):
             self._change(lambda: self.service().rename_group(self.current_suite_id(), key, name))
 
     def remove_topic(self):
-        key = self.topic_id
-        if isinstance(key, int):
-            self._change(lambda: self.service().remove_group(self.current_suite_id(), key))
+        if isinstance(self.topic_id, int):
+            self._remove_topic_by_id(self.topic_id)
+
+    def _remove_topic_by_id(self, key: int):
+        self._change(lambda: self.service().remove_group(self.current_suite_id(), key))
 
     def open_selected_item(self):
         ids = self._management_ids()

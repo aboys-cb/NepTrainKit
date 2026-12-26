@@ -1098,7 +1098,16 @@ class ValidationController:
                             pass
                 points = compare_frame_errors(frame_errors[quantity], baseline_errors)
                 if points:
-                    ranked = sorted(points, key=lambda p: (-p["delta"], p["frame"]))
+                    has_regressed = baseline_errors is not None and any(
+                        p["delta"] > 1e-9 for p in points
+                    )
+                    if has_regressed:
+                        ranked = sorted(
+                            (p for p in points if p["delta"] > 1e-9),
+                            key=lambda p: (-p["delta"], p["frame"]),
+                        )
+                    else:
+                        ranked = sorted(points, key=lambda p: (-p["error"], p["frame"]))
                     return [
                         int(p["frame"])
                         for p in ranked[:max_frames]
@@ -1119,10 +1128,16 @@ class ValidationController:
                 rows_meta = summary.get("rows") or []
                 picked: list[int] = []
                 for _, row_idx in scored_rows:
+                    candidates: list[int] = []
                     if isinstance(source_rows, list) and row_idx < len(source_rows):
-                        candidates = source_rows[row_idx]
+                        for sr in source_rows[row_idx]:
+                            sr_idx = int(sr)
+                            if 0 <= sr_idx < len(rows_meta) and rows_meta[sr_idx].get("terms"):
+                                candidates.extend(int(term[0]) for term in rows_meta[sr_idx]["terms"])
+                            else:
+                                candidates.append(sr_idx)
                     elif row_idx < len(rows_meta) and rows_meta[row_idx].get("terms"):
-                        candidates = [term[0] for term in rows_meta[row_idx]["terms"]]
+                        candidates = [int(term[0]) for term in rows_meta[row_idx]["terms"]]
                     else:
                         candidates = [row_idx]
                     for frame_idx in candidates:
@@ -1138,14 +1153,24 @@ class ValidationController:
         ref = energy.get("reference") or []
         pred = energy.get("predicted") or []
         if ref and len(ref) == len(pred):
-            scored_frames = [
-                (abs(float(p) - float(r)), idx)
-                for idx, (r, p) in enumerate(zip(ref, pred))
-                if r is not None and p is not None and idx < total
-            ]
-            if scored_frames:
-                scored_frames.sort(key=lambda pair: (-pair[0], pair[1]))
-                return [idx for _, idx in scored_frames[:max_frames]]
+            raw_indices = energy.get("frame_indices")
+            if isinstance(raw_indices, list) and len(raw_indices) == len(ref):
+                index_map = [int(i) for i in raw_indices]
+            elif len(ref) == total:
+                index_map = list(range(total))
+            else:
+                index_map = None
+            if index_map is not None:
+                scored_frames = [
+                    (abs(float(p) - float(r)), index_map[pos])
+                    for pos, (r, p) in enumerate(zip(ref, pred))
+                    if r is not None and p is not None and 0 <= index_map[pos] < total
+                ]
+                if scored_frames:
+                    scored_frames.sort(key=lambda pair: (-pair[0], pair[1]))
+                    return [idx for _, idx in scored_frames[:max_frames]]
+            else:
+                return []
 
         return list(range(total))
 
@@ -1159,7 +1184,7 @@ class ValidationController:
         service = self.view_service()
         if service is None:
             return None
-        base_set_id = set_id.partition("/")[0]
+        base_set_id, sep, branch_suffix = set_id.partition("/")
         benchmark = service.get_set(base_set_id)
         all_frames = list(service.set_frames(base_set_id))
         if not all_frames:
@@ -1173,11 +1198,36 @@ class ValidationController:
                     continue
                 if 0 <= idx < len(all_frames) and idx not in chosen:
                     chosen.append(idx)
+        elif sep and branch_suffix:
+            from NepTrainKit.ui.widgets.reference_response_plot import response_branches
+
+            branches = response_branches(benchmark)
+            matched = next((b for b in branches if b[0] == set_id), None)
+            if matched is not None:
+                rows_meta = (benchmark.get("summary") or {}).get("rows") or []
+                chosen = []
+                for ri in matched[2]:
+                    if 0 <= ri < len(rows_meta) and rows_meta[ri].get("terms"):
+                        for fi, _coeff in rows_meta[ri]["terms"]:
+                            idx = int(fi)
+                            if 0 <= idx < len(all_frames) and idx not in chosen:
+                                chosen.append(idx)
+                    elif 0 <= ri < len(all_frames) and ri not in chosen:
+                        chosen.append(ri)
+            else:
+                chosen = self._select_worst_frame_indices(
+                    service, benchmark, all_frames, max_frames=max_frames
+                )
         else:
             chosen = self._select_worst_frame_indices(
                 service, benchmark, all_frames, max_frames=max_frames
             )
-        selected_atoms = [all_frames[idx].copy() for idx in chosen]
+        selected_atoms = []
+        for idx in chosen:
+            atom_copy = all_frames[idx].copy()
+            atom_copy.info["validation_source_set"] = benchmark["id"]
+            atom_copy.info["validation_source_frame"] = idx
+            selected_atoms.append(atom_copy)
         label = f"{benchmark['name']} ({len(selected_atoms)} frames)" if selected_atoms else benchmark["name"]
         return benchmark, selected_atoms, label
 
@@ -1280,29 +1330,38 @@ class ValidationController:
             _message_manager().send_error_message(str(error))
             return None
 
-    def save_current(self) -> None:
+    def save_model_by_id(self, model_id: int) -> None:
         host = self.host
         service = self.view_service()
-        row = host.current_model_row()
-        if service is None or row is None:
+        if service is None:
             return
         try:
-            if row["model_id"] == 0:
+            if model_id == 0:
                 draft = host._draft
+                name = draft.name if draft is not None else ""
             else:
-                model = service.get_model(row["model_id"])
+                model = service.get_model(model_id)
                 draft = ModelDraft(
                     service.model_file(model["id"]).read_bytes(), model["source_path"]
                 )
+                name = model["name"]
             if draft is None:
                 return
-            saved = save_model_to_project(host.window(), service, draft, name=row["name"])
+            saved = save_model_to_project(host.window(), service, draft, name=name)
             if saved is not None:
-                host._draft = None
-                host.open_scorecard(None, saved["id"])
+                if model_id == 0:
+                    host._draft = None
+                host.open_scorecard(host.current_suite_id(), saved["id"])
+                host.scorecardChanged.emit()
                 _message_manager().send_success_message(_tr("Saved to project"))
         except Exception as error:
             _message_manager().send_error_message(str(error))
+
+    def save_current(self) -> None:
+        host = self.host
+        row = host.current_model_row()
+        if row is not None:
+            self.save_model_by_id(row["model_id"])
 
     def toggle_star(self) -> None:
         host = self.host
@@ -1423,33 +1482,34 @@ class ValidationController:
         except (ValueError, OSError) as error:
             _message_manager().send_error_message(str(error))
 
-    def import_reference_batch(self, *, folder: bool = False):
+    def import_reference_batch(self, *, folder: bool = False, paths: list[str] | None = None):
         from NepTrainKit.ui.widgets.reference_batch import ReferenceBatchDialog
 
         host = self.host
-        if folder:
-            directory = run_native_file_dialog(
-                QFileDialog.getExistingDirectory,
-                host,
-                _tr("Select reference dataset folder"),
-            )
-            paths = (
-                sorted(
-                    p
-                    for p in Path(directory).rglob("*")
-                    if p.suffix.lower() in (".xyz", ".extxyz") and p.is_file()
+        if paths is None:
+            if folder:
+                directory = run_native_file_dialog(
+                    QFileDialog.getExistingDirectory,
+                    host,
+                    _tr("Select reference dataset folder"),
                 )
-                if directory
-                else []
-            )
-        else:
-            paths, _ = run_native_file_dialog(
-                QFileDialog.getOpenFileNames,
-                host,
-                _tr("Select reference datasets"),
-                "",
-                "EXTXYZ (*.xyz *.extxyz)",
-            )
+                paths = (
+                    sorted(
+                        p
+                        for p in Path(directory).rglob("*")
+                        if p.suffix.lower() in (".xyz", ".extxyz") and p.is_file()
+                    )
+                    if directory
+                    else []
+                )
+            else:
+                paths, _ = run_native_file_dialog(
+                    QFileDialog.getOpenFileNames,
+                    host,
+                    _tr("Select reference datasets"),
+                    "",
+                    "EXTXYZ (*.xyz *.extxyz)",
+                )
         if not paths:
             return None
         dialog = ReferenceBatchDialog(
@@ -1473,9 +1533,17 @@ class ValidationController:
             return None
         suite = next(s for s in host.service().suites() if s["name"] == dialog.suite.text().strip())
         host.refresh(suite["id"])
+        if records and hasattr(host, "checked_ids"):
+            host.checked_ids.update(r["id"] for r in records)
+            if callable(getattr(host, "_render_workspace", None)):
+                host._render_workspace()
+            if callable(getattr(host, "_update_run_scope", None)):
+                host._update_run_scope()
         return records
 
-    def import_benchmark(self, *, accuracy: bool = False) -> list[dict] | None:
+    def import_benchmark(
+        self, *, accuracy: bool = False, initial_path: str | Path | None = None
+    ) -> list[dict] | None:
         """Import one or more reference datasets and return their records."""
         host = self.host
         service = host.service()
@@ -1486,6 +1554,8 @@ class ValidationController:
         )
         if accuracy:
             dialog.protocol_combo.setCurrentIndex(dialog.protocol_combo.findData("accuracy"))
+        if initial_path:
+            dialog.load_file(initial_path)
         if not dialog.exec():
             return None
         try:
@@ -1502,6 +1572,12 @@ class ValidationController:
         suite = next((item for item in service.suites() if item["name"] == suite_name), None)
         host.refresh(suite["id"] if suite else None)
         host._set_property_kind(records[0]["protocol"])
+        if hasattr(host, "checked_ids"):
+            host.checked_ids.update(r["id"] for r in records)
+            if callable(getattr(host, "_render_workspace", None)):
+                host._render_workspace()
+            if callable(getattr(host, "_update_run_scope", None)):
+                host._update_run_scope()
         return records
 
     # -- run scope & background execution -------------------------------------

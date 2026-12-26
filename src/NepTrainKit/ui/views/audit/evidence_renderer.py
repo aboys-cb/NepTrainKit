@@ -41,14 +41,25 @@ def _tr(text: str) -> str:
 
 
 def composition_formula(
-    elements: tuple[str, ...], fractions: tuple[float, ...]
+    elements: tuple[str, ...],
+    fractions: tuple[float, ...],
+    *,
+    primary_element: str | None = None,
+    precision: int = 2,
 ) -> str:
-    """Format a normalized composition point as ``El xx.xx% · ...``."""
-    populated = [
-        f"{element} {fraction:.2%}"
+    """Format a normalized composition point, optionally pinning ``primary_element`` first."""
+    pairs = [
+        (element, fraction)
         for element, fraction in zip(elements, fractions)
         if fraction > 1.0e-10
     ]
+    if primary_element and primary_element in elements:
+        idx = elements.index(primary_element)
+        primary_val = fractions[idx] if idx < len(fractions) else 0.0
+        rest = [(el, fr) for el, fr in pairs if el != primary_element]
+        pairs = [(primary_element, primary_val)] + rest
+    fmt = f".{max(2, int(precision))}%"
+    populated = [f"{element} {fraction:{fmt}}" for element, fraction in pairs]
     return " · ".join(populated) or "—"
 
 
@@ -66,19 +77,35 @@ def element_fraction_groups(
     )
 
 
-def parse_target_points(owner: Any) -> tuple[float, ...]:
-    """Parse percentage key points from the target definition input."""
+def _parse_target_points_detailed(owner: Any) -> tuple[tuple[float, ...], list[str]]:
+    """Parse percentage key points (accepting optional %/％) and collect invalid tokens."""
     values: list[float] = []
-    for token in re.split(r"[,，;；\s]+", owner.target_points_edit.text().strip()):
+    invalid: list[str] = []
+    raw_text = owner.target_points_edit.text().strip()
+    if not raw_text:
+        return (), []
+    for raw_token in re.split(r"[,，;；\s]+", raw_text):
+        token = raw_token.strip()
         if not token:
             continue
+        cleaned = token.rstrip("%％").strip()
         try:
-            value = float(token) / 100.0
+            value = float(cleaned) / 100.0
         except ValueError:
+            invalid.append(token)
             continue
-        if 0.0 <= value <= 1.0 and value not in values:
+        if not (0.0 <= value <= 1.0):
+            invalid.append(token)
+            continue
+        if not any(abs(value - existing) <= 1.0e-9 for existing in values):
             values.append(value)
-    return tuple(sorted(values))
+    return tuple(sorted(values)), invalid
+
+
+def parse_target_points(owner: Any) -> tuple[float, ...]:
+    """Parse percentage key points from the target definition input."""
+    values, _invalid = _parse_target_points_detailed(owner)
+    return values
 
 
 def parse_target_config_types(owner: Any) -> tuple[str, ...]:
@@ -329,6 +356,33 @@ def composition_plot(
     }
 
 
+def ternary_composition_plot(owner: Any) -> dict[str, Any] | None:
+    """Build a ternary Gibbs triangle payload for 3-element datasets."""
+    _tr = resolve_tr(owner)
+    inventory = owner._inventory()
+    if inventory is None or len(inventory.elements) != 3 or not inventory.composition_points:
+        return None
+    el_a, el_b, el_c = inventory.elements
+    points = tuple(
+        {
+            "label": composition_formula(inventory.elements, pt.fractions),
+            "fractions": tuple(float(f) for f in pt.fractions[:3]),
+            "count": int(pt.structure_count),
+            "indices": tuple(int(i) for i in pt.structure_indices),
+        }
+        for pt in inventory.composition_points
+    )
+    return {
+        "kind": "ternary_composition",
+        "id": f"inventory:ternary:{el_a}-{el_b}-{el_c}",
+        "title": _tr("Ternary composition space ({a}–{b}–{c})").format(
+            a=el_a, b=el_b, c=el_c
+        ),
+        "elements": (el_a, el_b, el_c),
+        "points": points,
+    }
+
+
 def refresh_composition_map(
     owner: Any,
     index: int = -1,
@@ -349,6 +403,35 @@ def refresh_composition_map(
         owner.composition_phase_summary_label.hide()
         owner.composition_table.setRowCount(0)
         return
+
+    ternary_btn = getattr(owner, "composition_ternary_toggle", None)
+    use_ternary = bool(
+        ternary_btn is not None
+        and ternary_btn.isChecked()
+        and len(inventory.elements) == 3
+    )
+    if hasattr(owner, "composition_1d_controls"):
+        owner.composition_1d_controls.setVisible(not use_ternary)
+    owner.composition_element_selector.setVisible(not use_ternary)
+    owner.composition_view_selector.setVisible(not use_ternary)
+    if hasattr(owner, "target_drawer_toggle"):
+        owner.target_drawer_toggle.setVisible(not use_ternary)
+        if use_ternary and owner.target_drawer_toggle.isChecked():
+            owner.target_drawer_toggle.setChecked(False)
+    owner.composition_chart.setMinimumHeight(216 if use_ternary else 176)
+    if use_ternary:
+        owner.composition_phase_summary_label.hide()
+        el_a, el_b, el_c = inventory.elements
+        owner.composition_map_hint.setText(
+            _tr(
+                "{points} exact compositions in {a}–{b}–{c} ternary space. Dot size and color show frame count; click any point to inspect."
+            ).format(points=len(inventory.composition_points), a=el_a, b=el_b, c=el_c)
+        )
+        owner.composition_chart.set_plot(ternary_composition_plot(owner))
+        if refresh_table:
+            owner._populate_composition_table(element)
+        return
+
     hint = _tr(
         "{points} exact normalized composition points across {structures:,} structures. "
         "Supercells with the same atomic fractions are merged."
@@ -385,7 +468,14 @@ def refresh_composition_map(
     else:
         owner.composition_phase_summary_label.hide()
     owner.composition_map_hint.setText(hint)
-    owner.composition_chart.set_plot(owner._composition_plot(element))
+    active_target_pts = (
+        getattr(owner, "_active_target_points", ())
+        if getattr(owner, "_active_target_element", "") == element
+        else ()
+    )
+    owner.composition_chart.set_plot(
+        owner._composition_plot(element, target_points=active_target_pts)
+    )
     if refresh_table:
         owner._populate_composition_table(element)
 
@@ -661,8 +751,11 @@ def populate_composition_table(owner: Any, element: str) -> None:
         table.clearContents()
         table.setRowCount(len(points))
         for row, point in enumerate(points):
-            formula = owner._composition_formula(
-                inventory.elements, point.fractions
+            formula = composition_formula(
+                inventory.elements, point.fractions, primary_element=element
+            )
+            full_formula = composition_formula(
+                inventory.elements, point.fractions, primary_element=element, precision=4
             )
             formula_item = QTableWidgetItem(formula)
             formula_item.setData(
@@ -674,14 +767,17 @@ def populate_composition_table(owner: Any, element: str) -> None:
             )
             table.setItem(row, 0, formula_item)
             count_item = QTableWidgetItem(f"{point.structure_count:,}")
-            count_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            count_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             table.setItem(row, 1, count_item)
-            share_item = QTableWidgetItem(f"{point.share:.2%}")
-            share_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            share_item = QTableWidgetItem(f"{point.share:.1%}")
+            share_item.setData(Qt.ItemDataRole.UserRole, float(point.share))
+            share_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             table.setItem(row, 2, share_item)
             atom_counts = (
                 ", ".join(
-                    f"{count} atoms × {structures:,}"
+                    _tr("{count} atoms × {structures:,}").format(
+                        count=count, structures=structures
+                    )
                     for count, structures in point.atom_counts
                 )
                 or "—"
@@ -703,6 +799,7 @@ def populate_composition_table(owner: Any, element: str) -> None:
             config_item.setToolTip(all_config_types)
             table.setItem(row, 4, config_item)
             formula_item.setToolTip(
+                f"{full_formula}\n"
                 f"{_tr('Atom counts')}: {atom_counts}\n"
                 f"{_tr('Configuration types')}: "
                 f"{all_config_types or _tr('Not labeled')}"
@@ -812,8 +909,53 @@ def apply_composition_target(owner: Any) -> None:
     minimum = owner.target_minimum_spin.value() / 100.0
     maximum = owner.target_maximum_spin.value() / 100.0
     if maximum < minimum:
-        minimum, maximum = maximum, minimum
-    explicit_points = owner._parse_target_points()
+        owner.target_table.setRowCount(0)
+        owner.target_table.hide()
+        owner.target_result_summary_label.setText(
+            _tr("Invalid range: minimum ({min:.1%}) is greater than maximum ({max:.1%}).").format(
+                min=minimum, max=maximum
+            )
+        )
+        owner.target_result_summary_label.show()
+        owner._selected_target_indices = []
+        owner.target_selection_label.clear()
+        owner.target_show_button.setEnabled(False)
+        owner.target_show_button.hide()
+        return
+    explicit_points, invalid_tokens = _parse_target_points_detailed(owner)
+    if invalid_tokens:
+        owner.target_table.setRowCount(0)
+        owner.target_table.hide()
+        owner.target_result_summary_label.setText(
+            _tr("Invalid target point(s): {tokens}. Enter percentages between 0 and 100.").format(
+                tokens=", ".join(invalid_tokens)
+            )
+        )
+        owner.target_result_summary_label.show()
+        owner._selected_target_indices = []
+        owner.target_selection_label.clear()
+        owner.target_show_button.setEnabled(False)
+        owner.target_show_button.hide()
+        return
+    out_of_range = tuple(
+        p for p in explicit_points if p < minimum - 1.0e-8 or p > maximum + 1.0e-8
+    )
+    if out_of_range:
+        owner.target_table.setRowCount(0)
+        owner.target_table.hide()
+        owner.target_result_summary_label.setText(
+            _tr("Key point(s) {pts} fall outside the selected range {min:.1%}–{max:.1%}.").format(
+                pts=", ".join(f"{p:.1%}" for p in out_of_range),
+                min=minimum,
+                max=maximum,
+            )
+        )
+        owner.target_result_summary_label.show()
+        owner._selected_target_indices = []
+        owner.target_selection_label.clear()
+        owner.target_show_button.setEnabled(False)
+        owner.target_show_button.hide()
+        return
     if explicit_points:
         points = explicit_points
         chart_target_points = explicit_points
@@ -828,10 +970,22 @@ def apply_composition_target(owner: Any) -> None:
         )
         chart_target_points = tuple(dict.fromkeys((minimum, maximum)))
         mode_summary = _tr(
-            "No key points were entered. Showing {count} existing {element} fraction points "
-            "inside the selected range. This is an inventory view and cannot reveal missing "
-            "points between existing samples."
+            "No key points entered. Showing {count} existing {element} points in range."
         ).format(count=len(points), element=element)
+    # Sync composition chart to target element and overlay target guides directly!
+    owner._active_target_element = element
+    owner._active_target_points = chart_target_points
+    if hasattr(owner, "composition_element_selector"):
+        comp_idx = owner.composition_element_selector.findData(element)
+        if comp_idx >= 0 and owner.composition_element_selector.currentData() != element:
+            owner.composition_element_selector.blockSignals(True)
+            owner.composition_element_selector.setCurrentIndex(comp_idx)
+            owner.composition_element_selector.blockSignals(False)
+            owner._populate_composition_table(element)
+    if hasattr(owner, "composition_chart"):
+        owner.composition_chart.set_plot(
+            owner._composition_plot(element, target_points=chart_target_points)
+        )
     owner.target_chart.set_plot(
         owner._composition_plot(element, target_points=chart_target_points)
     )
@@ -854,10 +1008,13 @@ def apply_composition_target(owner: Any) -> None:
         owner.target_table.setItem(
             0, 5, QTableWidgetItem(_tr("Review nearby compositions"))
         )
+        owner.target_table.show()
         owner.target_result_summary_label.setText(mode_summary)
+        owner.target_result_summary_label.show()
         owner._selected_target_indices = []
         owner.target_selection_label.clear()
         owner.target_show_button.setEnabled(False)
+        owner.target_show_button.show()
         return
     config_types = owner._parse_target_config_types()
     minimum_structure_count = (
@@ -899,6 +1056,9 @@ def apply_composition_target(owner: Any) -> None:
             unknown=status_counts[TargetSupportStatus.UNJUDGEABLE],
         )
     owner.target_result_summary_label.setText(mode_summary + " " + rule_summary)
+    owner.target_result_summary_label.show()
+    owner.target_table.show()
+    owner.target_show_button.show()
     owner.target_table.clearContents()
     owner.target_table.setRowCount(len(cells))
     status_text = {
@@ -1090,23 +1250,44 @@ def compute_live_model_error_breakdown(
         | set(per_prop_sid["virial"])
     )
     all_structures = getattr(getattr(result_data, "structure", None), "all_data", ())
-    groups: dict[str, list[int]] = {}
+    groups: dict[Any, tuple[str, list[int]]] = {}
     inventory = getattr(audit_result, "inventory", None) if audit_result is not None else None
     if group_by == "composition" and inventory is not None:
         eval_set = set(evaluated_sids)
-        for point in inventory.composition_points:
-            matched = [int(i) for i in point.structure_indices if int(i) in eval_set]
-            if not matched:
-                continue
-            label = composition_formula(inventory.elements, point.fractions)
-            groups.setdefault(label, []).extend(matched)
+        active_points = [
+            (point, [int(i) for i in point.structure_indices if int(i) in eval_set])
+            for point in inventory.composition_points
+        ]
+        active_points = [(pt, m) for pt, m in active_points if m]
+        # Disambiguate distinct reduced_counts whose 2-decimal percentages collide (e.g. Fe200Ni vs Fe201Ni).
+        label_counts: dict[str, int] = {}
+        for pt, _m in active_points:
+            lbl = composition_formula(inventory.elements, pt.fractions)
+            label_counts[lbl] = label_counts.get(lbl, 0) + 1
+        for pt, matched in active_points:
+            base_lbl = composition_formula(inventory.elements, pt.fractions)
+            if label_counts.get(base_lbl, 0) > 1:
+                stoich = "".join(
+                    f"{el}{'' if cnt == 1 else cnt}"
+                    for el, cnt in zip(inventory.elements, pt.reduced_counts)
+                    if int(cnt) > 0
+                )
+                label = f"{composition_formula(inventory.elements, pt.fractions, precision=4)} ({stoich})"
+            else:
+                label = base_lbl
+            key = tuple(int(c) for c in pt.reduced_counts)
+            if key not in groups:
+                groups[key] = (label, [])
+            groups[key][1].extend(matched)
     elif group_by == "composition":
         for sid in evaluated_sids:
             if 0 <= sid < len(all_structures):
                 label = str(getattr(all_structures[sid], "formula", "") or "—")
             else:
                 label = "—"
-            groups.setdefault(label, []).append(sid)
+            if label not in groups:
+                groups[label] = (label, [])
+            groups[label][1].append(sid)
     else:
         for sid in evaluated_sids:
             if 0 <= sid < len(all_structures):
@@ -1114,10 +1295,12 @@ def compute_live_model_error_breakdown(
             else:
                 tag = ""
             label = tag or _tr("Not labeled")
-            groups.setdefault(label, []).append(sid)
+            if label not in groups:
+                groups[label] = (label, [])
+            groups[label][1].append(sid)
 
     rows = []
-    for label, idxs in groups.items():
+    for _key, (label, idxs) in groups.items():
         clean = tuple(sorted(set(idxs)))
         e_metrics = _aggregate_group_mae_rmse(per_prop_sid["energy"], clean)
         f_metrics = _aggregate_group_mae_rmse(per_prop_sid["force"], clean)
@@ -1201,7 +1384,41 @@ def update_model_scope_summary(owner: Any, _index: int = -1) -> None:
         group_by=group_by,
     )
 
+    if hasattr(owner, "model_badge_label"):
+        if declared:
+            owner.model_badge_label.setText(
+                _tr("Model: {present}/{declared} elements").format(
+                    present=len(analyzed), declared=len(declared)
+                )
+            )
+            tip = _tr("Present: {present}").format(
+                present=", ".join(analyzed) or "—"
+            )
+            if absent:
+                tip += "\n" + _tr("Absent model elements: {elements}").format(
+                    elements=", ".join(absent)
+                )
+            owner.model_badge_label.setToolTip(tip)
+            owner.model_badge_label.show()
+        else:
+            owner.model_badge_label.hide()
+
+    def _set_model_panel_compact(compact: bool) -> None:
+        if not hasattr(owner, "model_panel"):
+            return
+        owner.model_panel.setProperty("compact", compact)
+        if hasattr(owner, "model_header_widget"):
+            owner.model_header_widget.setVisible(not compact)
+        if hasattr(owner, "_model_panel_layout"):
+            if compact:
+                owner._model_panel_layout.setContentsMargins(12, 7, 12, 7)
+            else:
+                owner._model_panel_layout.setContentsMargins(14, 10, 14, 10)
+        owner.model_panel.style().unpolish(owner.model_panel)
+        owner.model_panel.style().polish(owner.model_panel)
+
     if breakdown is None:
+        _set_model_panel_compact(True)
         if group_selector is not None:
             group_selector.hide()
         if error_table is not None:
@@ -1210,10 +1427,7 @@ def update_model_scope_summary(owner: Any, _index: int = -1) -> None:
         if not declared:
             owner.model_empty_label.setText(
                 _tr(
-                    "No independent model evidence is attached. There are no reference and prediction values "
-                    "that have passed structure mapping and unit checks. Show NEP predictions on the current "
-                    "training data may be used for error browsing, but are not automatically treated as "
-                    "independent model validation evidence."
+                    "No active predictions attached yet. Run predictions in Dataset Display to browse errors by group here."
                 )
             )
             owner.model_empty_label.setToolTip("")
@@ -1222,11 +1436,8 @@ def update_model_scope_summary(owner: Any, _index: int = -1) -> None:
         if absent:
             owner.model_empty_label.setText(
                 _tr(
-                    "The model declares {declared} elements; this dataset contains {present}: {elements}. "
-                    "The other {absent} model elements are absent, so their compositions and local environments "
-                    "cannot be audited here. Neighbor analysis computes only present elements. This is informational "
-                    "and may be intentional for a subsystem or universal model. Independent reference and prediction "
-                    "evidence has not been attached."
+                    "Model covers {present}/{declared} dataset elements ({elements}); {absent} model elements are not in this dataset. "
+                    "Run predictions in Dataset Display to view group errors."
                 ).format(
                     declared=len(declared),
                     present=len(analyzed),
@@ -1242,13 +1453,13 @@ def update_model_scope_summary(owner: Any, _index: int = -1) -> None:
             return
         owner.model_empty_label.setText(
             _tr(
-                "All {count} model-declared elements occur in this dataset: {elements}. "
-                "Independent reference and prediction evidence has not been attached."
+                "All {count} model elements are present ({elements}). Run predictions in Dataset Display to view group errors."
             ).format(count=len(declared), elements=present_text)
         )
         owner.model_empty_label.setToolTip("")
         return
 
+    _set_model_panel_compact(False)
     overall = breakdown["overall"]
     summary_parts: list[str] = []
     if overall.get("energy") is not None:
@@ -1316,13 +1527,13 @@ def update_model_scope_summary(owner: Any, _index: int = -1) -> None:
                 label_item.setData(Qt.ItemDataRole.UserRole, item["structure_indices"])
                 label_item.setToolTip(item["label"])
                 count_item = QTableWidgetItem(f"{item['count']:,}")
-                count_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                count_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 e_item = QTableWidgetItem(_format_mae_rmse_cell(item["energy"]))
-                e_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                e_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 f_item = QTableWidgetItem(_format_mae_rmse_cell(item["force"]))
-                f_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                f_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 v_item = QTableWidgetItem(_format_mae_rmse_cell(item["virial"]))
-                v_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                v_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 error_table.setItem(row_idx, 0, label_item)
                 error_table.setItem(row_idx, 1, count_item)
                 error_table.setItem(row_idx, 2, e_item)
@@ -1636,8 +1847,8 @@ def magnetic_evidence_plots(owner: Any) -> list[dict[str, Any]]:
                     "kind": "categorical_bars",
                     "id": "magnetic_evidence:chem_mag_coupling",
                     "title": _tr("1NN chemical-environment magnetic coupling (atom counts)"),
-                    "x_label": _tr("Chemical environment (element · unlike 1NN)"),
-                    "y_label": _tr("Atom environments"),
+                    "x_label": _tr("Atom environments"),
+                    "y_label": _tr("Chemical environment (element · unlike 1NN)"),
                     "series": (
                         {
                             "id": "chem_mag_coupling",
@@ -1734,11 +1945,19 @@ def update_magnetic_sro_panel(
         return
     if not visible:
         owner.sro_evidence_panel.hide()
+        if hasattr(owner, "evidence_lower_box"):
+            owner.evidence_lower_box.setVisible(
+                hasattr(owner, "ward_table") and owner.ward_table.isVisible()
+            )
         return
     modes = _magnetic_sro_modes(owner, chemical_only=chemical_only)
     if not modes:
         owner.sro_evidence_table.setRowCount(0)
         owner.sro_evidence_panel.hide()
+        if hasattr(owner, "evidence_lower_box"):
+            owner.evidence_lower_box.setVisible(
+                hasattr(owner, "ward_table") and owner.ward_table.isVisible()
+            )
         return
     previous = owner.sro_mode_selector.currentData()
     owner.sro_mode_selector.blockSignals(True)
@@ -1750,6 +1969,8 @@ def update_magnetic_sro_panel(
     owner.sro_mode_selector.blockSignals(False)
     owner.sro_mode_selector.setVisible(len(modes) > 1)
     owner.sro_evidence_panel.show()
+    if hasattr(owner, "evidence_lower_box"):
+        owner.evidence_lower_box.show()
     refresh_magnetic_sro_table(owner)
 
 
@@ -1759,10 +1980,24 @@ def refresh_magnetic_sro_table(owner: Any) -> None:
     if not hasattr(owner, "sro_evidence_table"):
         return
     table = owner.sro_evidence_table
+    # Always invalidate previous selection when switching SRO modes so stale structures are never emitted.
+    owner._selected_chart_indices = []
+    if hasattr(owner, "chart_selection_label"):
+        owner.chart_selection_label.clear()
+    if hasattr(owner, "chart_send_button"):
+        owner.chart_send_button.setEnabled(False)
     if owner._result is None:
+        table.clearSelection()
         table.setRowCount(0)
         return
     mode = owner.sro_mode_selector.currentData() or "magnetic_sro"
+    if hasattr(owner, "sro_evidence_title"):
+        mode_titles = {
+            "magnetic_sro": _tr("Shell magnetic SRO (1NN / 2NN)"),
+            "chemical_sro": _tr("Chemical SRO (Warren-Cowley α)"),
+            "chem_mag_coupling": _tr("1NN chemical-magnetic coupling"),
+        }
+        owner.sro_evidence_title.setText(mode_titles.get(mode, _tr("Short-range order & coupling")))
     mag_inv = owner._result.magnetic_inventory
     summary = (
         summarize_magnetic_inventory(mag_inv) if mag_inv is not None else None
@@ -1777,16 +2012,19 @@ def refresh_magnetic_sro_table(owner: Any) -> None:
         else ()
     )
     if mode != "chemical_sro" and summary is None:
+        table.clearSelection()
         table.setRowCount(0)
         return
     owner.sro_evidence_hint.setText(
         _tr(
-            "Click a row to select matching structures; double-click to open them in Dataset Display."
+            "Click a row to select matching structures; double-click to open in Dataset Display."
         )
     )
 
     table.blockSignals(True)
     table.setUpdatesEnabled(False)
+    table.clearSelection()
+    table.setCurrentCell(-1, -1)
     try:
         if mode == "magnetic_sro":
             indices_by_key: dict[tuple[int, str, str], list[int]] = {}
@@ -1977,20 +2215,33 @@ def sync_phase_dimension_item(owner: Any) -> None:
     if item is None:
         item = QListWidgetItem()
         item.setData(Qt.ItemDataRole.UserRole, "phase_evidence")
-        owner.dimension_list.insertItem(1, item)
+        owner.dimension_list.insertItem(0, item)
     phase_inventory = owner._result.phase_inventory
     phase_meta = owner._result.overview_metrics.get("phase_inventory", {})
     status = (
         phase_meta.get("status") if isinstance(phase_meta, Mapping) else None
     )
     if phase_inventory is not None:
-        detail = _tr("Calculated · {count:,} structures").format(
-            count=phase_inventory.analyzed_structure_count
+        counts: dict[str, int] = {}
+        for pt in phase_inventory.composition_points:
+            for st in pt.structures:
+                lbl = phase_partition_label(st)
+                counts[lbl] = counts.get(lbl, 0) + 1
+        top_parts = [
+            f"{owner._phase_display_name(lbl)} {cnt:,}"
+            for lbl, cnt in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:2]
+        ]
+        detail = (
+            " · ".join(top_parts)
+            if top_parts
+            else _tr("{count:,} frames").format(
+                count=phase_inventory.analyzed_structure_count
+            )
         )
     elif status == "pending":
-        detail = _tr("Calculating all structures")
+        detail = _tr("Analyzing...")
     else:
-        detail = _tr("Not calculated")
+        detail = _tr("Not analyzed")
     item.setText(f"{owner._dimension_title('phase_evidence')}\n{detail}")
     item.setToolTip(owner._phase_evidence_status_text())
 
@@ -2017,20 +2268,21 @@ def sync_magnetic_dimension_item(owner: Any) -> None:
     if item is None:
         item = QListWidgetItem()
         item.setData(Qt.ItemDataRole.UserRole, "magnetic_evidence")
-        owner.dimension_list.insertItem(2, item)
+        insert_row = 1 if owner.dimension_list.count() >= 1 else 0
+        owner.dimension_list.insertItem(insert_row, item)
     inventory = owner._result.magnetic_inventory
     meta = owner._result.overview_metrics.get("magnetic_inventory", {})
     status = meta.get("status") if isinstance(meta, Mapping) else None
     if inventory is not None and inventory.analyzed_structure_count > 0:
-        detail = _tr("Calculated · {count:,} spin structures").format(
+        detail = _tr("{count:,} spin frames").format(
             count=inventory.analyzed_structure_count
         )
     elif status == "pending":
-        detail = _tr("Calculating all spin structures")
+        detail = _tr("Analyzing...")
     elif status == "no-spin" or inventory is not None:
-        detail = _tr("No spin:R:3 data")
+        detail = _tr("No spin data")
     else:
-        detail = _tr("Not calculated")
+        detail = _tr("Not analyzed")
     item.setText(f"{owner._dimension_title('magnetic_evidence')}\n{detail}")
     item.setToolTip(owner._magnetic_evidence_status_text())
 
@@ -2238,17 +2490,17 @@ def sync_chemical_sro_dimension_item(owner: Any) -> None:
     else:
         item = QListWidgetItem()
         item.setData(Qt.ItemDataRole.UserRole, "chemical_sro_evidence")
-        insert_row = 1
+        insert_row = 0
         for row in range(owner.dimension_list.count()):
             key = owner.dimension_list.item(row).data(Qt.ItemDataRole.UserRole)
             if key in {"phase_evidence", "magnetic_evidence"}:
                 insert_row = max(insert_row, row + 1)
         owner.dimension_list.insertItem(insert_row, item)
     if inventory is not None and inventory.analyzed_structure_count > 0:
-        detail = _tr("Calculated · {count:,} alloy structures").format(
+        detail = _tr("{count:,} alloy frames").format(
             count=inventory.analyzed_structure_count
         )
     else:
-        detail = _tr("Calculating multi-element SRO")
+        detail = _tr("Analyzing...")
     item.setText(f"{owner._dimension_title('chemical_sro_evidence')}\n{detail}")
     item.setToolTip(owner._chemical_sro_evidence_status_text())

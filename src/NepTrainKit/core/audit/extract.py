@@ -22,6 +22,9 @@ class StructureAuditRecord:
     max_force: float | None
     virial_norm: float | None
     ward: WardLabels | None = None
+    volume_per_atom: float | None = None
+    mean_moment: float | None = None
+    max_mforce: float | None = None
 
 
 def _composition(elements: Sequence[str]) -> dict[str, float]:
@@ -49,9 +52,12 @@ def _safe_energy_per_atom(structure: Structure) -> float | None:
 def _safe_max_force(structure: Structure) -> float | None:
     try:
         if _flag(structure, "has_forces"):
-            forces = np.asarray(structure.forces, dtype=np.float64).reshape(-1, 3)
-            if forces.size:
-                return float(np.linalg.norm(forces, axis=1).max())
+            forces = np.asarray(structure.forces, dtype=np.float64)
+            if forces.ndim != 2 or forces.shape[1] != 3 or forces.shape[0] == 0:
+                return None
+            if not np.all(np.isfinite(forces)):
+                return None
+            return float(np.linalg.norm(forces, axis=1).max())
     except Exception:
         return None
     return None
@@ -60,9 +66,93 @@ def _safe_max_force(structure: Structure) -> float | None:
 def _safe_virial_norm(structure: Structure) -> float | None:
     try:
         if _flag(structure, "has_virial"):
-            virial = np.asarray(structure.virial, dtype=np.float64).reshape(-1)
-            if virial.size:
+            if hasattr(structure, "nep_virial"):
+                virial = np.asarray(structure.nep_virial, dtype=np.float64).reshape(-1)
+            else:
+                num_atoms = max(1, int(getattr(structure, "num_atoms", 1) or 1))
+                virial = np.asarray(structure.virial, dtype=np.float64).reshape(-1) / float(num_atoms)
+            if virial.size and np.all(np.isfinite(virial)):
                 return float(np.linalg.norm(virial))
+    except Exception:
+        return None
+    return None
+
+
+def _safe_volume_per_atom(structure: Structure) -> float | None:
+    try:
+        num_atoms = int(structure.num_atoms)
+        if num_atoms <= 0:
+            return None
+        cell = np.asarray(structure.cell, dtype=np.float64)
+        if cell.shape != (3, 3) or not np.all(np.isfinite(cell)):
+            return None
+        vol = abs(float(np.linalg.det(cell)))
+        if vol <= 1.0e-12 or not np.isfinite(vol):
+            return None
+        return vol / float(num_atoms)
+    except Exception:
+        return None
+
+
+def _safe_mean_moment(structure: Structure) -> float | None:
+    try:
+        props = getattr(structure, "atomic_properties", None)
+        if not isinstance(props, dict) or "spin" not in props:
+            return None
+        spin = np.asarray(props["spin"], dtype=np.float64)
+        if spin.ndim != 2 or spin.shape[1] != 3 or spin.shape[0] == 0:
+            return None
+        if not np.all(np.isfinite(spin)):
+            return None
+        norms = np.linalg.norm(spin, axis=1)
+        mag = norms[norms > 1.0e-4]
+        return float(mag.mean()) if mag.size else 0.0
+    except Exception:
+        return None
+
+
+def _safe_max_mforce(structure: Structure) -> float | None:
+    try:
+        props = getattr(structure, "atomic_properties", None)
+        if not isinstance(props, dict):
+            return None
+        raw = props.get("force_mag") if "force_mag" in props else props.get("mforce")
+        if raw is None:
+            return None
+        mf = np.asarray(raw, dtype=np.float64)
+        n_atoms = int(getattr(structure, "num_atoms", 0) or 0)
+        spin_raw = props.get("spin")
+        mag_mask: np.ndarray | None = None
+        if spin_raw is not None:
+            sp = np.asarray(spin_raw, dtype=np.float64)
+            if sp.ndim == 2 and sp.shape[1] >= 3 and sp.shape[0] == n_atoms and np.all(np.isfinite(sp[:, :3])):
+                mag_mask = np.linalg.norm(sp[:, :3], axis=1) > 1.0e-4
+
+        if mf.ndim == 2 and mf.shape[1] >= 3:
+            mf3 = mf[:, :3]
+            if n_atoms > 0 and mf3.shape[0] != n_atoms:
+                return None
+            row_all_finite = np.all(np.isfinite(mf3), axis=1)
+            row_all_nan = np.all(np.isnan(mf3), axis=1)
+            # Reject partial-component NaN rows
+            if np.any(~row_all_finite & ~row_all_nan):
+                return None
+            if mag_mask is not None:
+                # Every magnetic site must have finite magnetic force
+                if np.any(mag_mask & ~row_all_finite):
+                    return None
+                target = mf3[mag_mask] if np.any(mag_mask) else mf3[row_all_finite]
+            else:
+                if not np.all(row_all_finite):
+                    return None
+                target = mf3
+            if target.shape[0] > 0:
+                return float(np.linalg.norm(target, axis=1).max())
+        else:
+            flat = mf.ravel()
+            if flat.size == 0 or not np.all(np.isfinite(flat)):
+                return None
+            return float(np.abs(flat).max())
     except Exception:
         return None
     return None
@@ -80,6 +170,9 @@ def _record_from_structure(index: int, structure: Structure) -> StructureAuditRe
         max_force=_safe_max_force(structure),
         virial_norm=_safe_virial_norm(structure),
         ward=ward_labels(structure),
+        volume_per_atom=_safe_volume_per_atom(structure),
+        mean_moment=_safe_mean_moment(structure),
+        max_mforce=_safe_max_mforce(structure),
     )
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timezone
-from math import isfinite
+from math import gcd, isfinite
 from time import perf_counter
 from typing import Any
 
@@ -42,7 +42,7 @@ from .sro_inventory import (
     CHEMICAL_SRO_SCHEMA_VERSION,
     build_chemical_sro_inventory,
 )
-from .result import AuditContext, AuditDimension, AuditResult, AuditRun, AuditStatus
+from .result import AuditContext, AuditDimension, AuditResult, AuditRun, AuditStatus, PhysicsTelemetry
 
 
 def _restrict_profile_to_records(
@@ -319,6 +319,40 @@ def complete_structure_evidence(result_data: Any, result: AuditResult, *, progre
     )
 
 
+def _reduced_formula(record) -> str:
+    if not record.composition or record.num_atoms <= 0:
+        return str(record.formula or "—")
+    counts = [
+        (el, max(1, int(round(float(frac) * record.num_atoms))))
+        for el, frac in sorted(record.composition.items())
+        if float(frac) > 1.0e-10
+    ]
+    if not counts:
+        return str(record.formula or "—")
+    divisor = 0
+    for _el, cnt in counts:
+        divisor = gcd(divisor, cnt)
+    divisor = max(1, divisor)
+    return "".join(f"{el}{'' if cnt // divisor == 1 else cnt // divisor}" for el, cnt in counts)
+
+
+def _build_physics_telemetry(records) -> PhysicsTelemetry | None:
+    if not records:
+        return None
+    return PhysicsTelemetry(
+        indices=tuple(int(r.index) for r in records),
+        formulas=tuple(_reduced_formula(r) for r in records),
+        config_types=tuple(str(r.config_type or "").strip() for r in records),
+        num_atoms=tuple(int(r.num_atoms) for r in records),
+        volume_per_atom=tuple(r.volume_per_atom for r in records),
+        energy_per_atom=tuple(r.energy_per_atom for r in records),
+        max_force=tuple(r.max_force for r in records),
+        virial_norm=tuple(r.virial_norm for r in records),
+        mean_moment=tuple(r.mean_moment for r in records),
+        max_mforce=tuple(r.max_mforce for r in records),
+    )
+
+
 def build_audit(context: AuditContext) -> AuditRun:
     """Build one immutable assessment run through the public core seam."""
     audit_started = perf_counter()
@@ -524,6 +558,7 @@ def build_audit(context: AuditContext) -> AuditRun:
         phase_inventory=phase_inventory,
         magnetic_inventory=magnetic_inventory,
         chemical_sro_inventory=chemical_sro_inventory,
+        physics_telemetry=_build_physics_telemetry(records),
     )
     timings_ms["result_assembly"] = (perf_counter() - stage_started) * 1000.0
 

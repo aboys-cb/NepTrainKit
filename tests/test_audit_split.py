@@ -409,21 +409,20 @@ def test_bilingual_rendering_hits_translations_across_all_split_modules():
     en_widget = TrainingSetAuditWidget()
     try:
         en_widget.set_result(result)
-        assert en_widget.header_label.text() == "Training Set Audit"
+        assert en_widget.header_label.text() == "Dataset Audit"
         assert not hasattr(en_widget, "ai_prompt_pack_button")
         assert not hasattr(en_widget, "create_ai_prompt_pack_dialog")
-        assert [en_widget.page_tabs.tabText(i) for i in range(4)] == [
+        assert [en_widget.page_tabs.tabText(i) for i in range(3)] == [
             "Overview",
-            "Data map",
-            "Review queue",
-            "Target & model",
+            "Issues & gaps",
+            "Physical evidence",
         ]
-        assert en_widget.matrix_selection_label.text() == "Filter: none · Click a cell"
+        assert en_widget.matrix_selection_label.text() == "Click any cell to filter and view matching structures"
         assert en_widget.composition_view_selector.itemText(0) == "Sample counts"
         assert en_widget.composition_view_selector.itemText(1) == "Counts colored by structural phase"
         assert en_widget.composition_view_selector.itemText(2) == "Counts colored by magnetic order"
-        assert en_widget.slice_table.item(0, 0).text() == "Data blocker"
-        assert en_widget.slice_table.item(1, 0).text() == "Review"
+        assert en_widget.slice_table.item(0, 0).text() == "Severe error"
+        assert en_widget.slice_table.item(1, 0).text() == "Likely anomaly"
     finally:
         _dispose(en_widget)
 
@@ -437,22 +436,21 @@ def test_bilingual_rendering_hits_translations_across_all_split_modules():
         zh_widget.set_result(result)
 
         # ui_builder + tabs_builder
-        assert zh_widget.header_label.text() == "训练集评估"
+        assert zh_widget.header_label.text() == "数据集评估"
         assert zh_widget.rerun_button.text() == "重新检查"
         assert zh_widget.export_report_button.text() == "导出 HTML 报告"
-        assert [zh_widget.page_tabs.tabText(i) for i in range(4)] == [
+        assert [zh_widget.page_tabs.tabText(i) for i in range(3)] == [
             "概览",
-            "数据地图",
-            "复核队列",
-            "目标与模型",
+            "异常与缺口",
+            "结构与物理证据",
         ]
         assert zh_widget.metric_structure_label.text() == "结构数"
-        assert zh_widget.metric_findings_label.text() == "精确组分点"
+        assert zh_widget.metric_findings_label.text() == "体检状态"
 
         # overview_renderer
-        assert zh_widget.matrix_selection_label.text() == "未筛选 · 单击单元格"
+        assert zh_widget.matrix_selection_label.text() == "点击任意格子即可筛选并直接查看对应构型"
         assert zh_widget.element_sets_table.horizontalHeaderItem(0).text() == "元素集合"
-        assert "对有共现" in zh_widget.pair_coverage_label.text()
+        assert "共现元素对" in zh_widget.pair_coverage_label.text()
         assert "精确元素集合" in zh_widget.element_sets_summary_label.text()
 
         # evidence_renderer
@@ -467,9 +465,9 @@ def test_bilingual_rendering_hits_translations_across_all_split_modules():
 
         # findings_renderer
         assert zh_widget.slice_table.horizontalHeaderItem(0).text() == "类型"
-        assert zh_widget.slice_table.item(0, 0).text() == "数据阻塞"
-        assert zh_widget.slice_table.item(1, 0).text() == "建议复核"
-        assert "复核主题" in zh_widget.review_summary_label.text()
+        assert zh_widget.slice_table.item(0, 0).text() == "严重错误"
+        assert zh_widget.slice_table.item(1, 0).text() == "疑似异常"
+        assert "待看" in zh_widget.review_summary_label.text()
 
         local_row = next(
             row

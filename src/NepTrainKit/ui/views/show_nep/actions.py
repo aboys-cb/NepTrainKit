@@ -226,6 +226,52 @@ def choose_export_format(viewer: Any) -> tuple[str, bool, int | None] | None:
     return fmt, group_by_config_type, mixed_atom_numb_pad
 
 
+def _selection_visibility_counts(viewer: Any) -> tuple[int, int, int]:
+    """Return ``(total_selected, visible_in_active_plot, off_plot_selected)``."""
+    data = getattr(viewer, "nep_result_data", None)
+    if data is None:
+        return 0, 0, 0
+    selected = {int(i) for i in getattr(data, "select_index", ()) or ()}
+    total = len(selected)
+    if total == 0:
+        return 0, 0, 0
+    canvas = getattr(getattr(viewer, "graph_widget", None), "canvas", None)
+    if canvas is None:
+        return total, total, 0
+    current_axes = getattr(canvas, "current_axes", None)
+    get_axes_dataset = getattr(canvas, "get_axes_dataset", None)
+    if current_axes is None or not callable(get_axes_dataset):
+        return total, total, 0
+    try:
+        plot_ds = get_axes_dataset(current_axes)
+    except Exception:
+        return total, total, 0
+    if plot_ds is None:
+        return total, total, 0
+    if getattr(plot_ds, "is_group_isolated", False):
+        op_mask = getattr(plot_ds, "operational_mask", None)
+        if op_mask is not None:
+            op_arr = np.asarray(op_mask, dtype=bool)
+            visible_ids = set(np.flatnonzero(op_arr).tolist())
+            visible = len(selected & visible_ids)
+            return total, visible, total - visible
+    try:
+        sids = np.asarray(plot_ds.structure_index, dtype=np.int64).reshape(-1)
+        x_arr = np.asarray(plot_ds.x, dtype=np.float64).reshape(-1)
+        y_arr = np.asarray(plot_ds.y, dtype=np.float64).reshape(-1)
+        n = min(sids.size, x_arr.size, y_arr.size)
+        if n == 0:
+            return total, 0, total
+        finite = np.isfinite(x_arr[:n]) & np.isfinite(y_arr[:n])
+        if not getattr(plot_ds, "disable_negative_sentinel", False):
+            finite &= x_arr[:n] > -10000
+        visible_ids = set(np.unique(sids[:n][finite]).tolist())
+        visible = len(selected & visible_ids)
+        return total, visible, total - visible
+    except Exception:
+        return total, total, 0
+
+
 def refresh_export_actions(viewer: Any) -> None:
     """Refresh export action labels and enable states."""
     _tr = resolve_tr(viewer)
@@ -253,6 +299,18 @@ def refresh_export_actions(viewer: Any) -> None:
     viewer.export_selected_action.setText(
         _tr("Export Selected ({selected})…").format(selected=selected)
     )
+    if ready and selected > 0:
+        _tot_sel, vis_sel, hidden_sel = _selection_visibility_counts(viewer)
+        if hidden_sel > 0:
+            viewer.export_selected_action.setToolTip(
+                _tr(
+                    "Selected {total:,} structures ({visible:,} visible on active plot, {hidden:,} off-plot)."
+                ).format(total=_tot_sel, visible=vis_sel, hidden=hidden_sel)
+            )
+        else:
+            viewer.export_selected_action.setToolTip("")
+    else:
+        viewer.export_selected_action.setToolTip("")
     viewer.export_removed_action.setText(
         _tr("Export Removed ({removed})…").format(removed=removed)
     )
@@ -1195,10 +1253,28 @@ def active_plot_query_context(viewer: Any) -> PlotQueryContext | None:
         sids = np.asarray(plot_ds.structure_index, dtype=np.int64).reshape(-1).copy()
     except Exception:
         return None
+    n = min(x_arr.size, y_arr.size, sids.size)
+    x_arr, y_arr, sids = x_arr[:n], y_arr[:n], sids[:n]
+    if getattr(plot_ds, "is_group_isolated", False):
+        op_mask = getattr(plot_ds, "operational_mask", None)
+        if op_mask is not None:
+            op_arr = np.asarray(op_mask, dtype=bool)
+            if op_arr.size > 0 and n > 0:
+                valid_sid = (sids >= 0) & (sids < op_arr.size)
+                keep = np.zeros(n, dtype=bool)
+                keep[valid_sid] = op_arr[sids[valid_sid]]
+                x_arr = x_arr[keep]
+                y_arr = y_arr[keep]
+                sids = sids[keep]
     plot_key = (
         id(plot_ds),
         getattr(plot_ds, "title", None),
         getattr(getattr(plot_ds, "data", None), "version", None),
+        int(getattr(plot_ds, "_plot_coord_version", 0) or 0),
+        str(getattr(plot_ds, "highlight_group_id", "") or ""),
+        str(getattr(plot_ds, "active_x_key", "") or ""),
+        str(getattr(plot_ds, "active_y_key", "") or ""),
+        bool(getattr(plot_ds, "active_y_log", False)),
     )
     return PlotQueryContext(x=x_arr, y=y_arr, structure_index=sids, plot_key=plot_key)
 
@@ -1552,10 +1628,22 @@ def update_dataset_info(viewer: Any) -> None:
         "Removed: {removed}\nSelected: {selected}\n"
         "Unselected: {unselected}\nMarked bad: {rejected}"
     ).format(**formatted_counts)
+    _tot_sel, vis_sel, hidden_sel = _selection_visibility_counts(viewer)
+    if hidden_sel > 0:
+        info_tooltip = (
+            f"{info_tooltip}\n"
+            + _tr(
+                "Selection scope: {visible:,} visible on active plot, {hidden:,} off-plot"
+            ).format(visible=vis_sel, hidden=hidden_sel)
+        )
     provenance_lines = _provenance_tooltip_lines(viewer.nep_result_data)
     if provenance_lines:
         info_tooltip = f"{info_tooltip}\n{provenance_lines}"
     viewer.dataset_info_label.setToolTip(info_tooltip)
+    gw = getattr(viewer, "graph_widget", None)
+    refresh_ps_status = getattr(gw, "_refresh_phase_space_status", None)
+    if callable(refresh_ps_status):
+        refresh_ps_status()
     pills_strip = getattr(viewer, "dataset_pills_strip", None)
     if pills_strip is not None:
         pills_strip.set_pills(pill_items)

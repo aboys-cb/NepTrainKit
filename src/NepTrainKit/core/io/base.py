@@ -1610,7 +1610,7 @@ class ResultData(DistributionAnalysisMixin):
         revision = self._content_revision
         self.sync_structures(["energy"])
         if self.structure.now_data.size > 0 and self._content_revision == revision:
-            self.mark_dirty()
+            self._structure_content_changed()
 
     def snapshot_dft_d3_targets(self) -> tuple[npt.NDArray[np.int64], list[Structure]]:
         """Capture active ``(source_indices, structure_copies)`` for thread-safe DFT-D3."""

@@ -119,7 +119,7 @@ class DataBase:
         """Indices of rows that were marked inactive."""
         return np.where(~self._active_mask)[0]
 
-    def remove(self, indices: Sequence[int] | int) -> None:
+    def remove(self, indices: Sequence[int] | int, *, record_empty: bool = False) -> None:
         """Deactivate items denoted by ``indices``."""
         if isinstance(indices, Sequence) and not isinstance(indices, (str, bytes)):
             idx = np.asarray(indices, dtype=int).ravel()
@@ -127,14 +127,15 @@ class DataBase:
             idx = np.asarray([indices], dtype=int)
         idx = np.unique(idx)
         idx = idx[(idx >= 0) & (idx < len(self._data))]
+        if idx.size > 0:
+            # Only record indices that actually change state.
+            try:
+                idx = idx[self._active_mask[idx]]
+            except Exception:
+                pass
         if idx.size == 0:
-            return
-        # Only record indices that actually change state.
-        try:
-            idx = idx[self._active_mask[idx]]
-        except Exception:
-            pass
-        if idx.size == 0:
+            if record_empty:
+                self._history.append(np.empty(0, dtype=int))
             return
         self._history.append(idx)
         self._active_mask[idx] = False
@@ -144,8 +145,9 @@ class DataBase:
         """Undo the most recent :meth:`remove` call, if any."""
         if self._history:
             last_indices = self._history.pop()
-            self._active_mask[last_indices] = True
-            self._version += 1
+            if last_indices.size > 0:
+                self._active_mask[last_indices] = True
+                self._version += 1
 
     def __getitem__(self, item: Any) -> Any:
         """Return a slice or element from the active view."""
@@ -336,11 +338,11 @@ class NepData:
         mask = np.isin(backing, index_array)
         return np.nonzero(mask)[0].astype(np.int32)
 
-    def remove(self, remove_index: Sequence[int] | int) -> None:
+    def remove(self, remove_index: Sequence[int] | int, *, record_empty: bool = False) -> None:
         """Remove rows associated with the provided structure indices."""
         remove_indices = self.convert_index(remove_index)
-        self.data.remove(remove_indices)
-        self.group_array.remove(remove_indices)
+        self.data.remove(remove_indices, record_empty=record_empty)
+        self.group_array.remove(remove_indices, record_empty=record_empty)
 
     def revoke(self) -> None:
         """Restore the last removal across data and grouping arrays."""
@@ -1005,7 +1007,16 @@ def select_structures_by_range(
     mask = np.isfinite(x) & np.isfinite(y) & (mask_x & mask_y if use_and else mask_x | mask_y)
     if not np.any(mask):
         return []
-    return np.unique(dataset.structure_index[mask]).astype(int).tolist()
+    sids = np.unique(dataset.structure_index[mask]).astype(int)
+    if getattr(dataset, "is_group_isolated", False):
+        op_mask = getattr(dataset, "operational_mask", None)
+        if op_mask is not None:
+            op_arr = np.asarray(op_mask, dtype=bool)
+            if op_arr.size > 0:
+                in_bounds = (sids >= 0) & (sids < op_arr.size)
+                sids = sids[in_bounds]
+                sids = sids[op_arr[sids]]
+    return sids.tolist()
 
 
 def select_structures_by_lattice_range(
@@ -1056,9 +1067,17 @@ def remove_across_datasets(
     indices: Sequence[int] | int,
 ) -> None:
     """Deactivate ``indices`` across the structure container and all plot datasets."""
+    struct_data = getattr(structure, "data", None)
+    before_ver = getattr(struct_data, "version", None)
     structure.remove(indices)
+    after_ver = getattr(struct_data, "version", None)
+    if before_ver is not None and after_ver == before_ver:
+        return
     for dataset in datasets:
-        dataset.remove(indices)
+        try:
+            dataset.remove(indices, record_empty=True)
+        except TypeError:
+            dataset.remove(indices)
 
 
 def revoke_across_datasets(structure: Any, datasets: Iterable[Any]) -> None:

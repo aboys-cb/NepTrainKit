@@ -142,7 +142,7 @@ def test_histogram_state_can_be_set_and_cleared(app, histogram_payload):
 
     assert widget.plot_id == "composition:Fe"
     assert widget.has_data is True
-    assert widget.minimumHeight() == 220
+    assert widget.minimumHeight() == 180
     assert widget.sizeHint().width() == 640
     assert widget.sizeHint().height() == 260
 
@@ -415,3 +415,99 @@ def test_tiny_categorical_bar_keeps_clickable_hit_area(app, categorical_payload)
 
     assert rare_hit_rect.width() >= 20
     assert received == [[99]]
+
+
+def test_scatter_2d_renders_brushes_highlights_and_exports_csv(app, tmp_path):
+    payload = {
+        "kind": "scatter_2d",
+        "id": "phase_space:ev",
+        "title": "Energy–Volume phase space",
+        "x_label": "Volume per atom (Å³/atom)",
+        "y_label": "Energy per atom (eV/atom)",
+        "groups": [
+            {
+                "id": "bcc",
+                "label": "bcc",
+                "x": [11.2, 11.6, 12.0],
+                "y": [-8.3, -8.2, -8.1],
+                "indices": [0, 1, 2],
+            },
+            {
+                "id": "lcao",
+                "label": "lcao",
+                "x": [11.5, 11.8],
+                "y": [-7.4, -7.3],
+                "indices": [10, 11],
+            },
+        ],
+    }
+    widget = AuditChartWidget()
+    received = []
+    widget.selectedGroupSignal.connect(received.append)
+    widget.set_plot(payload)
+    widget.resize(640, 280)
+    widget.show()
+    app.processEvents()
+
+    assert widget.has_data is True
+    assert widget.plot_id == "phase_space:ev"
+    image = widget.grab().toImage()
+    assert not image.isNull()
+
+    # Brush the entire plot rect -> selects all 5 structure indices
+    rect = widget._scatter_plot_rect
+    assert rect.width() > 50 and rect.height() > 50
+    all_selected = widget._scatter_indices_in_rect(rect)
+    assert all_selected == [0, 1, 2, 10, 11]
+
+    # Highlight only 'lcao' -> brush filters to highlighted group!
+    widget.set_highlight_group("lcao")
+    assert widget._scatter_indices_in_rect(rect) == [10, 11]
+
+    # Mouse drag across the full chart triggers selectedGroupSignal
+    QTest.mousePress(widget, Qt.MouseButton.LeftButton, pos=rect.topLeft().toPoint())
+    QTest.mouseRelease(widget, Qt.MouseButton.LeftButton, pos=rect.bottomRight().toPoint())
+    assert received[-1] == [10, 11]
+
+    # CSV export writes all points
+    csv_path = tmp_path / "scatter.csv"
+    widget.write_csv(str(csv_path))
+    lines = csv_path.read_text(encoding="utf-8-sig").splitlines()
+    assert lines[0] == "plot_id,plot_kind,title,x_axis,y_axis,group_id,group_label,frame_index,x,y"
+    assert len(lines) == 6
+    widget.close()
+
+
+def test_ternary_composition_renders_clicks_and_exports_csv(app, tmp_path):
+    payload = {
+        "kind": "ternary_composition",
+        "id": "composition:ternary",
+        "title": "Ternary composition space (Cr–Fe–Ni)",
+        "elements": ("Cr", "Fe", "Ni"),
+        "points": [
+            {"label": "Cr", "fractions": (1.0, 0.0, 0.0), "count": 20, "indices": [0, 1]},
+            {"label": "Fe", "fractions": (0.0, 1.0, 0.0), "count": 30, "indices": [2, 3]},
+            {"label": "CrFe2Ni", "fractions": (0.25, 0.50, 0.25), "count": 50, "indices": [4, 5, 6]},
+        ],
+    }
+    widget = AuditChartWidget()
+    received = []
+    widget.selectedGroupSignal.connect(received.append)
+    widget.set_plot(payload)
+    widget.resize(520, 260)
+    widget.show()
+    app.processEvents()
+
+    assert widget.has_data is True
+    assert len(widget._bar_rects) == 3
+
+    # Click the highest-count point (last drawn -> index 2)
+    QTest.mouseClick(widget, Qt.MouseButton.LeftButton, pos=widget._bar_rects[2][0].center().toPoint())
+    assert received == [[4, 5, 6]]
+
+    csv_path = tmp_path / "ternary.csv"
+    widget.write_csv(str(csv_path))
+    lines = csv_path.read_text(encoding="utf-8-sig").splitlines()
+    assert lines[0] == "plot_id,plot_kind,title,x_axis,y_axis,label,frac_Cr,frac_Fe,frac_Ni,count"
+    assert len(lines) == 4
+    widget.close()

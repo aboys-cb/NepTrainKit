@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from PySide6.QtCore import QCoreApplication, Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QTableWidgetItem
 
 from NepTrainKit.core.audit.findings import canonical_findings
@@ -22,6 +23,8 @@ from NepTrainKit.core.audit.result import (
 from NepTrainKit.ui.messages import translate_runtime_error
 from NepTrainKit.ui.views.audit.stylesheet import (
     OVERVIEW_KEY,
+    PILL_BG_ROLE,
+    PILL_FG_ROLE,
     TOPIC_CATEGORY_COLORS,
     resolve_tr,
 )
@@ -106,10 +109,12 @@ def build_topics(owner: Any) -> list[AuditTopic]:
 
 
 def build_review_topics(owner: Any, topics: list[AuditTopic]) -> list[AuditTopic]:
-    """Return only actionable work, expanding repeated geometry per group."""
+    """Return actionable errors, anomalies, and coverage gaps, expanding repeated geometry per group."""
     _tr = resolve_tr(owner)
     actionable = [
-        topic for topic in topics if topic.category in {"blocker", "review"}
+        topic
+        for topic in topics
+        if topic.category in {"blocker", "review", "thin", "imbalance", "redundancy"}
     ]
     duplicate_topic = next(
         (
@@ -153,33 +158,12 @@ def build_review_topics(owner: Any, topics: list[AuditTopic]) -> list[AuditTopic
 def review_state_options(
     owner: Any, topic: AuditTopic
 ) -> tuple[tuple[str, str], ...]:
-    """Return the localized review-state dropdown choices for ``topic``."""
+    """Return the simplified 2-state review choices (To review / Ignored)."""
+    del topic
     _tr = resolve_tr(owner)
-    if topic.id.startswith("data_quality:exact_duplicates:group:"):
-        return (
-            (_tr("Pending"), "pending"),
-            (_tr("Intentionally retained"), "keep"),
-            (_tr("Isolation candidate"), "isolate"),
-            (_tr("Recalculation needed"), "recalculate"),
-        )
-    if topic.category == "blocker":
-        return (
-            (_tr("Unresolved"), "pending"),
-            (_tr("Exclude later"), "exclude"),
-            (_tr("Resolved and rechecked"), "resolved"),
-        )
-    if topic.id == "data_quality:label_conflicts":
-        return (
-            (_tr("Pending"), "pending"),
-            (_tr("Trusted source identified"), "trusted_source"),
-            (_tr("Exclude later"), "exclude"),
-            (_tr("Recalculation needed"), "recalculate"),
-        )
     return (
-        (_tr("Pending"), "pending"),
-        (_tr("Physically reasonable"), "keep"),
-        (_tr("Inspect geometry"), "inspect_geometry"),
-        (_tr("Exclude later"), "exclude"),
+        (_tr("To review"), "pending"),
+        (_tr("Ignored"), "ignored"),
     )
 
 
@@ -619,73 +603,156 @@ def fallback_topic(audit_slice: AuditSlice) -> AuditTopic:
     )
 
 
+def _style_health_pill(
+    button: Any,
+    *,
+    fg: str,
+    bg: str,
+    border: str,
+    hover_bg: str,
+) -> None:
+    button.setStyleSheet(
+        f"QPushButton {{ background: {bg}; color: {fg}; border: 1px solid {border}; "
+        f"border-radius: 6px; padding: 0 9px; font-size: 11.5px; font-weight: 600; }}"
+        f"QPushButton:hover {{ background: {hover_bg}; }}"
+    )
+
+
 def update_review_summary(owner: Any) -> None:
-    """Refresh the summary banner at the top of the Review queue tab."""
+    """Refresh header health pills, View 1 filter pill counts, and plain-language summary."""
     _tr = resolve_tr(owner)
-    blocker_count = sum(topic.category == "blocker" for topic in owner._topics)
-    review_count = sum(topic.category == "review" for topic in owner._topics)
+    is_ignored = lambda t: owner._review_states.get(owner._review_state_key(t), "pending") == "ignored"
+    active_topics = [topic for topic in owner._topics if not is_ignored(topic)]
+    ignored_topics = [topic for topic in owner._topics if is_ignored(topic)]
+
+    blocker_count = sum(topic.category == "blocker" for topic in active_topics)
+    review_count = sum(topic.category == "review" for topic in active_topics)
+    gap_count = sum(
+        topic.category in {"thin", "imbalance", "redundancy"}
+        for topic in active_topics
+    )
     affected = len(
         {
             index
-            for topic in owner._topics
-            if topic.category in {"blocker", "review"}
+            for topic in active_topics
             for index in topic.structure_indices
         }
     )
-    decided = sum(
-        owner._review_states.get(owner._review_state_key(topic), "pending")
-        != "pending"
-        for topic in owner._topics
-    )
-    data_quality = (
-        owner._result.overview_metrics.get("data_quality", {})
-        if owner._result is not None
-        else {}
-    )
-    duplicate_groups = (
-        int(data_quality.get("duplicate_group_count", 0) or 0)
-        if isinstance(data_quality, Mapping)
-        else 0
-    )
-    summary = _tr(
-        "{total} review topics · {blockers} blockers · {reviews} review groups · "
-        "{affected:,} affected structures · {decided} states recorded in this session"
-    ).format(
-        total=len(owner._topics),
-        blockers=blocker_count,
-        reviews=review_count,
-        affected=affected,
-        decided=decided,
-    )
-    if duplicate_groups:
-        summary += _tr(" · {groups} repeated-geometry groups").format(
-            groups=duplicate_groups
+
+    if hasattr(owner, "health_blocker_pill"):
+        owner.health_blocker_pill.setText(
+            _tr("Severe {count}").format(count=blocker_count)
         )
-    owner.review_summary_label.setText(summary)
-    owner.overview_review_button.setText(
-        _tr("Review queue ({count}) · {affected:,} affected structures").format(
-            count=len(owner._topics), affected=affected
-        )
-    )
-    owner.overview_review_button.setToolTip(summary)
-    select_btn = getattr(owner, "select_excluded_review_button", None)
-    if select_btn is not None and callable(getattr(owner, "_excluded_review_indices", None)):
-        translate = resolve_tr(owner)
-        excluded_count = len(owner._excluded_review_indices())
-        select_btn.setEnabled(excluded_count > 0)
-        label = (
-            translate("Select {count:,} excluded/isolated structures in Dataset Display").format(
-                count=excluded_count
+        if blocker_count > 0:
+            _style_health_pill(
+                owner.health_blocker_pill,
+                fg="#B91C1C", bg="#FEE2E2", border="#FECACA", hover_bg="#FCA5A5",
             )
-            if excluded_count > 0
-            else translate("Select excluded/isolated structures in Dataset Display")
+        else:
+            _style_health_pill(
+                owner.health_blocker_pill,
+                fg="#0F766E", bg="#ECFDF5", border="#A7F3D0", hover_bg="#D1FAE5",
+            )
+    if hasattr(owner, "health_anomaly_pill"):
+        owner.health_anomaly_pill.setText(
+            _tr("Anomalies {count}").format(count=review_count)
         )
-        owner._set_fitted_button_text(select_btn, label)
+        if review_count > 0:
+            _style_health_pill(
+                owner.health_anomaly_pill,
+                fg="#B45309", bg="#FEF3C7", border="#FDE68A", hover_bg="#FCD34D",
+            )
+        else:
+            _style_health_pill(
+                owner.health_anomaly_pill,
+                fg="#64748B", bg="#F8FAFC", border="#E2E8F0", hover_bg="#EEF2F6",
+            )
+    if hasattr(owner, "health_gap_pill"):
+        owner.health_gap_pill.setText(
+            _tr("Sparse {count}").format(count=gap_count)
+        )
+        if gap_count > 0:
+            _style_health_pill(
+                owner.health_gap_pill,
+                fg="#1971C2", bg="#E7F5FF", border="#BFDBFE", hover_bg="#DBEAFE",
+            )
+        else:
+            _style_health_pill(
+                owner.health_gap_pill,
+                fg="#64748B", bg="#F8FAFC", border="#E2E8F0", hover_bg="#EEF2F6",
+            )
+
+    filter_buttons = getattr(owner, "issue_filter_buttons", None)
+    if isinstance(filter_buttons, Mapping):
+        counts_map = {
+            "all": (_tr("All ({count})"), len(owner._topics)),
+            "blocker": (_tr("Severe errors ({count})"), blocker_count),
+            "review": (_tr("Likely anomalies ({count})"), review_count),
+            "gap": (_tr("Sparse coverage ({count})"), gap_count),
+            "ignored": (_tr("Ignored ({count})"), len(ignored_topics)),
+        }
+        for key, (tmpl, cnt) in counts_map.items():
+            btn = filter_buttons.get(key)
+            if btn is not None:
+                btn.setText(tmpl.format(count=cnt))
+
+    summary = _tr(
+        "{pending} to review · {affected:,} affected frames · {ignored} ignored"
+    ).format(
+        pending=len(active_topics),
+        affected=affected,
+        ignored=len(ignored_topics),
+    )
+    owner.review_summary_label.setText(summary)
+    if hasattr(owner, "overview_review_button"):
+        owner.overview_review_button.setText(
+            _tr("Issues & gaps ({count})").format(count=len(active_topics))
+        )
+        owner.overview_review_button.setToolTip(summary)
+
+    # Keep KPI Slot 4 (Audit health) live and clickable
+    if hasattr(owner, "metric_findings_value"):
+        if blocker_count > 0:
+            if review_count > 0:
+                val = _tr("{blockers} severe · {anomalies} anomalies").format(
+                    blockers=blocker_count, anomalies=review_count
+                )
+            else:
+                val = _tr("{blockers} severe errors").format(blockers=blocker_count)
+            color = "#B91C1C"
+            sub = _tr("{affected:,} frames · click to inspect →").format(affected=affected)
+        elif review_count > 0 or gap_count > 0:
+            parts = []
+            if review_count > 0:
+                parts.append(_tr("{count} anomalies").format(count=review_count))
+            if gap_count > 0:
+                parts.append(_tr("{count} sparse").format(count=gap_count))
+            val = " · ".join(parts)
+            color = "#B45309"
+            sub = _tr("No severe errors · click to review →")
+        else:
+            val = _tr("Healthy")
+            color = "#0F766E"
+            sub = _tr("No severe errors or anomalies")
+        owner.metric_findings_value.setText(val)
+        owner.metric_findings_value.setStyleSheet(
+            f"color: {color}; font-size: 15.5px; font-weight: 700;"
+        )
+        if hasattr(owner, "metric_findings_sub"):
+            owner.metric_findings_sub.setText(sub)
 
 
 def update_analysis(owner: Any, dimension_id: str) -> None:
     """Load plots and status message for the active dimension rail selection."""
     _tr = resolve_tr(owner)
+    if hasattr(owner, "evidence_stack"):
+        if dimension_id == "distribution_explorer":
+            owner.evidence_stack.setCurrentWidget(owner.distribution_tab)
+            return
+        owner.evidence_stack.setCurrentWidget(owner.analysis_panel)
+    if hasattr(owner, "evidence_heading_label"):
+        owner.evidence_heading_label.setText(owner._dimension_title(dimension_id))
+
     owner.plot_selector.blockSignals(True)
     owner.plot_selector.clear()
     owner._local_chemistry_plots = []
@@ -757,6 +824,15 @@ def update_analysis(owner: Any, dimension_id: str) -> None:
             visible=is_magnetic_evidence or is_chemical_sro_evidence,
             chemical_only=is_chemical_sro_evidence,
         )
+    if hasattr(owner, "evidence_lower_box"):
+        show_lower = (
+            (hasattr(owner, "sro_evidence_panel") and owner.sro_evidence_panel.isVisible())
+            or (hasattr(owner, "ward_table") and owner.ward_table.isVisible())
+        )
+        owner.evidence_lower_box.setVisible(show_lower)
+        owner.chart_send_button.setVisible(has_plot or show_lower)
+    else:
+        owner.chart_send_button.setVisible(has_plot)
 
 
 def configure_local_chemistry_selectors(owner: Any) -> None:
@@ -1067,49 +1143,99 @@ def populate_ward_table(owner: Any, plot: Mapping[str, Any]) -> None:
 
 
 def populate_slice_table(owner: Any) -> None:
-    """Populate the review-queue findings table and sync empty/selected states."""
+    """Populate the Issues & Gaps table using crisp pill badges and active filter pills."""
     _tr = resolve_tr(owner)
+    active_filter = str(getattr(owner, "_issue_filter", "all") or "all")
+    is_ignored = lambda t: owner._review_states.get(owner._review_state_key(t), "pending") == "ignored"
+    if active_filter == "ignored":
+        filtered = [t for t in owner._topics if is_ignored(t)]
+    elif active_filter == "blocker":
+        filtered = [t for t in owner._topics if not is_ignored(t) and t.category == "blocker"]
+    elif active_filter == "review":
+        filtered = [t for t in owner._topics if not is_ignored(t) and t.category == "review"]
+    elif active_filter == "gap":
+        filtered = [
+            t
+            for t in owner._topics
+            if not is_ignored(t) and t.category in {"thin", "imbalance", "redundancy"}
+        ]
+    else:
+        filtered = [t for t in owner._topics if not is_ignored(t)] + [
+            t for t in owner._topics if is_ignored(t)
+        ]
+
+    previous_topic = owner._selected_topic() if hasattr(owner, "_selected_topic") else None
+    previous_key = owner._review_state_key(previous_topic) if previous_topic is not None else None
+
+    owner.slice_table.blockSignals(True)
     owner.slice_table.clearContents()
-    owner.slice_table.setRowCount(len(owner._topics))
-    for row, topic in enumerate(owner._topics):
+    owner.slice_table.setRowCount(len(filtered))
+    restore_row = 0
+    for row, topic in enumerate(filtered):
+        state = owner._review_states.get(
+            owner._review_state_key(topic), "pending"
+        )
+        ignored = state == "ignored"
+        if previous_key is not None and owner._review_state_key(topic) == previous_key:
+            restore_row = row
+
         category_item = QTableWidgetItem(
             owner._topic_category_text(topic.category)
         )
         category_item.setData(Qt.ItemDataRole.UserRole, topic)
-        foreground, background = TOPIC_CATEGORY_COLORS[topic.category]
-        category_item.setForeground(foreground)
-        category_item.setBackground(background)
+        foreground, background = TOPIC_CATEGORY_COLORS.get(
+            topic.category, TOPIC_CATEGORY_COLORS["info"]
+        )
+        if ignored:
+            category_item.setData(PILL_FG_ROLE, QColor("#64748B"))
+            category_item.setData(PILL_BG_ROLE, QColor("#F1F5F9"))
+        else:
+            category_item.setData(PILL_FG_ROLE, foreground)
+            category_item.setData(PILL_BG_ROLE, background)
         owner.slice_table.setItem(row, 0, category_item)
+
         title_item = QTableWidgetItem(topic.title)
         title_item.setToolTip(topic.title)
+        if ignored:
+            title_item.setForeground(QColor("#94A3B8"))
         owner.slice_table.setItem(row, 1, title_item)
-        count_item = QTableWidgetItem(str(len(topic.structure_indices)))
-        count_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        count_item = QTableWidgetItem(f"{len(topic.structure_indices):,}")
+        count_item.setTextAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        if ignored:
+            count_item.setForeground(QColor("#94A3B8"))
         owner.slice_table.setItem(row, 2, count_item)
+
         evidence_item = QTableWidgetItem(topic.observed)
         evidence_item.setToolTip(topic.observed)
         owner.slice_table.setItem(row, 3, evidence_item)
-        state = owner._review_states.get(
-            owner._review_state_key(topic), "pending"
-        )
-        state_labels = dict(
-            (value, label)
-            for label, value in owner._review_state_options(topic)
-        )
-        owner.slice_table.setItem(
-            row, 4, QTableWidgetItem(state_labels.get(state, state))
-        )
 
-    has_findings = bool(owner._topics)
-    owner.findings_empty_label.setText(
-        ""
-        if has_findings
-        else _tr("No review topic was generated from the current checks.")
-    )
+        status_label = _tr("Ignored") if ignored else _tr("To review")
+        status_item = QTableWidgetItem(status_label)
+        if ignored:
+            status_item.setData(PILL_FG_ROLE, QColor("#64748B"))
+            status_item.setData(PILL_BG_ROLE, QColor("#F1F5F9"))
+        else:
+            status_item.setData(PILL_FG_ROLE, QColor("#00757D"))
+            status_item.setData(PILL_BG_ROLE, QColor("#EAF8F9"))
+        owner.slice_table.setItem(row, 4, status_item)
+    owner.slice_table.blockSignals(False)
+
+    has_findings = bool(filtered)
+    if has_findings:
+        empty_msg = ""
+    elif not owner._topics:
+        empty_msg = _tr("No errors, anomalies, or coverage gaps detected in this dataset.")
+    else:
+        empty_msg = _tr("No items match the current filter.")
+    owner.findings_empty_label.setText(empty_msg)
     owner.findings_empty_label.setVisible(not has_findings)
     owner.slice_table.setVisible(has_findings)
     if has_findings:
-        owner.slice_table.selectRow(0)
+        owner.slice_table.selectRow(restore_row)
+        owner._on_slice_selection_changed()
     else:
         owner._clear_evidence()
 
@@ -1127,6 +1253,7 @@ def dimension_title(owner: Any, dimension_id: str) -> str:
         "label_ranges": _tr("Labels and extremes"),
         "local_chemistry": _tr("Local-environment support"),
         "pair_contacts": _tr("Element-pair support"),
+        "distribution_explorer": _tr("Numeric fields"),
     }
     if dimension_id in display_names:
         return display_names[dimension_id]
@@ -1137,15 +1264,15 @@ def dimension_title(owner: Any, dimension_id: str) -> str:
 
 
 def topic_category_text(owner: Any, category: str) -> str:
-    """Return the localized badge text for a review topic category."""
+    """Return the plain-language badge text for an issue/gap category."""
     _tr = resolve_tr(owner)
     return {
-        "blocker": _tr("Data blocker"),
-        "review": _tr("Review"),
-        "thin": _tr("Thin distribution"),
-        "imbalance": _tr("Imbalance"),
-        "redundancy": _tr("Possible redundancy"),
-        "info": _tr("Information"),
+        "blocker": _tr("Severe error"),
+        "review": _tr("Likely anomaly"),
+        "thin": _tr("Sparse"),
+        "imbalance": _tr("Imbalanced"),
+        "redundancy": _tr("Duplicate"),
+        "info": _tr("Info"),
     }.get(category, category)
 
 
@@ -1153,7 +1280,7 @@ def status_text(owner: Any, status: AuditStatus) -> str:
     """Return the localized label for a dimension computation status."""
     _tr = resolve_tr(owner)
     return {
-        AuditStatus.AVAILABLE: _tr("Calculated"),
-        AuditStatus.PARTIAL: _tr("Partial data"),
-        AuditStatus.UNAVAILABLE: _tr("Not calculated"),
+        AuditStatus.AVAILABLE: _tr("Ready"),
+        AuditStatus.PARTIAL: _tr("Partial"),
+        AuditStatus.UNAVAILABLE: _tr("Unavailable"),
     }[status]

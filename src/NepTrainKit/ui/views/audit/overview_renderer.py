@@ -87,7 +87,7 @@ def update_label_availability(owner: Any) -> None:
 
 
 def resize_overview_matrix(owner: Any) -> None:
-    """Fill the matrix viewport while retaining usable cells for large systems."""
+    """Keep small matrices compact and well-proportioned while scaling cleanly for large systems."""
     table = owner.cooccurrence_table
     count = table.columnCount()
     if count <= 0 or table.rowCount() != count:
@@ -95,7 +95,7 @@ def resize_overview_matrix(owner: Any) -> None:
 
     available_width = max(1, table.viewport().width())
     available_height = max(1, table.viewport().height())
-    minimum_cell = 18
+    minimum_cell = 20
     fits_width = available_width >= count * minimum_cell
     fits_height = available_height >= count * minimum_cell
     table.setHorizontalScrollBarPolicy(
@@ -109,15 +109,47 @@ def resize_overview_matrix(owner: Any) -> None:
         else Qt.ScrollBarPolicy.ScrollBarAsNeeded
     )
 
-    column_base, column_extra = divmod(available_width, count)
-    row_base, row_extra = divmod(available_height, count)
-    # Few elements would otherwise stretch into huge blocks; keep cells
-    # square and bounded so the colour reads as a matrix, not a banner.
-    column_base = max(minimum_cell, min(column_base, OVERVIEW_MAX_CELL))
-    row_base = max(minimum_cell, min(row_base, OVERVIEW_MAX_CELL))
-    if column_base == OVERVIEW_MAX_CELL or row_base == OVERVIEW_MAX_CELL:
-        column_base = row_base = min(column_base, row_base)
+    if count <= 6:
+        stack_w = (
+            owner.overview_left_stack.width() - 40
+            if hasattr(owner, "overview_left_stack")
+            else 0
+        )
+        panel_w = max(
+            table.viewport().width(),
+            (owner.cooccurrence_panel.width() - 40)
+            if hasattr(owner, "cooccurrence_panel")
+            else 0,
+            stack_w,
+            280,
+        )
+        header_h = max(24, table.horizontalHeader().sizeHint().height())
+        header_w = max(28, table.verticalHeader().sizeHint().width())
+        cell_size = max(
+            48,
+            min(OVERVIEW_MAX_CELL, max(0, panel_w - header_w - 8) // max(1, count)),
+        )
+        column_base = row_base = cell_size
         column_extra = row_extra = 0
+        exact_w = header_w + count * cell_size + 8
+        exact_h = header_h + count * cell_size + 8
+        table.setMinimumHeight(exact_h)
+        table.setMaximumHeight(exact_h)
+        table.setMinimumWidth(exact_w)
+        table.setMaximumWidth(exact_w)
+    else:
+        table.setMinimumWidth(0)
+        table.setMaximumHeight(16777215)
+        table.setMaximumWidth(16777215)
+        table.setMinimumHeight(220)
+        column_base, column_extra = divmod(available_width, count)
+        row_base, row_extra = divmod(available_height, count)
+        column_base = max(minimum_cell, min(column_base, OVERVIEW_MAX_CELL))
+        row_base = max(minimum_cell, min(row_base, OVERVIEW_MAX_CELL))
+        if column_base == OVERVIEW_MAX_CELL or row_base == OVERVIEW_MAX_CELL:
+            column_base = row_base = min(column_base, row_base)
+            column_extra = row_extra = 0
+
     show_counts = min(column_base, row_base) >= OVERVIEW_COUNT_MIN_CELL
     table.setUpdatesEnabled(False)
     for row in range(count):
@@ -145,7 +177,8 @@ def resize_overview_matrix(owner: Any) -> None:
 def update_dataset_facts(
     owner: Any, inventory: DatasetInventory | None
 ) -> None:
-    """Populate atom-count summary facts from the dataset inventory."""
+    """Populate compact atom-count summary facts from the dataset inventory."""
+    _tr = resolve_tr(owner)
     if inventory is None:
         for label in (
             owner.fact_total_atoms_value,
@@ -153,6 +186,8 @@ def update_dataset_facts(
             owner.fact_atom_center_value,
         ):
             label.setText("—")
+        if hasattr(owner, "metric_structure_sub"):
+            owner.metric_structure_sub.setText("")
         return
 
     atom_counts = sorted(
@@ -166,12 +201,13 @@ def update_dataset_facts(
     if not atom_counts or structure_count <= 0:
         owner.fact_atom_range_value.setText("—")
         owner.fact_atom_center_value.setText("—")
+        if hasattr(owner, "metric_structure_sub"):
+            owner.metric_structure_sub.setText("")
     else:
         minimum = atom_counts[0][0]
         maximum = atom_counts[-1][0]
-        owner.fact_atom_range_value.setText(
-            f"{minimum:,}" if minimum == maximum else f"{minimum:,}–{maximum:,}"
-        )
+        range_text = f"{minimum:,}" if minimum == maximum else f"{minimum:,}–{maximum:,}"
+        owner.fact_atom_range_value.setText(range_text)
         mean = total_atoms / structure_count
         middle_positions = ((structure_count - 1) // 2, structure_count // 2)
         middle_values: list[int] = []
@@ -186,33 +222,87 @@ def update_dataset_facts(
                 break
         median = sum(middle_values) / len(middle_values)
         owner.fact_atom_center_value.setText(f"{mean:.1f} / {median:.1f}")
+        if hasattr(owner, "metric_structure_sub"):
+            owner.metric_structure_sub.setText(
+                _tr("{atoms:,} atoms · {range}/frame").format(
+                    atoms=total_atoms, range=range_text
+                )
+            )
+
+
+def _label_range_hint(owner: Any) -> str:
+    """Extract a compact E/F value-range string from already-computed label histograms."""
+    parts: list[str] = []
+    e_plot = owner._plot_by_id("label_ranges:energy_per_atom") if hasattr(owner, "_plot_by_id") else None
+    if isinstance(e_plot, Mapping):
+        series = e_plot.get("series")
+        if isinstance(series, (tuple, list)) and series and isinstance(series[0], Mapping):
+            edges = series[0].get("bin_edges")
+            if isinstance(edges, (tuple, list)) and len(edges) >= 2:
+                parts.append(f"E {float(edges[0]):.3g} ~ {float(edges[-1]):.3g}")
+    f_plot = owner._plot_by_id("label_ranges:max_force") if hasattr(owner, "_plot_by_id") else None
+    if isinstance(f_plot, Mapping):
+        series = f_plot.get("series")
+        if isinstance(series, (tuple, list)) and series and isinstance(series[0], Mapping):
+            edges = series[0].get("bin_edges")
+            if isinstance(edges, (tuple, list)) and len(edges) >= 2:
+                parts.append(f"|F| ≤ {float(edges[-1]):.3g}")
+    return " · ".join(parts)
 
 
 def update_summary(owner: Any) -> None:
-    """Refresh top-level KPI metrics, dataset facts, and element overview."""
+    """Refresh top-level KPI metrics, dataset facts, and adaptive View 0 overview cards."""
     _tr = resolve_tr(owner)
     total = owner._structure_count()
     inventory = owner._inventory()
     owner.metric_structure_value.setText(f"{total:,}")
-    owner.metric_findings_value.setText(
-        str(len(inventory.composition_points)) if inventory is not None else "—"
-    )
-    owner.metric_dimension_value.setText(
-        " · ".join(inventory.elements) if inventory is not None else "—"
-    )
-    owner.metric_dimension_value.setToolTip(
-        " · ".join(inventory.elements) if inventory is not None else ""
-    )
+
     counts = owner._overview_label_counts()
+    telemetry = getattr(owner._result, "physics_telemetry", None)
+    spin_count = (
+        sum(1 for v in telemetry.mean_moment if v is not None)
+        if telemetry is not None
+        else 0
+    )
+    mforce_count = (
+        sum(1 for v in telemetry.max_mforce if v is not None)
+        if telemetry is not None
+        else 0
+    )
     if total > 0:
-        coverage = " · ".join(
+        efv_line = " · ".join(
             f"{label[0].upper()} {counts[label] / total:.0%}"
             for label in ("energy", "force", "virial")
         )
+        spin_parts: list[str] = []
+        if spin_count > 0:
+            spin_parts.append(f"S {spin_count / total:.0%}")
+        if mforce_count > 0:
+            spin_parts.append(f"MF {mforce_count / total:.0%}")
+        coverage = f"{efv_line}\n{' · '.join(spin_parts)}" if spin_parts else efv_line
+        coverage_tip = " · ".join([efv_line, *spin_parts]) if spin_parts else efv_line
     else:
         coverage = "E 0% · F 0% · V 0%"
+        coverage_tip = coverage
     owner.metric_context_value.setText(coverage)
-    owner.metric_context_value.setToolTip(coverage)
+    owner.metric_context_value.setToolTip(coverage_tip)
+    if hasattr(owner, "metric_context_sub"):
+        missing_parts = [
+            f"{label[0].upper()} {total - counts[label]:,}"
+            for label in ("energy", "force", "virial")
+            if total > 0 and counts[label] < total
+        ]
+        range_hint = _label_range_hint(owner)
+        if missing_parts:
+            sub = _tr("Missing: {items}").format(items=" · ".join(missing_parts))
+            if range_hint:
+                sub = f"{sub} · {range_hint}"
+            owner.metric_context_sub.setText(sub)
+        elif range_hint:
+            owner.metric_context_sub.setText(range_hint)
+        else:
+            owner.metric_context_sub.setText(_tr("All E/F/V complete") if total > 0 else "")
+
     metrics = owner._result.overview_metrics
     scope = owner._result.scope
     owner._label_gaps = dict(metrics.get("label_ranges", {}).get("missing_indices", {}))
@@ -224,22 +314,110 @@ def update_summary(owner: Any) -> None:
         button.setText(_tr("View missing {label} ({count:,})").format(label=label[0].upper(), count=missing))
     owner._update_dataset_facts(inventory)
     owner._update_element_overview(inventory)
-    compact = len(owner._overview_element_sets) == 1 and len(owner._overview_elements) <= 2
-    owner.matrix_toggle.setVisible(compact)
-    owner.matrix_toggle.setChecked(not compact)
-    owner.cooccurrence_panel.setVisible(not compact)
-    owner.element_sets_panel.setVisible(not compact)
-    owner.simple_overview.setVisible(compact)
-    if compact:
-        owner.single_set_label.setText(_tr("{elements} · {count:,} structures · 1 element set").format(
-            elements="–".join(owner._overview_elements), count=total,
-        ))
-        for i, button in enumerate(owner.review_shortcuts):
-            button.setVisible(i < len(owner._topics))
-            if i < len(owner._topics):
-                topic = owner._topics[i]
-                button.setText(f"{owner._topic_category_text(topic.category)}  ·  {topic.title}  ({len(topic.structure_indices)})")
-                button.setToolTip(topic.observed)
+
+    # Slot 3: System & composition summary (smartly tailored to pure vs multi-element datasets)
+    if inventory is None:
+        owner.metric_dimension_value.setText("—")
+        owner.metric_dimension_value.setToolTip("")
+        if hasattr(owner, "metric_dimension_sub"):
+            owner.metric_dimension_sub.setText("")
+    else:
+        el_count = len(inventory.elements)
+        pt_count = len(inventory.composition_points)
+        cfg_count = len(inventory.config_types)
+        size_count = len(inventory.atom_counts)
+        if el_count == 1:
+            el_name = inventory.elements[0]
+            owner.metric_dimension_value.setText(_tr("Pure {element}").format(element=el_name))
+            owner.metric_dimension_value.setToolTip(el_name)
+            if hasattr(owner, "metric_dimension_sub"):
+                if cfg_count > 0:
+                    owner.metric_dimension_sub.setText(
+                        _tr("{configs} Config_types · {sizes} cell sizes").format(
+                            configs=cfg_count, sizes=size_count
+                        )
+                    )
+                else:
+                    owner.metric_dimension_sub.setText(
+                        _tr("No Config_type · {sizes} cell sizes").format(sizes=size_count)
+                    )
+        else:
+            shown_els = " · ".join(inventory.elements[:6])
+            if el_count > 6:
+                shown_els += f" · +{el_count - 6}"
+            owner.metric_dimension_value.setText(shown_els)
+            owner.metric_dimension_value.setToolTip(" · ".join(inventory.elements))
+            if hasattr(owner, "metric_dimension_sub"):
+                if pt_count <= 1:
+                    owner.metric_dimension_sub.setText(
+                        _tr("1 stoichiometry · {configs} Config_types").format(
+                            configs=cfg_count
+                        )
+                    )
+                else:
+                    owner.metric_dimension_sub.setText(
+                        _tr("{elements} elements · {ratios} ratios").format(
+                            elements=el_count, ratios=pt_count
+                        )
+                    )
+
+    # Plan B complementary View 0 layout (zero overlap with Show NEP's GPU Phase Space):
+    # - Multi-composition: Row 2 Left = Element co-occurrence + Exact element sets;
+    #   Row 2 Right = Ternary Gibbs map (for 3 elements) / 1D exact composition & target guides;
+    #   Row 3 Full-width = Grouped Physics Profile table (with 1-click jump to Show NEP Phase Space).
+    # - Single-element / single-stoichiometry: Row 2 = 1D Distribution & phase snapshot (histograms + phases);
+    #   Row 3 Full-width = Grouped Physics Profile table (Config_type / Formula / Cell sizes + V/E/|F| ranges).
+    has_telemetry = (
+        hasattr(owner, "_has_phase_space_data") and owner._has_phase_space_data()
+    )
+    has_multi_comp = inventory is not None and len(inventory.composition_points) >= 2
+    has_cooccurrence = (
+        inventory is not None
+        and len(owner._overview_element_sets) >= 2
+        and len(inventory.elements) >= 2
+    )
+    if hasattr(owner, "phase_space_cooccurrence_toggle"):
+        owner.phase_space_cooccurrence_toggle.setVisible(False)
+    if hasattr(owner, "switch_to_config_view_button"):
+        owner.switch_to_config_view_button.setVisible(False)
+    if hasattr(owner, "overview_left_stack"):
+        if has_cooccurrence:
+            owner.overview_left_stack.setVisible(True)
+            owner.overview_left_stack.setCurrentWidget(owner.cooccurrence_panel)
+        else:
+            owner.overview_left_stack.setVisible(False)
+    if hasattr(owner, "composition_ternary_toggle"):
+        is_ternary = (
+            has_multi_comp
+            and inventory is not None
+            and len(inventory.elements) == 3
+        )
+        owner.composition_ternary_toggle.setVisible(is_ternary)
+        owner.composition_ternary_toggle.setToolTip(
+            _tr("Sample composition coverage simplex (not an equilibrium phase diagram).")
+        )
+        owner.composition_ternary_toggle.blockSignals(True)
+        owner.composition_ternary_toggle.setChecked(bool(is_ternary))
+        owner.composition_ternary_toggle.blockSignals(False)
+    if hasattr(owner, "overview_right_stack"):
+        owner.overview_right_stack.setCurrentWidget(
+            owner.composition_card if has_multi_comp else owner.snapshot_card
+        )
+    if hasattr(owner, "_populate_overview_snapshots"):
+        owner._populate_overview_snapshots()
+    if hasattr(owner, "_populate_config_overview_table"):
+        if has_multi_comp and (
+            inventory is None or not inventory.config_types
+        ):
+            owner._set_config_overview_mode("formula")
+        elif (
+            inventory is not None
+            and not inventory.config_types
+            and not has_multi_comp
+        ):
+            owner._set_config_overview_mode("atom_count")
+        else:
+            owner._set_config_overview_mode("formula" if has_multi_comp else "config_type")
 
 
 def update_element_overview(
@@ -335,19 +513,32 @@ def update_element_overview(
     owner.pair_coverage_label.setText(
         _tr(
             "{covered}/{possible} pairs co-occur · "
-            "{exact}/{possible} have exact binary structures"
+            "{exact}/{possible} binary"
         ).format(
             covered=covered_pairs,
             exact=exact_pairs,
             possible=possible_pairs,
         )
     )
+    if hasattr(owner, "element_pure_summary_label"):
+        pure_parts = []
+        for el in owner._overview_elements[:8]:
+            tot = owner._overview_element_counts.get(el, 0)
+            pure = owner._overview_pure_counts.get(el, 0)
+            pure_parts.append(
+                _tr("{el}: {total:,} (pure {pure:,})").format(
+                    el=el, total=tot, pure=pure
+                )
+            )
+        if len(owner._overview_elements) > 8:
+            pure_parts.append(f"+{len(owner._overview_elements) - 8}")
+        owner.element_pure_summary_label.setText(" · ".join(pure_parts))
     owner._populate_overview_matrix()
     owner._populate_overview_element_sets()
 
 
 def populate_overview_matrix(owner: Any) -> None:
-    """Populate the interactive element co-occurrence matrix table."""
+    """Populate the interactive element co-occurrence matrix with consistent global encoding."""
     _tr = resolve_tr(owner)
     elements = owner._overview_elements
     table = owner.cooccurrence_table
@@ -358,44 +549,19 @@ def populate_overview_matrix(owner: Any) -> None:
     table.setColumnCount(len(elements))
     table.setHorizontalHeaderLabels(elements)
     table.setVerticalHeaderLabels(elements)
-    max_element_count = max(owner._overview_element_counts.values(), default=1)
-    max_pair_count = max(owner._overview_pair_counts.values(), default=1)
-    selected = set(owner._selected_overview_elements)
-    basis = set(owner._overview_basis_elements)
-    basis_count = (
-        owner._overview_pair_counts.get(
-            owner._pair_key(*owner._overview_basis_elements),
-            0,
-        )
-        if len(owner._overview_basis_elements) == 2
-        else 0
+    global_max = max(
+        max(owner._overview_element_counts.values(), default=0),
+        max(owner._overview_pair_counts.values(), default=0),
+        1,
     )
-    related_element_counts: dict[str, int] = {}
-    related_pair_counts: dict[tuple[str, str], int] = {}
-    if basis:
-        for summary in owner._overview_element_sets:
-            if not basis.issubset(summary.elements):
-                continue
-            extras = sorted(set(summary.elements).difference(basis))
-            for element in extras:
-                related_element_counts[element] = (
-                    related_element_counts.get(element, 0)
-                    + summary.structure_count
-                )
-            for first, second in combinations(extras, 2):
-                pair = owner._pair_key(first, second)
-                related_pair_counts[pair] = (
-                    related_pair_counts.get(pair, 0) + summary.structure_count
-                )
-    max_related_element_count = max(related_element_counts.values(), default=1)
-    max_related_pair_count = max(related_pair_counts.values(), default=1)
+    selected = set(owner._selected_overview_elements)
 
     for index, element in enumerate(elements):
         horizontal = table.horizontalHeaderItem(index)
         vertical = table.verticalHeaderItem(index)
         if element in selected:
-            horizontal.setForeground(QColor("#c2410c"))
-            vertical.setForeground(QColor("#c2410c"))
+            horizontal.setForeground(QColor("#C2410C"))
+            vertical.setForeground(QColor("#C2410C"))
         horizontal.setToolTip(element)
         vertical.setToolTip(element)
 
@@ -404,119 +570,54 @@ def populate_overview_matrix(owner: Any) -> None:
             diagonal = row == column
             upper = column > row
             pair = owner._pair_key(first, second)
-            visible = True
             if diagonal:
-                if basis:
-                    if first in basis:
-                        value = 0
-                        maximum = 1
-                        cell_elements = ()
-                        tooltip = _tr(
-                            "{element} is part of the selected basis {basis}."
-                        ).format(
-                            element=first,
-                            basis=" + ".join(owner._overview_basis_elements),
-                        )
-                    else:
-                        value = related_element_counts.get(first, 0)
-                        maximum = max_related_element_count
-                        cell_elements = tuple(sorted((*basis, first)))
-                        tooltip = _tr(
-                            "{basis} + {element}: {count:,} structures "
-                            "({share:.1%} of the selected pair)."
-                        ).format(
-                            basis=" + ".join(owner._overview_basis_elements),
-                            element=first,
-                            count=value,
-                            share=(
-                                0.0
-                                if basis_count <= 0
-                                else value / basis_count
-                            ),
-                        )
-                else:
-                    value = owner._overview_element_counts.get(first, 0)
-                    maximum = max_element_count
-                    pure = owner._overview_pure_counts.get(first, 0)
-                    tooltip = _tr(
-                        "{element}: {count:,} related structures ({share:.1%}); "
-                        "pure-element structures: {pure:,}."
-                    ).format(
-                        element=first,
-                        count=value,
-                        share=(
-                            0.0
-                            if owner._overview_structure_count <= 0
-                            else value / owner._overview_structure_count
-                        ),
-                        pure=pure,
-                    )
-                    cell_elements = (first,)
+                value = owner._overview_element_counts.get(first, 0)
+                pure = owner._overview_pure_counts.get(first, 0)
+                tooltip = _tr(
+                    "{element}: {count:,} structures containing {element} ({share:.1%}); "
+                    "pure {element}: {pure:,}."
+                ).format(
+                    element=first,
+                    count=value,
+                    share=(
+                        0.0
+                        if owner._overview_structure_count <= 0
+                        else value / owner._overview_structure_count
+                    ),
+                    pure=pure,
+                )
+                cell_elements = (first,) if value > 0 else ()
             elif upper:
                 value = owner._overview_pair_counts.get(pair, 0)
-                maximum = max_pair_count
+                exact_bin = owner._overview_exact_pair_counts.get(pair, 0)
                 tooltip = _tr(
                     "{first} + {second}: {count:,} co-occurring structures "
-                    "across binary and higher-order sets."
-                ).format(first=first, second=second, count=value)
-                cell_elements = pair
-                if basis and set(pair) != basis:
-                    visible = False
-                elif (
-                    not basis
-                    and owner._selected_overview_mode == "element"
-                    and not selected.intersection(pair)
-                ):
-                    visible = False
+                    "(exact binary: {binary:,})."
+                ).format(first=first, second=second, count=value, binary=exact_bin)
+                cell_elements = pair if value > 0 else ()
             else:
-                if basis and not basis.intersection(pair):
-                    value = related_pair_counts.get(pair, 0)
-                    maximum = max_related_pair_count
-                    cell_elements = tuple(sorted((*basis, *pair)))
-                    tooltip = _tr(
-                        "{basis} + {first} + {second}: {count:,} structures "
-                        "({share:.1%} of the selected pair)."
-                    ).format(
-                        basis=" + ".join(owner._overview_basis_elements),
-                        first=first,
-                        second=second,
-                        count=value,
-                        share=(
-                            0.0 if basis_count <= 0 else value / basis_count
-                        ),
-                    )
-                else:
-                    value = 0
-                    maximum = 1
-                    cell_elements = ()
-                    tooltip = (
-                        _tr(
-                            "Select an upper-triangle element pair to show "
-                            "its related third and fourth elements."
-                        )
-                        if not basis
-                        else _tr("This cell repeats a selected basis element.")
-                    )
-
-            if value <= 0 or not visible:
+                value = 0
                 cell_elements = ()
+                tooltip = ""
+
             item = QTableWidgetItem()
             item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             item.setData(Qt.ItemDataRole.UserRole, cell_elements)
             item.setToolTip(tooltip)
             background = (
-                owner._overview_heat_color(value, maximum)
+                owner._overview_heat_color(value, global_max)
                 if cell_elements
-                else QColor(Qt.GlobalColor.transparent)
+                else (QColor("#F8FAFC") if (diagonal or upper) else QColor(Qt.GlobalColor.transparent))
             )
             item.setBackground(background)
             if cell_elements and value > 0:
-                # Shown by _resize_overview_matrix once cells are large
-                # enough to hold the number.
-                item.setData(
-                    OVERVIEW_COUNT_TEXT_ROLE, overview_count_text(value)
-                )
+                label_txt = overview_count_text(value)
+                item.setData(OVERVIEW_COUNT_TEXT_ROLE, label_txt)
+                item.setText(label_txt)
                 item.setForeground(overview_text_color(background))
+            elif upper:
+                item.setText("0")
+                item.setForeground(QColor("#CBD5E1"))
             item.setFlags(
                 Qt.ItemFlag.ItemIsEnabled
                 | (
@@ -525,19 +626,11 @@ def populate_overview_matrix(owner: Any) -> None:
                     else Qt.ItemFlag.NoItemFlags
                 )
             )
-            if (
-                diagonal
-                and not basis
-                and owner._overview_pure_counts.get(first, 0) <= 0
-            ):
-                item.setData(OVERVIEW_COUNT_TEXT_ROLE, None)
-                item.setText("—")
-                item.setForeground(overview_text_color(background))
             table.setItem(row, column, item)
 
     for index in range(len(elements)):
-        table.setColumnWidth(index, 26)
-        table.setRowHeight(index, 26)
+        table.setColumnWidth(index, 40)
+        table.setRowHeight(index, 38)
     if owner._selected_overview_cell is not None:
         selected_row, selected_column = owner._selected_overview_cell
         if (
@@ -547,11 +640,6 @@ def populate_overview_matrix(owner: Any) -> None:
             table.setCurrentCell(selected_row, selected_column)
             selected_item = table.item(selected_row, selected_column)
             if selected_item is not None:
-                selected_item.setText("✓")
-                selected_item.setData(OVERVIEW_COUNT_TEXT_ROLE, None)
-                selected_item.setForeground(
-                    overview_text_color(selected_item.background().color())
-                )
                 font = selected_item.font()
                 font.setBold(True)
                 selected_item.setFont(font)
@@ -563,7 +651,8 @@ def populate_overview_matrix(owner: Any) -> None:
 def on_overview_matrix_cell_clicked(
     owner: Any, row: int, column: int
 ) -> None:
-    """Handle clicks in the element co-occurrence matrix."""
+    """Handle clicks in the element co-occurrence matrix and enable direct structure viewing."""
+    _tr = resolve_tr(owner)
     item = owner.cooccurrence_table.item(row, column)
     value = item.data(Qt.ItemDataRole.UserRole) if item is not None else ()
     elements = tuple(value) if isinstance(value, tuple) else ()
@@ -574,23 +663,39 @@ def on_overview_matrix_cell_clicked(
         return
     owner._selected_overview_elements = elements
     owner._selected_overview_cell = (row, column)
-    if column > row:
-        owner._overview_basis_elements = elements
-        owner._selected_overview_mode = "cooccurrence"
-    elif owner._overview_basis_elements:
-        owner._selected_overview_mode = "conditional"
-    else:
-        owner._selected_overview_mode = "element"
-    owner._selected_overview_indices = []
-    owner.view_element_set_button.setEnabled(False)
+    owner._overview_basis_elements = ()
+    owner._selected_overview_mode = "cooccurrence" if column > row else "element"
     owner.clear_element_filter_button.show()
     owner._update_overview_selection_status()
     owner._populate_overview_matrix()
     owner._populate_overview_element_sets()
+    # Immediately bind matching structure indices so users can click View right away!
+    selected_set = set(elements)
+    matched_indices = sorted(
+        {
+            int(idx)
+            for summary in owner._overview_element_sets
+            if selected_set.issubset(summary.elements)
+            for idx in summary.structure_indices
+        }
+    )
+    owner._selected_overview_indices = matched_indices
+    count = len(matched_indices)
+    owner.view_element_set_button.setEnabled(count > 0)
+    owner.view_element_set_button.setToolTip(
+        "" if count else _tr("Select an element set or a matrix cell first")
+    )
+    owner._set_fitted_button_text(
+        owner.view_element_set_button,
+        _tr("View {count:,} structures").format(count=count)
+        if count
+        else _tr("View selected structures"),
+    )
 
 
 def clear_overview_element_filter(owner: Any) -> None:
     """Reset the active overview matrix filter."""
+    _tr = resolve_tr(owner)
     owner._overview_basis_elements = ()
     owner._selected_overview_elements = ()
     owner._selected_overview_cell = None
@@ -598,6 +703,9 @@ def clear_overview_element_filter(owner: Any) -> None:
     owner._selected_overview_indices = []
     owner.clear_element_filter_button.hide()
     owner.view_element_set_button.setEnabled(False)
+    owner._set_fitted_button_text(
+        owner.view_element_set_button, _tr("View selected structures")
+    )
     owner._update_overview_selection_status()
     owner._populate_overview_matrix()
     owner._populate_overview_element_sets()
@@ -607,21 +715,16 @@ def update_overview_selection_status(owner: Any) -> None:
     """Update the selection badge above the co-occurrence matrix."""
     _tr = resolve_tr(owner)
     elements = " + ".join(owner._selected_overview_elements)
-    if owner._selected_overview_mode == "conditional":
-        text = _tr("Selected: {elements} · based on {basis}").format(
-            elements=elements,
-            basis=" + ".join(owner._overview_basis_elements),
-        )
-    elif owner._selected_overview_mode == "cooccurrence":
-        text = _tr("Basis: {elements} · related-element view").format(
+    if owner._selected_overview_mode == "cooccurrence":
+        text = _tr("Selected pair: {elements} (all containing sets)").format(
             elements=elements
         )
     elif owner._selected_overview_mode == "element":
-        text = _tr("Selected element: {elements} · element presence").format(
+        text = _tr("Selected element: {elements}").format(
             elements=elements,
         )
     else:
-        text = _tr("Filter: none · Click a cell")
+        text = _tr("Click any cell to filter and view matching structures")
     owner.matrix_selection_label.setText(text)
     owner.matrix_selection_label.setProperty(
         "active", bool(elements and owner._selected_overview_mode)
@@ -718,22 +821,28 @@ def populate_overview_element_sets(owner: Any) -> None:
     table.setColumnWidth(
         1,
         max(
-            [
-                metrics.horizontalAdvance(count_header),
-                *(metrics.horizontalAdvance(text) for text in count_texts),
-            ]
-        )
-        + 24,
+            74,
+            max(
+                [
+                    metrics.horizontalAdvance(count_header),
+                    *(metrics.horizontalAdvance(text) for text in count_texts),
+                ]
+            )
+            + 40,
+        ),
     )
     table.setColumnWidth(
         2,
         max(
-            [
-                metrics.horizontalAdvance(share_header),
-                *(metrics.horizontalAdvance(text) for text in share_texts),
-            ]
-        )
-        + 40,
+            82,
+            max(
+                [
+                    metrics.horizontalAdvance(share_header),
+                    *(metrics.horizontalAdvance(text) for text in share_texts),
+                ]
+            )
+            + 44,
+        ),
     )
     table.clearSelection()
     table.setUpdatesEnabled(True)

@@ -796,6 +796,11 @@ class NepTrainKitMainWindow(FluentWindow):
         )
         if send_make_sig is not None:
             send_make_sig.connect(self.handle_training_set_audit_send_to_make_dataset)
+        open_phase_sig = getattr(
+            self.training_set_audit_interface, "openPhaseSpaceSignal", None
+        )
+        if open_phase_sig is not None:
+            open_phase_sig.connect(self.handle_training_set_audit_open_phase_space)
         self.training_set_audit_interface.rerunAuditSignal.connect(
             lambda: self.open_training_set_audit(force=True)
         )
@@ -817,6 +822,62 @@ class NepTrainKitMainWindow(FluentWindow):
         self.training_set_audit_window.returnRequested.connect(
             self.restore_training_set_audit
         )
+
+    def handle_training_set_audit_open_phase_space(self) -> None:
+        """Jump from Training Set Audit to Show NEP Phase Space only when the dataset matches."""
+        tr = getattr(self, "tr", lambda text: text)
+        current_data = getattr(self.show_nep_interface, "nep_result_data", None)
+        if current_data is None:
+            MessageManager.send_info_message(
+                tr("Please load a dataset in Dataset Display before opening Phase Space.")
+            )
+            return
+        audited_data = getattr(self, "_audited_result_data", None)
+        audited_sig = getattr(self, "_audited_result_signature", None)
+        sig_fn = getattr(self, "_training_set_audit_signature", None)
+        current_sig = sig_fn(current_data) if callable(sig_fn) else None
+        if audited_data is not None and (
+            current_data is not audited_data or current_sig != audited_sig
+        ):
+            MessageManager.send_info_message(
+                tr(
+                    "Training Set Audit results are stale. Please rerun the audit for the current dataset."
+                )
+            )
+            return
+
+        color_by = None
+        highlight_group_id = None
+        audit_iface = getattr(self, "training_set_audit_interface", None)
+        get_group = getattr(audit_iface, "selected_phase_space_group", None)
+        if callable(get_group):
+            try:
+                sel_color, sel_gid = get_group()
+                color_by = sel_color or None
+                highlight_group_id = sel_gid or None
+            except Exception:
+                pass
+
+        open_fn = getattr(self.show_nep_interface, "open_phase_space_view", None)
+        if not callable(open_fn):
+            return
+        try:
+            opened = bool(
+                open_fn(
+                    color_by=color_by,
+                    highlight_group_id=highlight_group_id,
+                )
+            )
+        except TypeError:
+            opened = bool(open_fn())
+        if not opened:
+            MessageManager.send_info_message(
+                tr("Phase Space is not available for the current dataset.")
+            )
+            return
+        self.switchTo(self.show_nep_interface)
+        self.raise_()
+        self.activateWindow()
 
     def _show_training_set_audit_surface(self) -> None:
         """Show the audit in its current host without creating another instance."""
@@ -1455,7 +1516,12 @@ class NepTrainKitMainWindow(FluentWindow):
                 file_signatures.append((str(target), stat.st_size, stat.st_mtime_ns))
             except Exception:
                 file_signatures.append(None)
-        return tuple(versions), indices, tuple(file_signatures)
+        return (
+            tuple(versions),
+            int(getattr(result_data, "_content_revision", 0) or 0),
+            indices,
+            tuple(file_signatures),
+        )
 
     def open_model_scorecard(self, suite_id: int | None, model_id: int | None = None, *, draft=None, expected_hash=None) -> None:
         """Show the validation scorecard requested by the viewer status chip."""

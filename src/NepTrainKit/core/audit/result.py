@@ -132,6 +132,8 @@ class DatasetInventory:
     atom_counts: tuple[tuple[int, int], ...] = ()
     config_types: tuple[tuple[str, int], ...] = ()
     missing_config_type_count: int = 0
+    atom_count_indices: tuple[tuple[int, tuple[int, ...]], ...] = ()
+    missing_config_type_indices: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -500,6 +502,22 @@ class AuditDimension:
 
 
 @dataclass(frozen=True)
+class PhysicsTelemetry:
+    """Compact per-structure physical coordinates for fast overview phase-space plots."""
+
+    indices: tuple[int, ...] = ()
+    formulas: tuple[str, ...] = ()
+    config_types: tuple[str, ...] = ()
+    num_atoms: tuple[int, ...] = ()
+    volume_per_atom: tuple[float | None, ...] = ()
+    energy_per_atom: tuple[float | None, ...] = ()
+    max_force: tuple[float | None, ...] = ()
+    virial_norm: tuple[float | None, ...] = ()
+    mean_moment: tuple[float | None, ...] = ()
+    max_mforce: tuple[float | None, ...] = ()
+
+
+@dataclass(frozen=True)
 class AuditResult:
     dataset_id: str
     generated_at: str
@@ -515,6 +533,7 @@ class AuditResult:
     phase_inventory: PhaseInventory | None = None
     magnetic_inventory: MagneticInventory | None = None
     chemical_sro_inventory: ChemicalSroInventory | None = None
+    physics_telemetry: PhysicsTelemetry | None = None
 
     @property
     def evidence(self) -> tuple[AuditEvidence, ...]:

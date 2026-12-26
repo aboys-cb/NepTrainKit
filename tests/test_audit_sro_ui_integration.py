@@ -308,10 +308,18 @@ def test_audit_ui_renders_sro_tables_chart_drilldown_and_zh_translations():
             == "magnetic_evidence"
         )
         zh_widget.dimension_list.setCurrentRow(mag_row)
-        assert zh_widget.sro_evidence_title.text() == "短程序与化学-磁矩耦合"
+        assert zh_widget.sro_evidence_title.text() == "壳层磁短程序（1NN / 2NN）"
         assert zh_widget.sro_mode_selector.itemText(0) == "壳层磁短程序（1NN / 2NN）"
         assert zh_widget.sro_mode_selector.itemText(1) == "化学短程序（Warren-Cowley α）"
         assert zh_widget.sro_mode_selector.itemText(2) == "一近邻化学-磁矩耦合"
+
+        # Switching SRO mode clears previous selection so stale indices are never emitted (Case B)
+        zh_widget.sro_evidence_table.selectRow(0)
+        assert zh_widget.chart_send_button.isEnabled()
+        zh_widget.sro_mode_selector.setCurrentIndex(1)
+        assert zh_widget.sro_evidence_title.text() == "化学短程序（Warren-Cowley α）"
+        assert not zh_widget.chart_send_button.isEnabled()
+        assert zh_widget._selected_chart_indices == []
     finally:
         _dispose(zh_widget)
         app.removeTranslator(translator)

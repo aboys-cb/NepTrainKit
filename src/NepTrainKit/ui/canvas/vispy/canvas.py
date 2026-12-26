@@ -37,6 +37,7 @@ from NepTrainKit.ui.canvas.vispy.fast_scatter import FastScatter
 from NepTrainKit.core.io import NepTrainResultData
 from NepTrainKit.core.io.selection import is_parity_plot, plot_x_coordinates
 from NepTrainKit.ui.plot_style import Brushes, Pens, resolve_default_scatter_style
+from NepTrainKit.ui.views.show_nep.phase_space import PHASE_SPACE_DATASET_INDEX
 
 
 VISPY_PREVIEW_WIDTH = 256
@@ -258,6 +259,7 @@ def compute_smart_data_range(
     structure_index=None,
     row_scale: int = 1,
     include_summary: bool = False,
+    filter_negative_sentinel: bool = True,
 ):
     """Compute view bounds for ``smart`` or ``full`` range mode and optional outlier summary."""
     normalized_mode = _normalize_range_mode(range_mode)
@@ -277,7 +279,9 @@ def compute_smart_data_range(
 
     x_arr = x_arr[:n_raw]
     y_arr = y_arr[:n_raw]
-    valid_mask = (x_arr > -10000) & np.isfinite(x_arr) & np.isfinite(y_arr)
+    valid_mask = np.isfinite(x_arr) & np.isfinite(y_arr)
+    if filter_negative_sentinel:
+        valid_mask &= x_arr > -10000
     all_valid = bool(np.all(valid_mask))
     if all_valid:
         vx = x_arr
@@ -395,10 +399,22 @@ def _build_subpixel_lod_indices(
     *,
     active_indices=None,
     grid_size: int = VISPY_MAIN_LOD_GRID,
+    filter_negative_sentinel: bool = True,
+    draw_order=None,
 ) -> np.ndarray:
     """Build a uint32 sub-pixel deduplicated display IndexBuffer preserving sparse/outlier points."""
     x_arr = np.asarray(x).reshape(-1)
     y_arr = np.asarray(y).reshape(-1)
+    if draw_order is not None and x_arr.size > 0:
+        raw_ord = np.asarray(draw_order, dtype=np.int64).ravel()
+        valid_ord = raw_ord[(raw_ord >= 0) & (raw_ord < x_arr.size)]
+        if active_indices is None:
+            active_indices = valid_ord.astype(np.uint32, copy=False)
+        else:
+            act_arr = np.asarray(active_indices, dtype=np.int64).ravel()
+            keep = np.zeros(x_arr.size, dtype=bool)
+            keep[act_arr[(act_arr >= 0) & (act_arr < x_arr.size)]] = True
+            active_indices = valid_ord[keep[valid_ord]].astype(np.uint32, copy=False)
     if active_indices is None:
         n_active = min(int(x_arr.size), int(y_arr.size))
         ax = x_arr[:n_active]
@@ -414,7 +430,9 @@ def _build_subpixel_lod_indices(
     if n_active == 0:
         return np.empty(0, dtype=np.uint32)
 
-    valid = (ax > -10000) & np.isfinite(ax) & np.isfinite(ay)
+    valid = np.isfinite(ax) & np.isfinite(ay)
+    if filter_negative_sentinel:
+        valid &= ax > -10000
     x0, x1 = float(x_range[0]), float(x_range[1])
     y0, y1 = float(y_range[0]), float(y_range[1])
     in_view = valid & (ax >= x0) & (ax <= x1) & (ay >= y0) & (ay <= y1)
@@ -574,7 +592,14 @@ class SpatialBinIndex:
         return bins, edges
 
     @classmethod
-    def build(cls, x: np.ndarray, y: np.ndarray, grid_size: int = SPATIAL_BIN_GRID_SIZE) -> "SpatialBinIndex":
+    def build(
+        cls,
+        x: np.ndarray,
+        y: np.ndarray,
+        grid_size: int = SPATIAL_BIN_GRID_SIZE,
+        *,
+        filter_negative_sentinel: bool = True,
+    ) -> "SpatialBinIndex":
         t0 = time.perf_counter()
         x_arr = np.asarray(x).reshape(-1)
         y_arr = np.asarray(y).reshape(-1)
@@ -591,7 +616,9 @@ class SpatialBinIndex:
 
         x_arr = x_arr[:n]
         y_arr = y_arr[:n]
-        valid = (x_arr > -10000) & np.isfinite(x_arr) & np.isfinite(y_arr)
+        valid = np.isfinite(x_arr) & np.isfinite(y_arr)
+        if filter_negative_sentinel:
+            valid &= x_arr > -10000
         all_valid = bool(np.all(valid))
         if all_valid:
             vx, vy = x_arr, y_arr
@@ -1001,20 +1028,35 @@ class DatasetGpuCache:
         offsets = np.arange(cols, dtype=np.uint32)
         return (rows[:, None] * np.uint32(cols) + offsets[None, :]).ravel()
 
-    def data_range(self, x, y, parity_mode, range_mode="full"):
+    @staticmethod
+    def _use_negative_sentinel(dataset) -> bool:
+        return not bool(getattr(dataset, "disable_negative_sentinel", False))
+
+    def data_range(
+        self,
+        x,
+        y,
+        parity_mode,
+        range_mode="full",
+        *,
+        filter_negative_sentinel: bool = True,
+    ):
         return compute_smart_data_range(
             x,
             y,
             bool(parity_mode),
             range_mode=range_mode,
             include_summary=False,
+            filter_negative_sentinel=filter_negative_sentinel,
         )
 
     def _range_bundle(self, dataset, parity_mode: bool):
+        use_sentinel = self._use_negative_sentinel(dataset)
         key = (
             self.position_signature(dataset),
             self.dataset_version(dataset),
             bool(parity_mode),
+            bool(use_sentinel),
         )
         cached = self._ranges.get(key)
         if cached is not None:
@@ -1038,6 +1080,7 @@ class DatasetGpuCache:
             range_mode="smart",
             structure_index=asidx,
             include_summary=True,
+            filter_negative_sentinel=use_sentinel,
         )
         full_xr, full_yr = compute_smart_data_range(
             ax,
@@ -1045,6 +1088,7 @@ class DatasetGpuCache:
             bool(parity_mode),
             range_mode="full",
             include_summary=False,
+            filter_negative_sentinel=use_sentinel,
         )
         bundle = {
             "smart": (smart_xr, smart_yr),
@@ -1080,11 +1124,16 @@ class DatasetGpuCache:
             return active
 
         normalized = _normalize_range_mode(range_mode)
+        use_sentinel = self._use_negative_sentinel(dataset)
+        draw_order = getattr(dataset, "point_draw_order", None)
+        color_ver = int(getattr(dataset, "_color_version", 0) or 0) if draw_order is not None else 0
         lod_key = (
             self.position_signature(dataset),
             self.dataset_version(dataset),
             bool(parity_mode),
             normalized,
+            bool(use_sentinel),
+            color_ver,
         )
         cached = self._lod_indices.get(lod_key)
         if cached is not None:
@@ -1099,6 +1148,8 @@ class DatasetGpuCache:
             y_range,
             active_indices=active,
             grid_size=VISPY_MAIN_LOD_GRID,
+            filter_negative_sentinel=use_sentinel,
+            draw_order=draw_order,
         )
         dataset_id = id(dataset)
         for existing in list(self._lod_indices):
@@ -1164,7 +1215,9 @@ class DatasetGpuCache:
                     stop = min(n_total, start + chunk_size)
                     cx = ax[start:stop]
                     cy = ay[start:stop]
-                    mask = (cx > -10000) & np.isfinite(cx) & np.isfinite(cy)
+                    mask = np.isfinite(cx) & np.isfinite(cy)
+                    if self._use_negative_sentinel(dataset):
+                        mask &= cx > -10000
                     if not np.any(mask):
                         continue
                     vx = np.asarray(cx[mask], dtype=np.float64)
@@ -1245,8 +1298,21 @@ class DatasetGpuCache:
             x = x[active_indices]
             y = y[active_indices]
 
-        x_range, y_range = self.data_range(x, y, parity_mode, range_mode=normalized_mode)
-        pixels = self.preview_pixels(x, y, x_range, y_range)
+        use_sentinel = self._use_negative_sentinel(dataset)
+        x_range, y_range = self.data_range(
+            x,
+            y,
+            parity_mode,
+            range_mode=normalized_mode,
+            filter_negative_sentinel=use_sentinel,
+        )
+        pixels = self.preview_pixels(
+            x,
+            y,
+            x_range,
+            y_range,
+            filter_negative_sentinel=use_sentinel,
+        )
         counts = np.bincount(pixels, minlength=VISPY_PREVIEW_WIDTH * VISPY_PREVIEW_HEIGHT)
         counts = counts.reshape(VISPY_PREVIEW_HEIGHT, VISPY_PREVIEW_WIDTH).astype(np.int32)
         image = np.zeros((*counts.shape, 4), dtype=np.uint8)
@@ -1271,9 +1337,11 @@ class DatasetGpuCache:
         return cached
 
     @staticmethod
-    def preview_pixels(x, y, x_range, y_range):
+    def preview_pixels(x, y, x_range, y_range, *, filter_negative_sentinel: bool = True):
         """Map finite points to the shared preview histogram."""
-        mask = (x > -10000) & np.isfinite(x) & np.isfinite(y)
+        mask = np.isfinite(x) & np.isfinite(y)
+        if filter_negative_sentinel:
+            mask &= x > -10000
         x_min, x_max = x_range
         y_min, y_max = y_range
         px = ((x[mask] - x_min) / (x_max - x_min) * (VISPY_PREVIEW_WIDTH - 1)).astype(np.int64)
@@ -1288,6 +1356,25 @@ class DatasetGpuCache:
         alpha = np.zeros(counts.shape, dtype=np.uint8)
         alpha[occupied] = np.minimum(255, (160 + np.log1p(counts[occupied]) * 36) * opacity)
         return maximum_filter(alpha, footprint=_PREVIEW_DISC_FOOTPRINT, mode="constant")
+
+
+def _ordered_display_indices(dataset, display_indices, total_points: int):
+    """Preserve dataset-provided draw order (e.g., high-error or highlighted points on top)."""
+    raw_order = getattr(dataset, "point_draw_order", None)
+    if raw_order is None or total_points <= 0:
+        return display_indices
+    order = np.asarray(raw_order, dtype=np.int64).ravel()
+    if order.size == 0:
+        return np.empty(0, dtype=np.uint32)
+    valid_order = order[(order >= 0) & (order < total_points)]
+    if display_indices is None:
+        return valid_order.astype(np.uint32, copy=False)
+    disp = np.asarray(display_indices, dtype=np.int64).ravel()
+    if disp.size == 0:
+        return np.empty(0, dtype=np.uint32)
+    keep = np.zeros(total_points, dtype=bool)
+    keep[disp[(disp >= 0) & (disp < total_points)]] = True
+    return valid_order[keep[valid_order]].astype(np.uint32, copy=False)
 
 
 class MainPlotView:
@@ -1306,8 +1393,10 @@ class MainPlotView:
             self.range_mode,
             active_indices=active_indices,
         )
+        display_indices = _ordered_display_indices(dataset, display_indices, int(np.asarray(x).size))
         view_range = self.cache.dataset_range(dataset, plot.parity_mode, self.range_mode)
         resolved_brush, resolved_pen = resolve_default_scatter_style(brush, pen)
+        point_colors = getattr(dataset, "point_colors", None)
         plot.set_preview_visible(False)
         return plot.scatter(
             x,
@@ -1315,6 +1404,7 @@ class MainPlotView:
             data=structure_index,
             brush=resolved_brush,
             pen=resolved_pen,
+            point_colors=point_colors,
             symbol='o',
             size=marker_size,
             layer_key=layer_key,
@@ -1949,6 +2039,8 @@ class ViewBoxWidget(scene.Widget):
         kwargs.setdefault("antialias", self.marker_antialias)
         signature = cache_signature
         if signature is None:
+            pc = kwargs.get("point_colors")
+            pc_sig = (id(pc), tuple(np.shape(pc))) if pc is not None else None
             signature = (
                 id(x),
                 id(y),
@@ -1956,6 +2048,7 @@ class ViewBoxWidget(scene.Widget):
                 tuple(np.shape(x)),
                 tuple(np.shape(y)),
                 tuple(np.shape(data)),
+                pc_sig,
                 kwargs.get("size"),
                 kwargs.get("symbol"),
                 str(kwargs.get("face_color")),
@@ -2327,6 +2420,9 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         self._main_plot_view = MainPlotView(self._dataset_cache, range_mode=self._range_mode)
         self._preview_plot_view = PreviewPlotView(self._dataset_cache, range_mode=self._range_mode)
         self._plot_dataset_indices = []
+        self._phase_space_dataset = None
+        self._phase_space_active = False
+        self._phase_space_sync_hook = None
 
         self.grid = self.central_widget.add_grid(margin=6, spacing=8)
         self._sync_canvas_grid_margins()
@@ -2470,8 +2566,90 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         self.update()
         self.viewMetaChanged.emit()
 
+    @property
+    def is_phase_space_active(self) -> bool:
+        """Whether the optional virtual phase-space dataset is currently promoted to the main plot."""
+        return bool(self._phase_space_active and self._phase_space_dataset is not None)
+
+    def set_phase_space_dataset(
+        self,
+        dataset,
+        *,
+        activate: bool | None = None,
+        preserve_view: bool = False,
+    ) -> None:
+        """Attach or refresh the virtual phase-space dataset displayed in the spark strip / main plot."""
+        self._phase_space_dataset = dataset
+        if dataset is None:
+            was_active = self._phase_space_active
+            self._phase_space_active = False
+            if was_active and self.nep_result_data is not None and self.axes_list:
+                self.plot_nep_result(preserve_selection=True)
+            return
+        if activate is not None:
+            self._phase_space_active = bool(activate)
+        if self._phase_space_active and self.axes_list:
+            self._render_main_dataset_with_overlays(
+                self._phase_space_dataset,
+                reset_toolbar=False,
+                preserve_view=preserve_view,
+            )
+        else:
+            self.overlaysChanged.emit()
+
+    def _render_main_dataset_with_overlays(
+        self,
+        dataset,
+        *,
+        reset_toolbar: bool = True,
+        preserve_view: bool = False,
+    ) -> None:
+        """Render one dataset on the primary plot and restore all live selection/search/current overlays."""
+        if not self.axes_list or dataset is None:
+            return
+        main_plot = self.axes_list[0]
+        saved_rect = None
+        if preserve_view:
+            try:
+                saved_rect = main_plot.view.camera.rect
+            except Exception:
+                saved_rect = None
+        self.current_axes = main_plot
+        self._render_plot(main_plot, dataset, True)
+        if saved_rect is not None:
+            try:
+                main_plot.view.camera.rect = saved_rect
+                main_plot.update_diagonal()
+                main_plot.update_grid_lines()
+            except Exception:
+                pass
+        if self._is_plot_rendered(main_plot):
+            main_plot.clear_overlays()
+        self._selected_by_plot.setdefault(main_plot, set()).clear()
+        self._show_by_plot.setdefault(main_plot, set()).clear()
+        self._loaded_by_plot.setdefault(main_plot, set()).clear()
+        self._reject_by_plot.setdefault(main_plot, set()).clear()
+        if self.nep_result_data is not None:
+            selected = sorted(getattr(self.nep_result_data, "select_index", set()) or [])
+            if selected:
+                self.update_scatter_color(selected, Brushes.Selected)
+            reject = sorted(getattr(self.nep_result_data, "reject_index", set()) or [])
+            if reject:
+                self.set_reject_highlight(reject, True)
+        if self._search_highlight_indices:
+            self.set_search_highlight(self._search_highlight_indices)
+        self._refresh_current_axes_annotations()
+        self._refresh_current_point_marker()
+        if reset_toolbar and self.tool_bar is not None:
+            self.tool_bar.reset()
+        self.CurrentAxesChanged.emit()
+        self.viewMetaChanged.emit()
+        self.overlaysChanged.emit()
+
     def get_active_dataset_index(self) -> int | None:
         """Return the dataset index currently displayed in the active main plot."""
+        if self.is_phase_space_active:
+            return PHASE_SPACE_DATASET_INDEX
         if not self.axes_list or self.nep_result_data is None:
             return None
         target = self.current_axes if self.current_axes in self.axes_list else self.axes_list[0]
@@ -2481,18 +2659,30 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         """Promote the requested dataset index into the active main plot."""
         if self.nep_result_data is None or not self.axes_list:
             return False
-        datasets = getattr(self.nep_result_data, "datasets", None) or []
         idx = int(dataset_index)
+        if idx == PHASE_SPACE_DATASET_INDEX:
+            if self._phase_space_dataset is None:
+                return False
+            self._phase_space_active = True
+            self._render_main_dataset_with_overlays(self._phase_space_dataset, reset_toolbar=True)
+            return True
+
+        datasets = getattr(self.nep_result_data, "datasets", None) or []
         if idx < 0 or idx >= len(datasets):
             return False
         self._ensure_plot_dataset_indices()
-        if self.get_active_dataset_index() == idx:
+        was_phase_space = self._phase_space_active
+        self._phase_space_active = False
+        if not was_phase_space and self.get_active_dataset_index() == idx:
             return False
         if idx in self._plot_dataset_indices:
             slot = self._plot_dataset_indices.index(idx)
             if slot == 0:
+                if was_phase_space:
+                    self._render_main_dataset_with_overlays(datasets[idx], reset_toolbar=True)
+                    return True
                 return False
-            if slot < len(self.axes_list):
+            if not was_phase_space and slot < len(self.axes_list):
                 return self._swap_plot_to_main(self.axes_list[slot])
             self._plot_dataset_indices[0], self._plot_dataset_indices[slot] = (
                 self._plot_dataset_indices[slot],
@@ -2501,31 +2691,8 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         else:
             self._plot_dataset_indices[0] = idx
 
-        # Dataset slot has no dedicated axes_list widget; render it directly on main plot.
-        main_plot = self.axes_list[0]
-        self.current_axes = main_plot
-        self._render_plot(main_plot, datasets[idx], True)
-        if self._is_plot_rendered(main_plot):
-            main_plot.clear_overlays()
-        self._selected_by_plot.setdefault(main_plot, set()).clear()
-        self._show_by_plot.setdefault(main_plot, set()).clear()
-        self._loaded_by_plot.setdefault(main_plot, set()).clear()
-        self._reject_by_plot.setdefault(main_plot, set()).clear()
-        selected = sorted(getattr(self.nep_result_data, "select_index", set()) or [])
-        if selected:
-            self.update_scatter_color(selected, Brushes.Selected)
-        reject = sorted(getattr(self.nep_result_data, "reject_index", set()) or [])
-        if reject:
-            self.set_reject_highlight(reject, True)
-        if self._search_highlight_indices:
-            self.set_search_highlight(self._search_highlight_indices)
-        self._refresh_current_axes_annotations()
-        self._refresh_current_point_marker()
-        if self.tool_bar is not None:
-            self.tool_bar.reset()
-        self.CurrentAxesChanged.emit()
-        self.viewMetaChanged.emit()
-        self.overlaysChanged.emit()
+        # Dataset slot has no dedicated axes_list widget or we exited phase-space mode.
+        self._render_main_dataset_with_overlays(datasets[idx], reset_toolbar=True)
         return True
 
     def get_active_outlier_summary(self) -> dict:
@@ -2613,6 +2780,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         empty = np.empty(0, dtype=np.float32)
         if dataset is None or structure_index is None:
             return empty, empty
+        use_sentinel = not bool(getattr(dataset, "disable_negative_sentinel", False))
         convert_index = getattr(dataset, "convert_index", None)
         is_visible = getattr(dataset, "is_visible", None)
         if callable(convert_index) and callable(is_visible) and hasattr(dataset, "all_data"):
@@ -2622,7 +2790,9 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
                     rows = dataset.all_data[array_index]
                     cx = np.asarray(plot_x_coordinates(dataset, rows, array_index), dtype=np.float32).reshape(-1)
                     cy = np.asarray(rows[:, dataset.y_cols], dtype=np.float32).reshape(-1)
-                    valid = (cx > -10000) & np.isfinite(cx) & np.isfinite(cy)
+                    valid = np.isfinite(cx) & np.isfinite(cy)
+                    if use_sentinel:
+                        valid &= cx > -10000
                     if np.any(valid):
                         return (cx, cy) if bool(np.all(valid)) else (cx[valid], cy[valid])
             except Exception:
@@ -2633,7 +2803,9 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             if pos.size:
                 cx = np.asarray(pos[:, 0], dtype=np.float32)
                 cy = np.asarray(pos[:, 1], dtype=np.float32)
-                valid = (cx > -10000) & np.isfinite(cx) & np.isfinite(cy)
+                valid = np.isfinite(cx) & np.isfinite(cy)
+                if use_sentinel:
+                    valid &= cx > -10000
                 if np.any(valid):
                     return (cx, cy) if bool(np.all(valid)) else (cx[valid], cy[valid])
         except Exception:
@@ -2641,30 +2813,34 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         return empty, empty
 
     def get_spark_card_payloads(self) -> list[dict]:
-        """Return zero-copy cached spark-card snapshots for the N - 1 inactive datasets in live slot order."""
+        """Return zero-copy cached spark-card snapshots for inactive datasets (plus optional phase space)."""
         if self.nep_result_data is None:
             return []
         datasets = getattr(self.nep_result_data, "datasets", None) or []
         n_datasets = len(datasets)
-        if n_datasets <= 1:
+        has_phase = self._phase_space_dataset is not None
+        if n_datasets + (1 if has_phase else 0) <= 1:
             return []
 
         self._ensure_plot_dataset_indices()
+        phase_active = self.is_phase_space_active
         active_idx = self.get_active_dataset_index()
-        if active_idx is None or not (0 <= active_idx < n_datasets):
+        if not phase_active and (active_idx is None or not (0 <= active_idx < n_datasets)):
             active_idx = int(self._plot_dataset_indices[0]) if self._plot_dataset_indices else 0
 
-        inactive_indices: list[int] = []
-        seen: set[int] = {int(active_idx)}
-        for idx in self._plot_dataset_indices[1:]:
+        inactive_entries: list[tuple[int, object]] = []
+        seen: set[int] = set() if phase_active else {int(active_idx)}
+        for idx in (self._plot_dataset_indices if phase_active else self._plot_dataset_indices[1:]):
             idx_int = int(idx)
             if 0 <= idx_int < n_datasets and idx_int not in seen:
-                inactive_indices.append(idx_int)
+                inactive_entries.append((idx_int, datasets[idx_int]))
                 seen.add(idx_int)
         for idx in range(n_datasets):
             if idx not in seen:
-                inactive_indices.append(idx)
+                inactive_entries.append((idx, datasets[idx]))
                 seen.add(idx)
+        if has_phase and not phase_active:
+            inactive_entries.append((PHASE_SPACE_DATASET_INDEX, self._phase_space_dataset))
 
         selected_ids, search_ids, loaded_ids, reject_ids = self._current_overlay_id_sets()
         struct_idx = int(self.structure_index) if self.structure_index is not None else -1
@@ -2679,8 +2855,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             )
 
         payloads: list[dict] = []
-        for slot, idx in enumerate(inactive_indices, start=1):
-            ds = datasets[idx]
+        for slot, (idx, ds) in enumerate(inactive_entries, start=1):
             parity = is_parity_plot(ds)
             x, y, _structure_index = self._dataset_cache.arrays(ds)
             active_indices = self._dataset_cache.active_indices(ds)
@@ -2688,17 +2863,24 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             version_key = (
                 self._dataset_cache.position_signature(ds),
                 self._dataset_cache.dataset_version(ds),
+                getattr(ds, "_color_version", 0),
                 parity,
                 self._range_mode,
             )
             current_pos = self._current_point_coords_for_dataset(ds, self.structure_index)
+            metrics = self.get_dataset_metrics(ds)
+            subtitle = str(getattr(ds, "subtitle_text", "") or "").strip()
+            if subtitle and isinstance(metrics, dict) and not metrics.get("unit"):
+                p_cnt = getattr(ds, "plottable_count", None)
+                unit_badge = f"{subtitle} · {int(p_cnt):,}" if p_cnt is not None else subtitle
+                metrics = dict(metrics, unit=unit_badge)
             payloads.append(
                 {
                     "dataset_index": idx,
                     "slot_index": slot,
                     "dataset": ds,
                     "active": False,
-                    "metrics": self.get_dataset_metrics(ds),
+                    "metrics": metrics,
                     "x": x,
                     "y": y,
                     "active_indices": active_indices,
@@ -2785,6 +2967,8 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
     def get_axes_dataset(self, axes):
         if axes is None or self.nep_result_data is None:
             return None
+        if self.is_phase_space_active and self.axes_list and axes is self.axes_list[0]:
+            return self._phase_space_dataset
         dataset_index = self._dataset_index_for_plot(axes)
         if dataset_index is None:
             return None
@@ -2853,7 +3037,12 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             return None
         spatial = lookup.get("spatial_index")
         if spatial is None:
-            spatial = SpatialBinIndex.build(x, lookup["y"], grid_size=SPATIAL_BIN_GRID_SIZE)
+            spatial = SpatialBinIndex.build(
+                x,
+                lookup["y"],
+                grid_size=SPATIAL_BIN_GRID_SIZE,
+                filter_negative_sentinel=bool(lookup.get("filter_negative_sentinel", True)),
+            )
             lookup["spatial_index"] = spatial
         return spatial
 
@@ -2868,6 +3057,8 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         y0: float,
         dx: float,
         dy: float,
+        *,
+        dataset=None,
     ) -> tuple[int | None, int | None]:
         """Find nearest active finite point inside ellipse ``((x-x0)/dx)^2 + ((y-y0)/dy)^2 <= 1``."""
         if x is None or y is None or row_sidx is None or x.size == 0 or row_sidx.size == 0:
@@ -2881,6 +3072,12 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         dx = max(abs(dx), float(np.finfo(np.float32).eps))
         dy = max(abs(dy), float(np.finfo(np.float32).eps))
 
+        use_sentinel = (
+            not bool(getattr(dataset, "disable_negative_sentinel", False))
+            if dataset is not None
+            else bool(lookup.get("filter_negative_sentinel", True) if lookup is not None else True)
+        )
+
         spatial = self._spatial_index_for_lookup(lookup)
         if spatial is not None:
             bin_candidates = spatial.query_rect(x0 - dx, x0 + dx, y0 - dy, y0 + dy)
@@ -2889,12 +3086,13 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             cx = x[bin_candidates]
             cy = y[bin_candidates]
             mask = (
-                (cx > -10000)
-                & np.isfinite(cx)
+                np.isfinite(cx)
                 & np.isfinite(cy)
                 & (np.abs(cx - x0) <= dx)
                 & (np.abs(cy - y0) <= dy)
             )
+            if use_sentinel:
+                mask &= cx > -10000
             if not np.any(mask):
                 return None, None
             candidate_indices = bin_candidates[mask]
@@ -2902,22 +3100,69 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             candidate_y = cy[mask].astype(np.float64, copy=False)
         else:
             mask = (
-                (x > -10000)
-                & np.isfinite(x)
+                np.isfinite(x)
                 & np.isfinite(y)
                 & (np.abs(x - x0) <= dx)
                 & (np.abs(y - y0) <= dy)
             )
+            if use_sentinel:
+                mask &= x > -10000
             if not np.any(mask):
                 return None, None
             candidate_indices = np.nonzero(mask)[0]
             candidate_x = x[candidate_indices].astype(np.float64, copy=False)
             candidate_y = y[candidate_indices].astype(np.float64, copy=False)
 
+        # True group isolation: exclude dimmed non-operational structures from picking
+        if dataset is not None and getattr(dataset, "is_group_isolated", False):
+            op_mask = getattr(dataset, "operational_mask", None)
+            if op_mask is not None:
+                op_arr = np.asarray(op_mask, dtype=bool)
+                if op_arr.size > 0:
+                    cand_rows = candidate_indices // scale if scale > 1 else candidate_indices
+                    in_r = cand_rows < row_sidx.size
+                    cand_sids = np.where(
+                        in_r,
+                        row_sidx[np.clip(cand_rows, 0, max(0, row_sidx.size - 1))],
+                        -1,
+                    )
+                    in_op = (cand_sids >= 0) & (cand_sids < op_arr.size)
+                    keep_op = np.zeros(candidate_indices.size, dtype=bool)
+                    keep_op[in_op] = op_arr[cand_sids[in_op]]
+                    if not np.any(keep_op):
+                        return None, None
+                    candidate_indices = candidate_indices[keep_op]
+                    candidate_x = candidate_x[keep_op]
+                    candidate_y = candidate_y[keep_op]
+
         dist2 = ((candidate_x - x0) / dx) ** 2 + ((candidate_y - y0) / dy) ** 2
-        nearest = int(np.argmin(dist2))
-        if float(dist2[nearest]) > 1.0:
+        min_d2 = float(np.min(dist2))
+        if min_d2 > 1.0:
             return None, None
+
+        # On overlapping / tied-distance points, prefer the topmost drawn point in point_draw_order
+        tied = np.flatnonzero(dist2 <= min_d2 + 1.0e-6)
+        if tied.size > 1 and dataset is not None:
+            draw_order = getattr(dataset, "point_draw_order", None)
+            if draw_order is not None and len(draw_order) > 0:
+                order_arr = np.asarray(draw_order, dtype=np.int64).ravel()
+                rank_lookup = {int(v): r for r, v in enumerate(order_arr.tolist())}
+                best_pos = int(tied[0])
+                best_rank = -1
+                for pos in tied.tolist():
+                    pt_i = int(candidate_indices[pos])
+                    r_i = pt_i // scale if scale > 1 else pt_i
+                    sid = int(row_sidx[r_i]) if r_i < row_sidx.size else -1
+                    rk = rank_lookup.get(sid, -1)
+                    if rk >= best_rank:
+                        best_rank = rk
+                        best_pos = pos
+                nearest = best_pos
+            else:
+                nearest = int(tied[0])
+        else:
+            nearest = int(np.argmin(dist2))
+
         point_index = int(candidate_indices[nearest])
         row_index = point_index // scale if scale > 1 else point_index
         if row_index >= row_sidx.size:
@@ -2944,7 +3189,10 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         dx = max(abs(x1 - x0), float(np.finfo(np.float32).eps))
         dy = max(abs(y2 - y0), float(np.finfo(np.float32).eps))
 
-        return self._pick_in_arrays(x, y, row_sidx, scale, lookup, x0, y0, dx, dy)
+        dataset = self.get_axes_dataset(current_axes)
+        return self._pick_in_arrays(
+            x, y, row_sidx, scale, lookup, x0, y0, dx, dy, dataset=dataset
+        )
 
     def pick_structure_in_dataset(
         self,
@@ -2962,16 +3210,19 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             idx = int(dataset_index)
         except (TypeError, ValueError):
             return None
-        if idx < 0 or idx >= len(datasets):
+        if idx == PHASE_SPACE_DATASET_INDEX and self._phase_space_dataset is not None:
+            dataset = self._phase_space_dataset
+        elif 0 <= idx < len(datasets):
+            dataset = datasets[idx]
+        else:
             return None
-        dataset = datasets[idx]
         lookup = self._overlay_position_lookup(dataset)
         x = lookup["x"]
         y = lookup["y"]
         row_sidx = lookup["row_sidx"]
         scale = int(lookup.get("scale", 1) or 1)
         _point_idx, struct_idx = self._pick_in_arrays(
-            x, y, row_sidx, scale, lookup, x0, y0, dx, dy
+            x, y, row_sidx, scale, lookup, x0, y0, dx, dy, dataset=dataset
         )
         if struct_idx is not None:
             self.structureIndexChanged.emit(struct_idx)
@@ -3367,7 +3618,8 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         pen = getattr(dataset, "base_pen", Pens.get(dataset.title.upper()))
         resolved_brush, resolved_pen = resolve_default_scatter_style(brush, pen)
         version = self._dataset_position_version(dataset)
-        index_signature = (self._dataset_version(dataset), self._range_mode)
+        color_version = int(getattr(dataset, "_color_version", 0) or 0)
+        index_signature = (self._dataset_version(dataset), color_version, self._range_mode)
         pen_width = (
             float(resolved_pen.widthF() or resolved_pen.width() or 1.0)
             if isinstance(resolved_pen, QPen)
@@ -3381,6 +3633,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             (
                 id(dataset),
                 version,
+                color_version,
                 layer_key,
                 marker_size,
                 dataset.title,
@@ -3543,6 +3796,10 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             self._range_mode,
             active_indices=active_indices,
         )
+        arrays_t0 = time.perf_counter()
+        x, y, structure_index = self._full_plot_arrays(dataset)
+        arrays_ms = _elapsed_ms(arrays_t0)
+        display_indices = _ordered_display_indices(dataset, display_indices, int(np.asarray(x).size))
         view_range = self._dataset_cache.dataset_range(dataset, plot.parity_mode, self._range_mode)
         index_ms = _elapsed_ms(index_t0)
         activate_t0 = time.perf_counter()
@@ -3567,10 +3824,8 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             )
             return
 
-        arrays_t0 = time.perf_counter()
-        x, y, structure_index = self._full_plot_arrays(dataset)
-        arrays_ms = _elapsed_ms(arrays_t0)
         resolved_brush, resolved_pen = resolve_default_scatter_style(brush, pen)
+        point_colors = getattr(dataset, "point_colors", None)
         scatter_t0 = time.perf_counter()
         plot.scatter(
             x,
@@ -3578,6 +3833,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             data=structure_index,
             brush=resolved_brush,
             pen=resolved_pen,
+            point_colors=point_colors,
             symbol='o',
             size=marker_size,
             layer_key=layer_key,
@@ -3670,6 +3926,9 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
                 clear_selection_history = getattr(self.nep_result_data, "clear_selection_history", None)
                 if clear_selection_history is not None:
                     clear_selection_history()
+        sync_hook = getattr(self, "_phase_space_sync_hook", None)
+        if callable(sync_hook):
+            sync_hook()
         self._ensure_plot_dataset_indices()
         # Clear all overlays so deleted selections do not persist visually
         for plot in self.axes_list:
@@ -3687,22 +3946,25 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         for plot_index, dataset_index in enumerate(self._plot_dataset_indices):
             if plot_index >= len(self.axes_list) or dataset_index >= len(self.nep_result_data.datasets):
                 continue
-            _dataset = self.nep_result_data.datasets[dataset_index]
+            if plot_index == 0 and self.is_phase_space_active:
+                _dataset = self._phase_space_dataset
+            else:
+                _dataset = self.nep_result_data.datasets[dataset_index]
             plot = self.axes_list[plot_index]
             rendered = self._is_plot_rendered(plot)
 
-            if rendered:
-                self._plot_dataset_on_axes(plot, _dataset, plot is self.current_axes)
-
-            # continue
-            if _dataset.group_array.num != 0:
-                if self.structure_index not in _dataset.group_array.now_data:
-                    self.structure_index = _dataset.group_array.now_data[0]
-                    self.structureIndexChanged.emit(self.structure_index)
-            elif rendered:
-                plot.set_current_point([], [])
-
             is_current_plot = plot is self.current_axes
+            if rendered:
+                self._plot_dataset_on_axes(plot, _dataset, is_current_plot)
+
+            if is_current_plot:
+                if _dataset.group_array.num != 0:
+                    if self.structure_index not in _dataset.group_array.now_data:
+                        self.structure_index = _dataset.group_array.now_data[0]
+                        self.structureIndexChanged.emit(self.structure_index)
+                elif rendered:
+                    plot.set_current_point([], [])
+
             if rendered and is_current_plot:
                 self._apply_plot_annotations(plot, _dataset, True)
 
@@ -3849,6 +4111,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             sidx = sidx[:count]
             scale = 1
 
+        use_sentinel = not bool(getattr(dataset, "disable_negative_sentinel", False))
         n_sidx = int(sidx.size)
         if n_sidx == 0:
             lookup = {
@@ -3861,6 +4124,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
                 "scale": scale,
                 "order": None,
                 "spatial_index": None,
+                "filter_negative_sentinel": use_sentinel,
             }
         else:
             if n_sidx == 1:
@@ -3907,6 +4171,7 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
                 "scale": scale,
                 "order": order,
                 "spatial_index": None,
+                "filter_negative_sentinel": use_sentinel,
             }
 
         dataset_id = id(dataset)
@@ -4451,6 +4716,12 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
         stack_ms = 0.0
         pip_ms = 0.0
         candidates_count = 0
+        dataset = self.get_axes_dataset(self.current_axes)
+        use_sentinel = (
+            not bool(getattr(dataset, "disable_negative_sentinel", False))
+            if dataset is not None
+            else bool(lookup.get("filter_negative_sentinel", True) if lookup is not None else True)
+        )
 
         if spatial is not None:
             accepted_pts, boundary_pts = spatial.query_polygon_cells(polygon_xy, self.is_point_in_polygon)
@@ -4461,7 +4732,9 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             if boundary_pts.size:
                 bx = x[boundary_pts]
                 by = y[boundary_pts]
-                bmask = (bx > -10000) & (bx >= xmin) & (bx <= xmax) & (by >= ymin) & (by <= ymax)
+                bmask = np.isfinite(bx) & np.isfinite(by) & (bx >= xmin) & (bx <= xmax) & (by >= ymin) & (by <= ymax)
+                if use_sentinel:
+                    bmask &= bx > -10000
                 if np.any(bmask):
                     b_cand = boundary_pts[bmask]
                     candidates_count = int(b_cand.size)
@@ -4484,7 +4757,9 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             select_index = np.unique(row_sidx[row_ids]).astype(np.int64).tolist()
             unique_ms = _elapsed_ms(unique_t0)
         else:
-            mask = (x > -10000) & (x >= xmin) & (x <= xmax) & (y >= ymin) & (y <= ymax)
+            mask = np.isfinite(x) & np.isfinite(y) & (x >= xmin) & (x <= xmax) & (y >= ymin) & (y <= ymax)
+            if use_sentinel:
+                mask &= x > -10000
             mask_ms = _elapsed_ms(mask_t0)
             if not np.any(mask):
                 apply_t0 = time.perf_counter()
@@ -4519,6 +4794,17 @@ class VispyCanvas(VispyCanvasLayoutBase, scene.SceneCanvas, metaclass=CombinedMe
             row_ids = selected_point_ids // scale if scale > 1 else selected_point_ids
             select_index = np.unique(row_sidx[row_ids]).astype(np.int64).tolist()
             unique_ms = _elapsed_ms(unique_t0)
+
+        # True group isolation: restrict lasso selection strictly to the isolated group
+        if select_index and dataset is not None and getattr(dataset, "is_group_isolated", False):
+            op_mask = getattr(dataset, "operational_mask", None)
+            if op_mask is not None:
+                op_arr = np.asarray(op_mask, dtype=bool)
+                if op_arr.size > 0:
+                    select_index = [
+                        sid for sid in select_index
+                        if 0 <= sid < op_arr.size and bool(op_arr[sid])
+                    ]
 
         apply_t0 = time.perf_counter()
         self.select_index(select_index, reverse)

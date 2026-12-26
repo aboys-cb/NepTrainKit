@@ -164,9 +164,38 @@ def test_audit_page_embeds_the_same_distribution_explorer():
     )
     widget.show_distribution_explorer()
 
-    assert widget.page_tabs.currentIndex() == 1
-    assert widget.data_map_tabs.currentWidget() is widget.distribution_tab
+    assert widget.page_tabs.currentIndex() == 2
+    assert widget.evidence_stack.currentWidget() is widget.distribution_tab
     assert widget.distribution_explorer.fieldCombo.count() == 1
     assert widget.distribution_explorer._data is data
     widget.deleteLater()
+    app.processEvents()
+
+
+def test_distribution_explorer_invalidates_stale_analysis_and_hides_controls_when_unsupported():
+    app = QApplication.instance() or QApplication([])
+    explorer = DistributionExplorerWidget(canvas_type=None)
+    # Unsupported / empty context hides controls and plot instead of showing empty 0..1 axes
+    explorer.set_context(data=None)
+    assert explorer._control_frame.isHidden()
+    assert explorer._result_selector.isHidden()
+    assert explorer._plot_adapter.widget().isHidden()
+
+    # Valid context shows controls, and changing scope invalidates stale analysis (Case F)
+    data = _DistributionData()
+    explorer.set_context(
+        data=data,
+        run_analysis_callback=lambda request: _analysis_payload(),
+        apply_selection_callback=lambda indices, mode: None,
+    )
+    assert not explorer._control_frame.isHidden()
+    explorer.analyzeButton.click()
+    assert bool(explorer._analysis)
+    assert explorer.metricCombo.count() == 1
+
+    other_scope = 1 if explorer.scopeCombo.currentIndex() == 0 else 0
+    explorer.scopeCombo.setCurrentIndex(other_scope)
+    assert explorer._analysis == {}
+    assert explorer.metricCombo.count() == 0
+    explorer.deleteLater()
     app.processEvents()

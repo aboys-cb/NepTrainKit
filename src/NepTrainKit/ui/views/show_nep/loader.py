@@ -603,7 +603,16 @@ def reload_with_nep_file(viewer: Any, xyz_path, nep_file, *, recalculate: bool =
     )
     reject_indices = list(getattr(viewer.nep_result_data, "reject_index", set()))
     modified_fields = tuple(getattr(viewer.nep_result_data, "_modified_reference_fields", ()))
-    removed = viewer.nep_result_data.structure.data.remove_indices.tolist()
+    raw_history = getattr(viewer.nep_result_data.structure.data, "_history", None) or ()
+    removed_batches = [
+        [int(idx) for idx in batch]
+        for batch in raw_history
+        if len(batch) > 0
+    ]
+    if not removed_batches:
+        removed = viewer.nep_result_data.structure.data.remove_indices.tolist()
+        if removed:
+            removed_batches = [removed]
     previous_dirty = bool(getattr(viewer.nep_result_data, "is_dirty", False))
     previous_in_memory = bool(getattr(viewer.nep_result_data, "_is_unsaved_in_memory", False))
     frame_index = viewer.struct_index_spinbox.value()
@@ -697,12 +706,16 @@ def reload_with_nep_file(viewer: Any, xyz_path, nep_file, *, recalculate: bool =
             else:
                 result_data.mark_clean()
 
+        def restore_removals():
+            for batch in removed_batches:
+                result_data.remove(batch)
+
         viewer._start_result_load(
             result_data,
             tip,
             (
                 lambda: result_data.sync_structures(modified_fields),
-                lambda: result_data.remove(removed) if removed else None,
+                restore_removals,
                 restore_dirty_state,
                 lambda: viewer.set_dataset(frame_index=frame_index),
                 lambda: viewer._restore_reject(reject_indices),

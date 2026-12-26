@@ -1,6 +1,7 @@
 """Visualization widgets and analysis helpers for NEP evaluation results."""
 
 import json
+import math
 import traceback
 from pathlib import Path
 from typing import Any
@@ -41,6 +42,17 @@ from NepTrainKit.ui.widgets import (
     ShiftEnergyMessageBox,
     DFTD3MessageBox,
     TrainingOverlayDialog,
+)
+from NepTrainKit.ui.widgets.phase_space_bar import PhaseSpaceControlBar
+from NepTrainKit.ui.views.show_nep.phase_space import (
+    AXIS_SPEC_MAP,
+    PHASE_SPACE_DATASET_INDEX,
+    PHASE_SPACE_PRESETS,
+    PhaseSpacePlotDataset,
+    PhaseSpacePrefs,
+    PhaseSpaceTelemetry,
+    load_phase_space_prefs,
+    save_phase_space_prefs,
 )
 from NepTrainKit.ui.widgets.plot_stage_chrome import (
     OutlierCalloutPill,
@@ -132,6 +144,19 @@ class NepResultPlotWidget(QWidget):
         self.stage_header.thumbnailDockRequested.connect(self._on_thumbnail_dock_requested)
         self._stage_layout.addWidget(self.stage_header, 0)
 
+        self.phase_space_bar = PhaseSpaceControlBar(self.stage_frame)
+        self.phase_space_bar.hide()
+        self.phase_space_bar.configChanged.connect(self._on_phase_space_config_changed)
+        self.phase_space_bar.groupHighlightToggled.connect(self._on_phase_space_highlight_toggled)
+        self.phase_space_bar.groupSelectRequested.connect(self._on_phase_space_group_select_requested)
+        if hasattr(self.phase_space_bar, "resetAxesRequested"):
+            self.phase_space_bar.resetAxesRequested.connect(self._on_phase_space_reset_axes)
+        if hasattr(self.phase_space_bar, "keepVisibleSelectionRequested"):
+            self.phase_space_bar.keepVisibleSelectionRequested.connect(
+                self._on_phase_space_keep_visible_selection
+            )
+        self._stage_layout.addWidget(self.phase_space_bar, 0)
+
         self.stage_body = QWidget(self.stage_frame)
         self.stage_body.setObjectName("plotStageBody")
         self._body_grid = QGridLayout(self.stage_body)
@@ -173,6 +198,15 @@ class NepResultPlotWidget(QWidget):
         self._dft_d3_task: BackgroundTask | None = None
         self._dft_d3_job: tuple[int, Any, Any, int] | None = None
         self._dft_d3_token = 0
+        self._phase_space_telemetry: PhaseSpaceTelemetry | None = None
+        self._phase_space_dataset: PhaseSpacePlotDataset | None = None
+        self._phase_space_prefs: PhaseSpacePrefs = load_phase_space_prefs()
+        self._phase_space_highlight_group: str = ""
+        self._phase_space_temp_color: str = ""
+        self._phase_space_temp_axes: tuple[str, str] | None = None
+        self._phase_space_last_result_id: int | None = None
+        self._phase_space_telemetry_sig: Any = None
+        self._phase_space_syncing: bool = False
         self.swith_canvas(CanvasMode.VISPY)
 
     @staticmethod
@@ -209,6 +243,7 @@ class NepResultPlotWidget(QWidget):
         if thumbnail_dock is not None:
             state["thumbnail_dock"] = str(thumbnail_dock)
         current_axes = getattr(canvas, "current_axes", None)
+        state["is_phase_space_active"] = bool(getattr(canvas, "is_phase_space_active", False))
         state["current_dataset_index"] = cls._canvas_dataset_index(canvas, current_axes, dataset)
         for axes in getattr(canvas, "axes_list", []) or []:
             dataset_index = cls._canvas_dataset_index(canvas, axes, dataset)
@@ -270,7 +305,11 @@ class NepResultPlotWidget(QWidget):
                 axes_by_dataset[dataset_index] = axes
 
         current_axes = axes_by_dataset.get(current_dataset_index)
-        if current_axes is not None:
+        if state.get("is_phase_space_active") and callable(
+            getattr(canvas, "activate_dataset_by_index", None)
+        ):
+            canvas.activate_dataset_by_index(PHASE_SPACE_DATASET_INDEX)
+        elif current_axes is not None:
             canvas.set_current_axes(current_axes)
 
         for dataset_index, ranges in state.get("ranges", {}).items():
@@ -445,7 +484,8 @@ class NepResultPlotWidget(QWidget):
         canvas = getattr(self, "canvas", None)
         result_data = getattr(canvas, "nep_result_data", None) if canvas is not None else None
         datasets = list(getattr(result_data, "datasets", None) or [])
-        if len(datasets) <= 1 or getattr(canvas, "is_placeholder", False):
+        has_phase = getattr(canvas, "_phase_space_dataset", None) is not None
+        if len(datasets) + (1 if has_phase else 0) <= 1 or getattr(canvas, "is_placeholder", False):
             strip.clear()
             strip.hide()
             return
@@ -582,12 +622,25 @@ class NepResultPlotWidget(QWidget):
         safe_dx = max(abs(float(dx)), 1e-12)
         safe_dy = max(abs(float(dy)), 1e-12)
         mask = (
-            (xv > -10000)
-            & np.isfinite(xv)
+            np.isfinite(xv)
             & np.isfinite(yv)
             & (np.abs(xv - x0) <= safe_dx)
             & (np.abs(yv - y0) <= safe_dy)
         )
+        if not getattr(ds, "disable_negative_sentinel", False):
+            mask &= xv > -10000
+        if getattr(ds, "is_group_isolated", False):
+            op_mask = getattr(ds, "operational_mask", None)
+            if op_mask is not None:
+                op_arr = np.asarray(op_mask, dtype=bool)
+                if op_arr.size > 0:
+                    row_ids = np.arange(n, dtype=np.int64) // scale if scale > 1 else np.arange(n, dtype=np.int64)
+                    in_r = row_ids < row_sidx.size
+                    sids_all = np.where(in_r, row_sidx[np.clip(row_ids, 0, max(0, row_sidx.size - 1))], -1)
+                    in_op = (sids_all >= 0) & (sids_all < op_arr.size)
+                    allowed = np.zeros(n, dtype=bool)
+                    allowed[in_op] = op_arr[sids_all[in_op]]
+                    mask &= allowed
         if not np.any(mask):
             return None
         cand_idx = np.flatnonzero(mask)
@@ -684,6 +737,8 @@ class NepResultPlotWidget(QWidget):
             if header is not None:
                 header.clear()
                 header.hide()
+            if getattr(self, "phase_space_bar", None) is not None:
+                self.phase_space_bar.hide()
             if pill is not None:
                 pill.update_summary(None, has_dataset=False)
             if strip is not None:
@@ -692,6 +747,9 @@ class NepResultPlotWidget(QWidget):
             return
 
         active_dataset = self._active_canvas_dataset(canvas)
+        phase_active = bool(getattr(canvas, "is_phase_space_active", False))
+        if getattr(self, "phase_space_bar", None) is not None:
+            self.phase_space_bar.setVisible(phase_active)
 
         metrics = None
         get_metrics = getattr(canvas, "get_dataset_metrics", None)
@@ -720,6 +778,16 @@ class NepResultPlotWidget(QWidget):
         if header is not None:
             if metrics and getattr(result_data, "prediction_source", "") == "nep_external":
                 metrics = dict(metrics, unverified_output=True)
+            if phase_active and active_dataset is not None and isinstance(metrics, dict):
+                sub = str(getattr(active_dataset, "subtitle_text", "") or "").strip()
+                model_lbl = (
+                    self._phase_space_telemetry.model_label
+                    if self._phase_space_telemetry is not None
+                    and self._phase_space_telemetry.has_predictions
+                    else ""
+                )
+                unit_desc = f"{sub} · {model_lbl}" if (sub and model_lbl) else sub
+                metrics = dict(metrics, title="phase_space", unit=unit_desc, has_metrics=False)
             header.update_metrics(
                 metrics,
                 range_mode=str(range_mode) if range_mode is not None else None,
@@ -806,6 +874,15 @@ class NepResultPlotWidget(QWidget):
             if dataset is not None:
                 candidate.init_axes(len(dataset.datasets))
                 candidate.set_nep_result_data(dataset)
+                if hasattr(candidate, "_phase_space_sync_hook"):
+                    candidate._phase_space_sync_hook = self._sync_phase_space_dataset
+                if getattr(self, "_phase_space_dataset", None) is not None and hasattr(
+                    candidate, "set_phase_space_dataset"
+                ):
+                    candidate.set_phase_space_dataset(
+                        self._phase_space_dataset,
+                        activate=bool(state and state.get("is_phase_space_active")),
+                    )
                 if state is not None:
                     candidate.structure_index = state["structure_index"]
                     candidate.draw_mode = state["draw_mode"]
@@ -844,6 +921,8 @@ class NepResultPlotWidget(QWidget):
             self._canvas_fallback_warned = True
         self._connect_canvas_toolbar(self.canvas)
         self._connect_canvas_signals(self.canvas)
+        if hasattr(self.canvas, "_phase_space_sync_hook"):
+            self.canvas._phase_space_sync_hook = self._sync_phase_space_dataset
         if old_canvas is not None:
             self._dispose_canvas(old_canvas, old_host)
         if dataset is not None:
@@ -954,10 +1033,31 @@ class NepResultPlotWidget(QWidget):
         if dataset is None:
             return
 
-        box = GetIntMessageBox(
-            self._parent,
-            self.tr("Enter an integer N to find the top N structures with the largest errors."),
-        )
+        if isinstance(dataset, PhaseSpacePlotDataset):
+            metric_label = dataset.active_error_metric_label()
+            if not metric_label:
+                MessageManager.send_warning_message(
+                    self.tr(
+                        "No model prediction error metric is available on this dataset. "
+                        "Switch to a potential or load paired outputs first."
+                    )
+                )
+                return
+            if dataset.is_group_isolated:
+                prompt = self.tr(
+                    "Enter an integer N to find the top N structures by {metric} "
+                    "(isolated group '{group}')."
+                ).format(metric=metric_label, group=dataset.highlight_group_id)
+            else:
+                prompt = self.tr(
+                    "Enter an integer N to find the top N structures by {metric}."
+                ).format(metric=metric_label)
+        else:
+            prompt = self.tr(
+                "Enter an integer N to find the top N structures with the largest errors."
+            )
+
+        box = GetIntMessageBox(self._parent, prompt)
         n = Config.getint("widget", "max_error_value", 10)
         box.intSpinBox.setValue(n)
 
@@ -1266,6 +1366,8 @@ class NepResultPlotWidget(QWidget):
             return
 
         data.update_structure_metadata(box.remove_tag, box.new_tag_info, box.rename_tag_map)
+        self._sync_phase_space_dataset(force_telemetry=False, preserve_view=True)
+        self.refresh_stage_chrome()
 
     def _build_shift_energy_dialog(
         self,
@@ -1702,20 +1804,63 @@ class NepResultPlotWidget(QWidget):
         dataset = self.canvas.get_axes_dataset(self.canvas.current_axes)
         if dataset is None or dataset.now_data.size == 0:
             return
-        x, y = dataset.x, dataset.y
-        visible = np.isfinite(x) & np.isfinite(y)
-        if not visible.any():
+        x_all, y_all = dataset.x, dataset.y
+        visible = np.isfinite(x_all) & np.isfinite(y_all)
+        if getattr(dataset, "is_group_isolated", False):
+            op_mask = getattr(dataset, "operational_mask", None)
+            if op_mask is not None:
+                op_arr = np.asarray(op_mask, dtype=bool)
+                sids = np.asarray(dataset.structure_index, dtype=np.int64).reshape(-1)
+                n_pts = min(visible.size, sids.size)
+                if op_arr.size > 0 and n_pts > 0:
+                    in_op = (sids[:n_pts] >= 0) & (sids[:n_pts] < op_arr.size)
+                    op_vis = np.zeros(n_pts, dtype=bool)
+                    op_vis[in_op] = op_arr[sids[:n_pts][in_op]]
+                    visible = visible[:n_pts] & op_vis
+                    x_all = x_all[:n_pts]
+                    y_all = y_all[:n_pts]
+        if not np.any(visible):
             return
-        x, y = x[visible], y[visible]
-        box = RangeSelectMessageBox(self._parent, "Select structures by range")
-        box.xMinSpin.setValue(float(np.min(x)))
-        box.xMaxSpin.setValue(float(np.max(x)))
-        box.yMinSpin.setValue(float(np.min(y)))
-        box.yMaxSpin.setValue(float(np.max(y)))
+        x, y = x_all[visible], y_all[visible]
+        raw_x_min, raw_x_max = float(np.min(x)), float(np.max(x))
+        raw_y_min, raw_y_max = float(np.min(y)), float(np.max(y))
+        scale = 1e6
+        init_x_min = math.floor(raw_x_min * scale) / scale
+        init_x_max = math.ceil(raw_x_max * scale) / scale
+        init_y_min = math.floor(raw_y_min * scale) / scale
+        init_y_max = math.ceil(raw_y_max * scale) / scale
+
+        if isinstance(dataset, PhaseSpacePlotDataset):
+            tip = self.tr("Select by range — X: {x_label} | Y: {y_label}").format(
+                x_label=dataset.x_label,
+                y_label=dataset.y_label,
+            )
+            if dataset.active_y_log:
+                tip += "\n" + self.tr(
+                    "Note: Y is log₁₀-transformed (e.g. -2 corresponds to 0.01 in original units)."
+                )
+            if dataset.is_group_isolated:
+                tip += "\n" + self.tr(
+                    "Scope: isolated group '{group}' only."
+                ).format(group=dataset.highlight_group_id)
+        else:
+            tip = self.tr("Select structures by range")
+
+        box = RangeSelectMessageBox(self._parent, tip)
+        box.xMinSpin.setValue(init_x_min)
+        box.xMaxSpin.setValue(init_x_max)
+        box.yMinSpin.setValue(init_y_min)
+        box.yMaxSpin.setValue(init_y_max)
+        disp_x_min = box.xMinSpin.value()
+        disp_x_max = box.xMaxSpin.value()
+        disp_y_min = box.yMinSpin.value()
+        disp_y_max = box.yMaxSpin.value()
         if not box.exec():
             return
-        x_min, x_max = box.xMinSpin.value(), box.xMaxSpin.value()
-        y_min, y_max = box.yMinSpin.value(), box.yMaxSpin.value()
+        x_min = raw_x_min if box.xMinSpin.value() == disp_x_min else box.xMinSpin.value()
+        x_max = raw_x_max if box.xMaxSpin.value() == disp_x_max else box.xMaxSpin.value()
+        y_min = raw_y_min if box.yMinSpin.value() == disp_y_min else box.yMinSpin.value()
+        y_max = raw_y_max if box.yMaxSpin.value() == disp_y_max else box.yMaxSpin.value()
         logic_and = box.logicCombo.currentText() == "AND"
         indices = data.select_structures_by_range(dataset, x_min, x_max, y_min, y_max, logic_and)
         if indices:
@@ -1885,6 +2030,321 @@ class NepResultPlotWidget(QWidget):
         del canvas_type
         return False
 
+    def _phase_space_source_signature(self, result_data) -> tuple:
+        raw_structures = getattr(getattr(result_data, "structure", None), "all_data", None)
+        struct_count = 0 if raw_structures is None else len(raw_structures)
+        versions = []
+        for attr in (
+            "_force_vector_dataset",
+            "_spin_force_vector_dataset",
+            "_mforce_vector_dataset",
+            "energy",
+            "force",
+            "virial",
+            "spin_force",
+            "mforce",
+        ):
+            ds = getattr(result_data, attr, None)
+            data_obj = getattr(ds, "data", None)
+            versions.append(
+                (
+                    id(ds),
+                    getattr(data_obj, "version", 0),
+                    int(getattr(ds, "_plot_coord_version", 0) or 0),
+                )
+            )
+        return (
+            id(result_data),
+            struct_count,
+            int(getattr(result_data, "_content_revision", 0) or 0),
+            str(getattr(result_data, "prediction_source", "") or ""),
+            str(getattr(result_data, "prediction_model_name", "") or ""),
+            tuple(versions),
+        )
+
+    def _compute_phase_space_off_plot_selected(self) -> tuple[int, int, int]:
+        """Return ``(total_selected, visible_in_phase_space, off_plot_selected)``."""
+        canvas = getattr(self, "canvas", None)
+        result_data = getattr(canvas, "nep_result_data", None) if canvas is not None else None
+        ds = getattr(self, "_phase_space_dataset", None)
+        if result_data is None or ds is None:
+            return 0, 0, 0
+        selected = {int(i) for i in getattr(result_data, "select_index", ()) or ()}
+        total = len(selected)
+        if total == 0:
+            return 0, 0, 0
+        op_mask = getattr(ds, "operational_mask", None)
+        if op_mask is None:
+            return total, total, 0
+        op_arr = np.asarray(op_mask, dtype=bool)
+        vis_ids = set(np.flatnonzero(op_arr).tolist())
+        vis = len(selected & vis_ids)
+        return total, vis, total - vis
+
+    def _refresh_phase_space_status(self) -> None:
+        """Push empty-state, log-zero, isolation, and off-plot selection cues to the control bar."""
+        bar = getattr(self, "phase_space_bar", None)
+        ds = getattr(self, "_phase_space_dataset", None)
+        if bar is None or ds is None or not hasattr(bar, "update_status"):
+            return
+        total_sel, vis_sel, off_sel = self._compute_phase_space_off_plot_selected()
+        isolated_label = ""
+        if ds.is_group_isolated:
+            entry = next(
+                (e for e in ds.legend_entries if e.group_id == ds.highlight_group_id),
+                None,
+            )
+            isolated_label = entry.label if entry is not None else ds.highlight_group_id
+        bar.update_status(
+            plottable_count=ds.plottable_count,
+            active_structure_count=ds.active_structure_count,
+            empty_reason=ds.empty_reason,
+            y_log_zero_count=ds.y_log_zero_count,
+            isolated_label=isolated_label,
+            total_selected=total_sel,
+            visible_selected=vis_sel,
+            off_plot_selected=off_sel,
+        )
+
+    def _sync_phase_space_dataset(
+        self,
+        *,
+        force_telemetry: bool = False,
+        preserve_view: bool = False,
+    ) -> None:
+        """Build or refresh the virtual phase-space dataset synced to the live ResultData."""
+        if getattr(self, "_phase_space_syncing", False):
+            return
+        bar = getattr(self, "phase_space_bar", None)
+        canvas = getattr(self, "canvas", None)
+        result_data = getattr(canvas, "nep_result_data", None) if canvas is not None else None
+        if bar is None or canvas is None or result_data is None or not hasattr(canvas, "set_phase_space_dataset"):
+            return
+        structures = getattr(getattr(result_data, "structure", None), "all_data", None)
+        if structures is None or len(structures) == 0:
+            self._phase_space_telemetry = None
+            self._phase_space_dataset = None
+            self._phase_space_telemetry_sig = None
+            self._phase_space_last_result_id = None
+            self._phase_space_temp_color = ""
+            self._phase_space_temp_axes = None
+            bar.hide()
+            canvas.set_phase_space_dataset(None)
+            return
+
+        self._phase_space_syncing = True
+        try:
+            dataset_changed = id(result_data) != getattr(self, "_phase_space_last_result_id", None)
+            if dataset_changed:
+                self._phase_space_last_result_id = id(result_data)
+                self._phase_space_highlight_group = ""
+                self._phase_space_temp_color = ""
+                self._phase_space_temp_axes = None
+
+            sig = self._phase_space_source_signature(result_data)
+            if force_telemetry or self._phase_space_telemetry is None or sig != self._phase_space_telemetry_sig:
+                self._phase_space_telemetry = PhaseSpaceTelemetry(result_data)
+                self._phase_space_telemetry_sig = sig
+                if (
+                    self._phase_space_dataset is None
+                    or self._phase_space_dataset.all_data.shape[0] != self._phase_space_telemetry.count
+                ):
+                    self._phase_space_dataset = PhaseSpacePlotDataset(self._phase_space_telemetry.count)
+
+            telemetry = self._phase_space_telemetry
+            ds = self._phase_space_dataset
+            prefs = self._phase_space_prefs
+
+            temp_axes = getattr(self, "_phase_space_temp_axes", None)
+            req_x = temp_axes[0] if temp_axes is not None else prefs.x_axis
+            req_y = temp_axes[1] if temp_axes is not None else prefs.y_axis
+            temp_color = getattr(self, "_phase_space_temp_color", "")
+            req_color = temp_color if temp_color else prefs.color_by
+
+            struct_data = getattr(getattr(result_data, "structure", None), "data", None)
+            struct_mask = getattr(struct_data, "mask_array", None)
+            active_mask = (
+                np.asarray(struct_mask, dtype=bool)
+                if struct_mask is not None and len(struct_mask) == telemetry.count
+                else None
+            )
+
+            ds.update_from_telemetry(
+                telemetry,
+                result_data,
+                x_key=req_x,
+                y_key=req_y,
+                color_key=req_color,
+                y_log=prefs.y_log,
+                clip_p99=prefs.clip_p99,
+                highlight_group_id=self._phase_space_highlight_group,
+            )
+            self._phase_space_highlight_group = ds.highlight_group_id
+            self.phase_space_bar.populate_options(
+                presets=telemetry.available_presets(active_mask),
+                axes=telemetry.available_axes(active_mask),
+                colors=telemetry.available_colors(active_mask),
+                x_key=ds.active_x_key,
+                y_key=ds.active_y_key,
+                color_key=ds.active_color_key,
+                y_log=ds.active_y_log,
+                clip_p99=ds.active_clip_p99,
+            )
+            self.phase_space_bar.update_legend(
+                entries=ds.legend_entries,
+                colorbar=ds.colorbar_info,
+                highlight_group_id=ds.highlight_group_id,
+            )
+            self._refresh_phase_space_status()
+            try:
+                canvas.set_phase_space_dataset(ds, preserve_view=preserve_view)
+            except TypeError:
+                canvas.set_phase_space_dataset(ds)
+        finally:
+            self._phase_space_syncing = False
+
+    def _on_phase_space_config_changed(self) -> None:
+        """Apply ONLY the user-edited phase-space field(s) so hidden fallback prefs are never clobbered."""
+        if self._phase_space_telemetry is None or self._phase_space_dataset is None:
+            return
+        bar = self.phase_space_bar
+        changed = str(getattr(bar, "last_changed_field", "all") or "all")
+        prefs = self._phase_space_prefs
+
+        new_x = prefs.x_axis
+        new_y = prefs.y_axis
+        new_color = prefs.color_by
+        new_y_log = prefs.y_log
+        new_p99 = prefs.clip_p99
+
+        if changed == "preset":
+            new_x = bar.current_x_key
+            new_y = bar.current_y_key
+            self._phase_space_temp_axes = None
+            y_spec = AXIS_SPEC_MAP.get(new_y)
+            if not (y_spec is not None and y_spec.allow_log):
+                new_y_log = False
+        elif changed == "x_axis":
+            new_x = bar.current_x_key
+            self._phase_space_temp_axes = None
+        elif changed == "y_axis":
+            new_y = bar.current_y_key
+            self._phase_space_temp_axes = None
+            y_spec = AXIS_SPEC_MAP.get(new_y)
+            if not (y_spec is not None and y_spec.allow_log):
+                new_y_log = False
+        elif changed == "color_by":
+            new_color = bar.current_color_key
+            self._phase_space_temp_color = ""
+            self._phase_space_highlight_group = ""
+        elif changed == "y_log":
+            new_y_log = bar.is_y_log
+        elif changed == "clip_p99":
+            new_p99 = bar.is_clip_p99
+        else:
+            new_x = bar.current_x_key
+            new_y = bar.current_y_key
+            new_color = bar.current_color_key
+            new_y_log = bar.is_y_log
+            new_p99 = bar.is_clip_p99
+            self._phase_space_temp_axes = None
+            self._phase_space_temp_color = ""
+            self._phase_space_highlight_group = ""
+
+        self._phase_space_prefs = PhaseSpacePrefs(
+            x_axis=new_x,
+            y_axis=new_y,
+            color_by=new_color,
+            y_log=new_y_log,
+            clip_p99=new_p99,
+        )
+        save_phase_space_prefs(self._phase_space_prefs)
+        preserve_view = changed in {"color_by", "clip_p99"}
+        self._sync_phase_space_dataset(force_telemetry=False, preserve_view=preserve_view)
+        self.refresh_stage_chrome()
+
+    def _on_phase_space_reset_axes(self) -> None:
+        """Fallback 1-click reset to V/atom vs Frame index when current X/Y have zero joint labels."""
+        if self._phase_space_telemetry is None or self._phase_space_dataset is None:
+            return
+        self._phase_space_temp_axes = None
+        prefs = self._phase_space_prefs
+        self._phase_space_prefs = PhaseSpacePrefs(
+            x_axis="volume_per_atom",
+            y_axis="frame_index",
+            color_by=prefs.color_by,
+            y_log=False,
+            clip_p99=prefs.clip_p99,
+        )
+        save_phase_space_prefs(self._phase_space_prefs)
+        self._sync_phase_space_dataset(force_telemetry=False, preserve_view=False)
+        self.refresh_stage_chrome()
+
+    def _on_phase_space_keep_visible_selection(self) -> None:
+        """Restrict the active selection to structures visible/operational on Phase Space."""
+        canvas = getattr(self, "canvas", None)
+        result_data = getattr(canvas, "nep_result_data", None) if canvas is not None else None
+        ds = getattr(self, "_phase_space_dataset", None)
+        if canvas is None or result_data is None or ds is None:
+            return
+        selected = {int(i) for i in getattr(result_data, "select_index", ()) or ()}
+        op_arr = np.asarray(ds.operational_mask, dtype=bool)
+        visible_ids = sorted(selected & set(np.flatnonzero(op_arr).tolist()))
+        apply_result = getattr(canvas, "apply_selection_result", None)
+        if callable(apply_result):
+            apply_result(visible_ids, "replace")
+        else:
+            if selected:
+                canvas.select_index(list(selected), True)
+            if visible_ids:
+                canvas.select_index(visible_ids, False)
+        self._refresh_phase_space_status()
+
+    def _on_phase_space_highlight_toggled(self, group_id: str) -> None:
+        """Isolate/spotlight one categorical group in the phase-space scatter plot (keeping zoom)."""
+        self._phase_space_highlight_group = str(group_id or "")
+        self._sync_phase_space_dataset(force_telemetry=False, preserve_view=True)
+        self.refresh_stage_chrome()
+
+    def _on_phase_space_group_select_requested(self, group_id: str) -> None:
+        """Select all frames belonging to a double-clicked legend group in ResultData."""
+        ds = self._phase_space_dataset
+        if ds is None or self.canvas is None:
+            return
+        entry = next((e for e in ds.legend_entries if e.group_id == group_id), None)
+        if entry is None or not entry.structure_indices:
+            return
+        self.canvas.select_index(list(entry.structure_indices), False)
+        self._refresh_phase_space_status()
+
+    def open_phase_space(
+        self,
+        *,
+        preset: str | None = None,
+        color_by: str | None = None,
+        highlight_group_id: str | None = None,
+    ) -> bool:
+        """Activate the interactive phase-space card without clobbering saved user preferences."""
+        if self.canvas is None or self.canvas.nep_result_data is None:
+            return False
+        if preset:
+            spec = next((p for p in PHASE_SPACE_PRESETS if p.key == preset), None)
+            if spec is not None:
+                self._phase_space_temp_axes = (spec.x_key, spec.y_key)
+        if color_by:
+            self._phase_space_temp_color = str(color_by)
+        if highlight_group_id is not None:
+            self._phase_space_highlight_group = str(highlight_group_id or "")
+        self._sync_phase_space_dataset(force_telemetry=False)
+        if self._phase_space_dataset is None:
+            return False
+        activate = getattr(self.canvas, "activate_dataset_by_index", None)
+        activated = bool(activate(PHASE_SPACE_DATASET_INDEX)) if callable(activate) else False
+        if not activated and not bool(getattr(self.canvas, "is_phase_space_active", False)):
+            return False
+        self.refresh_stage_chrome()
+        return True
+
     def set_dataset(self, dataset):
         """Attach a NEP result dataset to the canvas and refresh the plots.
 
@@ -1895,11 +2355,26 @@ class NepResultPlotWidget(QWidget):
         """
         self._enable_external_chrome(self.canvas)
         self.canvas.set_nep_result_data(dataset)
+        if hasattr(self.canvas, "_phase_space_sync_hook"):
+            self.canvas._phase_space_sync_hook = self._sync_phase_space_dataset
         if self.last_figure_num != len(dataset.datasets):
             # A bound VisPy canvas rebuilds its axes after matching the old property order.
-            if len(self.canvas.axes_list) != len(dataset.datasets):
+            axes_list = getattr(self.canvas, "axes_list", None)
+            if axes_list is None or len(axes_list) != len(dataset.datasets):
                 self.canvas.init_axes(len(dataset.datasets))
             self.last_figure_num = len(dataset.datasets)
 
+        self._sync_phase_space_dataset(force_telemetry=True)
         self.canvas.plot_nep_result()
+        # Auto-open Phase Space when all standard parity plots are empty (e.g., reference-only .xyz)
+        ps_ds = getattr(self, "_phase_space_dataset", None)
+        if (
+            self._total_plot_point_count(dataset) == 0
+            and ps_ds is not None
+            and ps_ds.plottable_count > 0
+            and not bool(getattr(self.canvas, "is_phase_space_active", False))
+        ):
+            activate = getattr(self.canvas, "activate_dataset_by_index", None)
+            if callable(activate):
+                activate(PHASE_SPACE_DATASET_INDEX)
         self.refresh_stage_chrome()

@@ -1360,6 +1360,11 @@ class ShowNepWidget(QWidget):
         """Open Training Set Audit for the currently loaded dataset."""
         _actions.open_training_set_audit(self)
 
+    def open_phase_space_view(self, preset: str | None = None, *, color_by: str | None = None, highlight_group_id: str | None = None) -> bool:
+        """Activate the interactive Phase Space scatter view in Dataset Display."""
+        gw = getattr(self, "graph_widget", None)
+        return bool(gw.open_phase_space(preset=preset, color_by=color_by, highlight_group_id=highlight_group_id)) if gw is not None else False
+
     def open_training_set_distribution(self):
         """Open the unified audit page directly on numeric distributions."""
         _actions.open_training_set_distribution(self)

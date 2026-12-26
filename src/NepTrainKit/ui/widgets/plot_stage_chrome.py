@@ -701,6 +701,11 @@ class PlotStageHeaderBar(QFrame):
                 self.tr("2D structural projection"),
                 {"descriptor", "descriptor space", "descriptor (pca)", "descriptor space (pca)"},
             ),
+            "phase_space": (
+                self.tr("Phase Space"),
+                "",
+                {"phase_space", "phase space"},
+            ),
             "energy": (self.tr("Energy Parity"), "eV/atom", {"energy", "energy parity"}),
             "force": (self.tr("Force Parity"), "eV/Å", {"force", "force parity"}),
             "virial": (self.tr("Virial Parity"), "eV/atom", {"virial", "virial parity"}),
@@ -747,7 +752,7 @@ class PlotStageHeaderBar(QFrame):
             else:
                 title_text = raw_display_title.strip()
             # The error badges can use milli-units while the axes stay in base units.
-            return title_text, default_unit
+            return title_text, (default_unit or raw_unit.strip())
 
         title_text = _humanize_plot_title(raw_title, raw_display_title)
         return title_text, raw_unit.strip()
@@ -1172,6 +1177,8 @@ def _spark_card_title(metrics: Mapping[str, Any] | None, raw_title: str) -> str:
     title = str(raw_title or (metrics.get("title") if isinstance(metrics, Mapping) else "") or "").strip()
     display = str((metrics.get("display_title") if isinstance(metrics, Mapping) else "") or "").strip()
     key = title.lower()
+    if key == "phase_space":
+        return QCoreApplication.translate("PropertySparkCard", "Phase Space")
     canonical = _SPARK_CARD_TITLES.get(key)
     if canonical is not None:
         if not display or display.lower() in {key, canonical.lower()}:
@@ -1185,6 +1192,10 @@ def _compact_spark_badge_text(metrics: Mapping[str, Any] | None, raw_title: str)
     title = str(raw_title or (metrics.get("title") if isinstance(metrics, Mapping) else "") or "").strip()
     if title.lower() == "descriptor":
         return "PCA"
+    if title.lower() == "phase_space":
+        if isinstance(metrics, Mapping):
+            return str(metrics.get("unit") or "").strip()
+        return ""
     if not isinstance(metrics, Mapping):
         return ""
     if not bool(metrics.get("has_metrics", False)):
@@ -1219,6 +1230,8 @@ def _fallback_data_range(
     y: np.ndarray,
     parity_mode: bool,
     range_mode: str = "smart",
+    *,
+    filter_negative_sentinel: bool = True,
 ) -> tuple[list[float], list[float]]:
     """Compute finite view bounds for fallback spark payloads when canvas cache is absent."""
     del range_mode
@@ -1227,7 +1240,9 @@ def _fallback_data_range(
         return [0.0, 1.0], [0.0, 1.0]
     xv = x[:n]
     yv = y[:n]
-    mask = (xv > -10000) & np.isfinite(xv) & np.isfinite(yv)
+    mask = np.isfinite(xv) & np.isfinite(yv)
+    if filter_negative_sentinel:
+        mask &= xv > -10000
     if not np.any(mask):
         return [0.0, 1.0], [0.0, 1.0]
     vx = xv[mask]
@@ -1432,6 +1447,7 @@ def _build_fallback_spark_payloads(canvas: Any) -> list[dict[str, Any]]:
         else:
             metrics = dict(metrics)
 
+        use_sentinel = not bool(getattr(ds, "disable_negative_sentinel", False))
         active_indices: np.ndarray | None = None
         if has_gpu_cache:
             try:
@@ -1442,12 +1458,24 @@ def _build_fallback_spark_payloads(canvas: Any) -> list[dict[str, Any]]:
                 x_arr, y_arr = _extract_xy_arrays(ds)
                 x_arr = _EMPTY_1D if x_arr is None else x_arr
                 y_arr = _EMPTY_1D if y_arr is None else y_arr
-                x_range, y_range = _fallback_data_range(x_arr, y_arr, parity_mode, range_mode)
+                x_range, y_range = _fallback_data_range(
+                    x_arr,
+                    y_arr,
+                    parity_mode,
+                    range_mode,
+                    filter_negative_sentinel=use_sentinel,
+                )
         else:
             x_arr, y_arr = _extract_xy_arrays(ds)
             x_arr = _EMPTY_1D if x_arr is None else x_arr
             y_arr = _EMPTY_1D if y_arr is None else y_arr
-            x_range, y_range = _fallback_data_range(x_arr, y_arr, parity_mode, range_mode)
+            x_range, y_range = _fallback_data_range(
+                x_arr,
+                y_arr,
+                parity_mode,
+                range_mode,
+                filter_negative_sentinel=use_sentinel,
+            )
 
         data_obj = getattr(ds, "data", None)
         version_key = (
@@ -1626,6 +1654,8 @@ def _render_base_scatter_qimage(
     logical_w: int,
     logical_h: int,
     dpr: float,
+    *,
+    filter_negative_sentinel: bool = True,
 ) -> QImage:
     """Render cached HiDPI base scatter QImage (vector <= 1500 pts, 5x5 circular kernel > 1500)."""
     pw = max(1, int(logical_w))
@@ -1660,7 +1690,9 @@ def _render_base_scatter_qimage(
         else:
             ax = x_arr[act_arr]
             ay = y_arr[act_arr]
-        mask = (ax > -10000) & np.isfinite(ax) & np.isfinite(ay)
+        mask = np.isfinite(ax) & np.isfinite(ay)
+        if filter_negative_sentinel:
+            mask &= ax > -10000
         img = QImage(img_w, img_h, QImage.Format.Format_ARGB32_Premultiplied)
         img.setDevicePixelRatio(scale)
         img.fill(Qt.GlobalColor.transparent)
@@ -1692,7 +1724,9 @@ def _render_base_scatter_qimage(
     sx = x_arr[sampled]
     sy = y_arr[sampled]
 
-    mask = (sx > -10000) & np.isfinite(sx) & np.isfinite(sy)
+    mask = np.isfinite(sx) & np.isfinite(sy)
+    if filter_negative_sentinel:
+        mask &= sx > -10000
     if not np.any(mask):
         empty = QImage(img_w, img_h, QImage.Format.Format_RGBA8888)
         empty.setDevicePixelRatio(scale)
@@ -1737,6 +1771,8 @@ def _render_overlay_qimage(
     logical_w: int,
     logical_h: int,
     dpr: float,
+    *,
+    filter_negative_sentinel: bool = True,
 ) -> QImage | None:
     """Render cached HiDPI overlay QImage (1.8px circles < 1000 pts, 3x3 circular kernel >= 1000)."""
     non_empty = [(pos, color) for pos, color in layers if pos is not None and pos.size > 0]
@@ -1770,7 +1806,9 @@ def _render_overlay_qimage(
             if n_pts < _SPARK_OVERLAY_VECTOR_LIMIT:
                 ox = np.asarray(pos[:, 0], dtype=np.float64)
                 oy = np.asarray(pos[:, 1], dtype=np.float64)
-                mask = (ox > -10000) & np.isfinite(ox) & np.isfinite(oy)
+                mask = np.isfinite(ox) & np.isfinite(oy)
+                if filter_negative_sentinel:
+                    mask &= ox > -10000
                 if not np.any(mask):
                     continue
                 u = ((ox[mask] - x_min) / x_span) * pw
@@ -1789,7 +1827,9 @@ def _render_overlay_qimage(
                 sampled = plot_sample_indices(n_pts, _SPARK_OVERLAY_SAMPLE_LIMIT)
                 ox = np.asarray(pos[sampled, 0], dtype=np.float64)
                 oy = np.asarray(pos[sampled, 1], dtype=np.float64)
-                mask = (ox > -10000) & np.isfinite(ox) & np.isfinite(oy)
+                mask = np.isfinite(ox) & np.isfinite(oy)
+                if filter_negative_sentinel:
+                    mask &= ox > -10000
                 if not np.any(mask):
                     continue
                 px = np.floor(((ox[mask] - x_min) / x_span) * (img_w - 1) + 0.5).astype(np.int64)
@@ -1908,6 +1948,9 @@ class _SparkScatterView(QWidget):
         x_arr = self._payload.get("x", _EMPTY_1D)
         y_arr = self._payload.get("y", _EMPTY_1D)
         active_indices = self._payload.get("active_indices")
+        use_sentinel = not bool(
+            getattr(self._payload.get("dataset"), "disable_negative_sentinel", False)
+        )
         img = _render_base_scatter_qimage(
             x_arr,
             y_arr,
@@ -1917,6 +1960,7 @@ class _SparkScatterView(QWidget):
             pw,
             ph,
             dpr_key,
+            filter_negative_sentinel=use_sentinel,
         )
         self._base_cache_key = key
         self._base_image = img
@@ -1938,6 +1982,9 @@ class _SparkScatterView(QWidget):
             (_resolve_overlay_positions(self._payload.get("reject_pos")), palette.PLOT_REJECT),
             (_resolve_overlay_positions(self._payload.get("selected_pos")), palette.PLOT_SELECTED),
         )
+        use_sentinel = not bool(
+            getattr(self._payload.get("dataset"), "disable_negative_sentinel", False)
+        )
         img = _render_overlay_qimage(
             layers,
             self._x_range,
@@ -1945,6 +1992,7 @@ class _SparkScatterView(QWidget):
             pw,
             ph,
             dpr_key,
+            filter_negative_sentinel=use_sentinel,
         )
         self._overlay_cache_key = key
         self._overlay_image = img
@@ -2092,7 +2140,16 @@ class _SparkScatterView(QWidget):
                 # Current-frame target marker (drawn directly so scrubbing never busts overlay cache)
                 cx, cy = self._current_xy
                 if cx.size > 0 and x_span > 0.0 and y_span > 0.0:
-                    valid = (cx > -10000) & np.isfinite(cx) & np.isfinite(cy)
+                    use_sentinel = not bool(
+                        getattr(
+                            self._payload.get("dataset") if isinstance(self._payload, Mapping) else None,
+                            "disable_negative_sentinel",
+                            False,
+                        )
+                    )
+                    valid = np.isfinite(cx) & np.isfinite(cy)
+                    if use_sentinel:
+                        valid &= cx > -10000
                     if np.any(valid):
                         vx = cx[valid]
                         vy = cy[valid]

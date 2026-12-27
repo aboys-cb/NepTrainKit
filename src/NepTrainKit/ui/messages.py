@@ -12,6 +12,7 @@ from qfluentwidgets import InfoBar, InfoBarIcon, InfoBarPosition, MessageBox
 from loguru import logger
 
 from NepTrainKit.core.cards.errors import CardOperationError
+from NepTrainKit.core.message import MessageManager as CoreMessageManager
 
 
 def _tr(text: str) -> str:
@@ -702,18 +703,22 @@ class MessageManager(QObject):
     showBoxSignal = Signal(str, str)
 
     def __init__(self, parent=None):
-        super().__init__()
-        self._parent = parent
-        self._instance: MessageManager
+        super().__init__(parent)
+        if parent is not None:
+            parent.destroyed.connect(self._release_window)
         self.showMessageSignal.connect(self._show_message)
         self.showBoxSignal.connect(self._show_box)
+
+    def _release_window(self):
+        if MessageManager._instance is self:
+            MessageManager._instance = None
+            if CoreMessageManager.get_instance() is MessageManager:
+                CoreMessageManager.reset_sink()
 
     @classmethod
     def _createInstance(cls, parent=None):
         if not cls._instance:
             cls._instance = MessageManager(parent)
-        from NepTrainKit.core.message import MessageManager as CoreMessageManager
-
         CoreMessageManager.register_sink(cls)
 
     @classmethod
@@ -771,7 +776,7 @@ class MessageManager(QObject):
             cls._instance.showBoxSignal.emit(message, title)
 
     def _show_box(self, message, title):
-        w = MessageBox(title, message, self._parent)
+        w = MessageBox(title, message, self.parent())
         w.cancelButton.hide()
         w.exec_()
 
@@ -790,7 +795,7 @@ class MessageManager(QObject):
             isClosable=True,
             position=InfoBarPosition.TOP_RIGHT,
             duration=duration,
-            parent=self._parent,
+            parent=self.parent(),
         )
 
 

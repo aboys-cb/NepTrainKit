@@ -1,4 +1,3 @@
-
 name: Upload Python Package
 
 on:
@@ -14,11 +13,11 @@ on:
         description: 'Override package version during rebuild (for example: 2.8.3)'
         required: false
         default: ''
-
       upload:
         description: 'Upload to PyPI (true/false)'
         required: false
         default: 'false'
+
 permissions:
   contents: read
 
@@ -31,8 +30,6 @@ jobs:
       TARGET_REF: ${{ github.event_name == 'release' && github.event.release.tag_name || github.event.inputs.tag_name || github.ref }}
       SCM_PRETEND_VERSION: ${{ github.event.inputs.version || '' }}
 
-
-
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,9 +40,11 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.10"
+
       - name: Install dependencies
-        shell: bash -l {0}  # 确保使用 bash shell
+        shell: bash -l {0}
         run: python -m pip install --upgrade pip build setuptools-scm
+
       - name: Debug Git state and version
         run: |
           echo "Event: ${{ github.event_name }}"
@@ -59,33 +58,31 @@ jobs:
           echo "Setuptools-SCM version: $(python -m setuptools_scm)"
         env:
           SETUPTOOLS_SCM_PRETEND_VERSION: ${{ env.SCM_PRETEND_VERSION }}
+
       - name: Ensure clean repository
         run: git clean -fdx
+
       - name: Build source distribution
         run: python -m build --sdist
         env:
           SETUPTOOLS_SCM_PRETEND_VERSION: ${{ env.SCM_PRETEND_VERSION }}
-
 
       - name: Test source distribution
         run: pip install dist/*.tar.gz
         env:
           SKLEARN_SKIP_NETWORK_TESTS: 1
           SETUPTOOLS_SCM_PRETEND_VERSION: ${{ env.SCM_PRETEND_VERSION }}
-
         shell: bash
+
       - name: Store artifacts
         uses: actions/upload-artifact@v4
         with:
           name: cibw-sdist
           path: dist/*.tar.gz
 
-
-
   build_wheels:
-    needs: [  build_sdist]
-
-    name: Build wheel ${{ matrix.python }}-${{ matrix.buildplat[1] }}-${{ matrix.buildplat[2] }}
+    needs: [build_sdist]
+    name: Build wheels (${{ matrix.buildplat[1] }})
     runs-on: ${{ matrix.buildplat[0] }}
     env:
       TARGET_REF: ${{ github.event_name == 'release' && github.event.release.tag_name || github.event.inputs.tag_name || github.ref }}
@@ -96,87 +93,67 @@ jobs:
       IS_PUSH: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
       IS_SCHEDULE_DISPATCH: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     strategy:
+      fail-fast: false
       matrix:
-        # Github Actions doesn't support pairing matrix values together, let's improvise
-        # https://github.com/github/feedback/discussions/7835#discussioncomment-1769026
+        # Build all supported Python versions sequentially inside one runner per
+        # OS/arch so macOS arm64 only needs a single hosted runner instead of
+        # competing for four simultaneous arm64 slots.
         buildplat:
-#          - [ubuntu-22.04, manylinux_x86_64, ""]
-#          - [ubuntu-22.04, musllinux_x86_64, ""]
-
-#           - [ubuntu-22.04-arm, manylinux_aarch64, ""]
-#          - [ubuntu-22.04-arm, musllinux_aarch64, ""]
-          # - [macos-13, macosx_x86_64, ""]
-
-          # targeting macos >= 14. Could probably build on macos-14, but it would be a cross-compile
           - [macos-15-intel, macosx_x86_64, ""]
           - [macos-15, macosx_arm64, ""]  # pin the deployment baseline; macos-latest is macOS 26
           - [windows-2022, win_amd64, ""]
 
-        python: ["cp310","cp311", "cp312" , "cp313"]
     steps:
-    - uses: actions/checkout@v4
-      with:
-        fetch-depth: 0
-        ref: ${{ env.TARGET_REF }}
-    - name: Set up Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: "3.10"
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ env.TARGET_REF }}
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
 
+      - name: Setup MSVC (x64)
+        if: ${{ matrix.buildplat[1] == 'win_amd64' }}
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
 
-    - name: Setup macOS
-      if: matrix.buildplat[0] == 'macos-15-intel' || matrix.buildplat[0] == 'macos-15'
-      run: |
-        CIBW="RUNNER_OS=macOS"
-        echo "CIBW_ENVIRONMENT_MACOS=$CIBW " >> "$GITHUB_ENV"
-        brew install libomp
-        echo "NEPKIT_OPENMP=1" >> "$GITHUB_ENV"
-        echo "OMP_INCLUDE_PATH=$(brew --prefix libomp)/include" >> $GITHUB_ENV
-        echo "OMP_LIB_PATH=$(brew --prefix libomp)/lib" >> $GITHUB_ENV
-    - name: Setup MSVC (x64)
-      if: ${{ matrix.buildplat[1] == 'win_amd64' }}
-      uses: ilammy/msvc-dev-cmd@v1
-      with:
-        arch: x64
-
-    - name: Build wheels
-      uses: pypa/cibuildwheel@d04cacbc9866d432033b1d09142936e6a0e2121a  # v2.23.2
-      env:
-        SETUPTOOLS_SCM_PRETEND_VERSION: ${{ env.SCM_PRETEND_VERSION }}
-#        CIBW_MANYLINUX_X86_64_IMAGE: quay.io/pypa/manylinux_2_28_x86_64
-#        CIBW_MANYLINUX_AARCH64_IMAGE: quay.io/pypa/manylinux_2_28_aarch64
-        CIBW_BUILD: ${{ matrix.python }}-${{ matrix.buildplat[1] }}
-        CIBW_BEFORE_BUILD_LINUX: |
-          cat /etc/os-release
-
-          set -euxo pipefail
-          yum install -y libgomp yum-utils
-
-        CIBW_REPAIR_WHEEL_COMMAND_LINUX: |
-          find {wheel} -name '*.so*' -exec strip --strip-unneeded {} \;
-          auditwheel repair -w {dest_dir} {wheel} || cp {wheel} {dest_dir}/
-
-        CIBW_ENVIRONMENT_MACOS: >
-            ${{ matrix.buildplat[1] == 'macosx_arm64' && 'MACOSX_DEPLOYMENT_TARGET=15.0' || 'MACOSX_DEPLOYMENT_TARGET=15.0' }}
-
-        CIBW_REPAIR_WHEEL_COMMAND_MACOS: >
-            delocate-wheel --require-archs {delocate_archs} -w {dest_dir} {wheel} &&
-            python tools/ci/normalize_macos_openmp.py {dest_dir}/*.whl
-
-        CIBW_BEFORE_BUILD_WINDOWS: |
-          pip install delvewheel
-        CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: >
+      - name: Build wheels
+        uses: pypa/cibuildwheel@d04cacbc9866d432033b1d09142936e6a0e2121a  # v2.23.2
+        env:
+          SETUPTOOLS_SCM_PRETEND_VERSION: ${{ env.SCM_PRETEND_VERSION }}
+          CIBW_BUILD: >-
+            cp310-${{ matrix.buildplat[1] }}
+            cp311-${{ matrix.buildplat[1] }}
+            cp312-${{ matrix.buildplat[1] }}
+            cp313-${{ matrix.buildplat[1] }}
+          CIBW_BEFORE_BUILD_LINUX: |
+            cat /etc/os-release
+            set -euxo pipefail
+            yum install -y libgomp yum-utils
+          CIBW_REPAIR_WHEEL_COMMAND_LINUX: |
+            find {wheel} -name '*.so*' -exec strip --strip-unneeded {} \;
+            auditwheel repair -w {dest_dir} {wheel} || cp {wheel} {dest_dir}/
+          # Native helpers on macOS use C++17 std::thread parallelism without libomp,
+          # avoiding Homebrew source builds on Intel runners and libomp dylib clashes.
+          CIBW_ENVIRONMENT_MACOS: "MACOSX_DEPLOYMENT_TARGET=15.0 NEPKIT_OPENMP=0"
+          CIBW_REPAIR_WHEEL_COMMAND_MACOS: >
+            delocate-wheel --require-archs {delocate_archs} -w {dest_dir} {wheel}
+          CIBW_BEFORE_BUILD_WINDOWS: |
+            pip install delvewheel
+          CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: >
             python -m delvewheel repair -w {dest_dir} {wheel}
 
-    - name: Verify macOS wheel has no package-manager library paths
-      if: matrix.buildplat[0] == 'macos-15-intel' || matrix.buildplat[0] == 'macos-15'
-      run: python tools/ci/verify_macos_wheel.py wheelhouse/*.whl
+      - name: Verify macOS wheels have no package-manager or OpenMP dylib dependencies
+        if: runner.os == 'macOS'
+        run: python tools/ci/verify_macos_wheel.py wheelhouse/*.whl
 
-    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-      with:
-        name: cibw-wheels-${{ matrix.python }}-${{ matrix.buildplat[1] }}-${{ matrix.buildplat[2] }}
-        path: ./wheelhouse/*.whl
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: cibw-wheels-${{ matrix.buildplat[1] }}
+          path: ./wheelhouse/*.whl
 
   upload_release_assets:
     name: Upload release assets
@@ -200,7 +177,6 @@ jobs:
           RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || github.event.inputs.tag_name }}
         run: gh release upload "$RELEASE_TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
 
-#   Upload the wheels and the source distribution
   upload_pypi:
     name: Upload to pypi
     if: github.event_name == 'release' || github.event.inputs.upload == 'true'
@@ -210,8 +186,6 @@ jobs:
       # IMPORTANT: this permission is mandatory for Trusted Publishing
       id-token: write
     needs: [build_wheels, build_sdist]
-    # The artifacts cannot be uploaded on PRs
-
 
     steps:
       - name: Checkout NepTrainKit
@@ -228,6 +202,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.10"
+
       - name: Store artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -238,6 +213,5 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           user: __token__
-#          password: ${{ secrets.PYPI_API_TOKEN }}
           packages-dir: dist
           skip-existing: true

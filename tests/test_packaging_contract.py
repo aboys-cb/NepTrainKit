@@ -234,21 +234,88 @@ def test_nuitka_runtime_resources_are_resolved_from_binary_directory():
     assert 'module_path / "translations"' in i18n_source
 
 
-def test_macos_wheels_use_explicit_openmp_repair_and_portability_gate():
+def test_macos_wheels_use_std_thread_and_portability_gate():
     setup_source = (ROOT / "setup.py").read_text(encoding="utf-8")
     workflow = (
         ROOT / ".github" / "workflows" / "python-publish.yml"
     ).read_text(encoding="utf-8")
 
     assert 'default_omp_mode = "0" if sys.platform == "darwin" else "auto"' in setup_source
-    assert 'echo "NEPKIT_OPENMP=1"' in workflow
+    assert "brew install libomp" not in workflow
+    assert "NEPKIT_OPENMP=0" in workflow
+    assert 'echo "NEPKIT_OPENMP=1"' not in workflow
+    assert "fail-fast: false" in workflow
+    assert "python: [" not in workflow
     assert '- [macos-15, macosx_arm64, ""]' in workflow
     assert "- [macos-latest, macosx_arm64" not in workflow
     assert "CIBW_REPAIR_WHEEL_COMMAND_MACOS" in workflow
     assert "delocate-wheel --require-archs" in workflow
-    assert "normalize_macos_openmp.py {dest_dir}/*.whl" in workflow
-    assert "{project}/tools/ci/normalize_macos_openmp.py" not in workflow
     assert "verify_macos_wheel.py wheelhouse/*.whl" in workflow
+
+
+def test_verify_macos_wheel_rejects_homebrew_and_unexpected_openmp(tmp_path, monkeypatch):
+    import importlib.util
+    import sys
+    import zipfile
+
+    ci_dir = ROOT / "tools" / "ci"
+    monkeypatch.syspath_prepend(str(ci_dir))
+    spec = importlib.util.spec_from_file_location("verify_macos_wheel", ci_dir / "verify_macos_wheel.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["verify_macos_wheel"] = module
+    spec.loader.exec_module(module)
+
+    clean_whl = tmp_path / "clean.whl"
+    with zipfile.ZipFile(clean_whl, "w") as archive:
+        archive.writestr("NepTrainKit/_native/_audit.cpython-310-darwin.so", b"stub")
+
+    monkeypatch.setattr(
+        module,
+        "_linked_libraries",
+        lambda _path: ["/usr/lib/libc++.1.dylib", "/usr/lib/libSystem.B.dylib"],
+    )
+    module.verify_wheel(clean_whl)
+
+    monkeypatch.setattr(
+        module,
+        "_linked_libraries",
+        lambda _path: ["/opt/homebrew/opt/libomp/lib/libomp.dylib", "/usr/lib/libSystem.B.dylib"],
+    )
+    try:
+        module.verify_wheel(clean_whl)
+    except RuntimeError as exc:
+        assert "libomp.dylib" in str(exc)
+    else:
+        raise AssertionError("expected RuntimeError for Homebrew path")
+
+    monkeypatch.setattr(
+        module,
+        "_linked_libraries",
+        lambda _path: ["@rpath/libomp.dylib", "/usr/lib/libSystem.B.dylib"],
+    )
+    try:
+        module.verify_wheel(clean_whl)
+    except RuntimeError as exc:
+        assert "unexpected OpenMP link" in str(exc)
+    else:
+        raise AssertionError("expected RuntimeError for unexpected OpenMP link")
+
+    omp_whl = tmp_path / "bundled_omp.whl"
+    with zipfile.ZipFile(omp_whl, "w") as archive:
+        archive.writestr("NepTrainKit/_native/_audit.cpython-310-darwin.so", b"stub")
+        archive.writestr("NepTrainKit/.dylibs/libomp.dylib", b"stub")
+    monkeypatch.setattr(
+        module,
+        "_linked_libraries",
+        lambda _path: ["/usr/lib/libSystem.B.dylib"],
+    )
+    try:
+        module.verify_wheel(omp_whl)
+    except RuntimeError as exc:
+        assert "unexpectedly bundles OpenMP" in str(exc)
+    else:
+        raise AssertionError("expected RuntimeError for bundled libomp.dylib")
 
 
 def test_release_assets_are_uploaded_without_updating_release_metadata():

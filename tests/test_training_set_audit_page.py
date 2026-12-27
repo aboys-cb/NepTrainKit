@@ -1492,10 +1492,12 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
             atom_counts=((64, 173_331),),
         )
         widget.set_result(replace(self._dashboard_result(), inventory=inventory))
+        widget._select_coverage_tab("comp", user_triggered=True)
         widget.resize(999, 650)
         widget.show()
         self._app.processEvents()
 
+        self.assertTrue(widget.cooccurrence_table.isVisible())
         self.assertEqual(
             widget.overview_columns.direction(),
             QBoxLayout.Direction.LeftToRight,

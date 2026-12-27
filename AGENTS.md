@@ -8,7 +8,7 @@ Route NEP dataset, validation, and active-learning tasks to the corresponding re
 
 - **Make Dataset workflow authoring & execution** (`workflow_schema: 2`, `nepkit cards`, `nepkit workflow` validate/dry-run/run): read `skills/nepkit-make-dataset/SKILL.md`.
 - **Dataset audit & gap diagnosis** (`nepkit audit` integrity, crystal phases, magnetic orders, shell-resolved SRO, `Show NEP` quick-filter expressions, gap-filling recipes): read `skills/nepkit-dataset-audit/SKILL.md`.
-- **Model validation & benchmarking** (`nepkit validate` across `nep.txt` versions for E/F/V/MF accuracy, EOS/mEOS, reference responses, and four-state exchange diagnostics): read `skills/nepkit-model-validation/SKILL.md`.
+- **Model validation & benchmarking** (desktop Model Validation workbench, `NepTrainKit.core.validation.ValidationService`, and MCP `validation_scorecard` across `nep.txt` versions for E/F/V/MF accuracy, EOS/mEOS, reference responses, and four-state exchange diagnostics): read `skills/nepkit-model-validation/SKILL.md`.
 - **End-to-end active-learning loop** (dataset audit, multi-model validation, targeted Make Dataset candidate generation including warm-start FPS against existing `train.xyz`, and pre-training quality gates): read `skills/nepkit-active-learning/SKILL.md`.
 
 ### Developer Card Skill

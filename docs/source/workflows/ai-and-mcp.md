@@ -20,7 +20,7 @@ NepTrainKit 不要求你购买或绑定某一家 AI 服务，也不在后台替�
 | --- | --- |
 | `skills/nepkit-make-dataset` | 结合 `nepkit cards` 与 `nepkit workflow`，设计、校验、内存试跑并执行可直接导入的 `workflow_schema: 2` 构建数据集工作流 |
 | `skills/nepkit-dataset-audit` | 运行 `nepkit audit` 诊断训练集完整性、晶相、磁序与分壳层短程序（SRO），生成适用于 `NEP 数据集查看` 的快速筛选表达式与补数据配方 |
-| `skills/nepkit-model-validation` | 运行 `nepkit validate` 跨主动学习轮次对比多版 `nep.txt`，涵盖 E/F/V/MF 精度、EOS/mEOS、参考响应和四态交换诊断 |
+| `skills/nepkit-model-validation` | 通过桌面端模型验证页、`ValidationService` 与只读 MCP `validation_scorecard` 对比多版 `nep.txt`，涵盖 E/F/V/MF 精度、EOS/mEOS、参考响应和四态交换诊断 |
 | `skills/nepkit-active-learning` | 串联端到端主动学习闭环，整合训练集评估、多模型验证、定向候选结构生成（包含相对现有 `train.xyz` 的热启动 FPS）和训练前质量门禁 |
 
 ### 安装或软链接到你的 AI 编程助手
@@ -46,7 +46,7 @@ done
 
 在 Windows 上或不希望依赖源码仓库路径时，也可以把上述 `ln -sfn` 替换为直接复制整个目录
 （例如 `cp -R`）。配置好以后，只要当前环境里能运行 `nepkit` 命令，AI 助手就会按对应 Skill
-的规范自动调用 `nepkit cards`、`nepkit workflow`、`nepkit audit` 和 `nepkit validate`。
+的规范自动调用 `nepkit cards`、`nepkit workflow` 和 `nepkit audit`。
 
 ### 将校验通过的工作流 JSON 导入「构建数据集」
 

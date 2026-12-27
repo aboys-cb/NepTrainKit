@@ -542,7 +542,7 @@ class TestCli:
         assert out.isascii()
 
     def test_summary_shows_each_card_in_and_out(self, tmp_path, capsys):
-        """Per-card input and output counts are the useful part of the log."""
+        """Per-card table, summary counts, and written file size are printed cleanly."""
         from NepTrainKit.cli import run_cli
 
         path = self._write(tmp_path, _workflow(
@@ -553,50 +553,124 @@ class TestCli:
                 "identify_organic": False,
             }},
         ))
-        assert run_cli(["run", str(path), "-i", str(SI2), "-o", str(tmp_path / "o.xyz")]) == 0
-        lines = capsys.readouterr().out.splitlines()
-
-        assert "SuperCellCard" in lines[0]
-        assert lines[0].split()[-4:] == ["1", "in", "1", "out"]
-        assert "CellStrainCard" in lines[1]
-        assert lines[1].split()[-4:] == ["1", "in", "23", "out"]
-        assert lines[-2].startswith("total:")
-        assert lines[-1].startswith("written:")
-
-    def test_summary_is_field_parseable(self, tmp_path, capsys):
-        """A shell can split the rows without guessing column widths."""
-        from NepTrainKit.cli import run_cli
-
-        path = self._write(tmp_path, _workflow(
-            {"class": "SuperCellCard", "check_state": True, "params": _supercell_params()},
-            {"class": "CellStrainCard", "check_state": True, "params": {
-                "axes": "uniaxial", "x_range": [-2.0, 2.0, 2.0],
-                "y_range": [-5.0, 5.0, 1.0], "z_range": [-5.0, 5.0, 1.0],
-                "identify_organic": False,
-            }},
-        ))
-        assert run_cli(["run", str(path), "-i", str(SI2), "-o", str(tmp_path / "o.xyz")]) == 0
+        out_path = tmp_path / "o.xyz"
+        assert run_cli(["run", str(path), "-i", str(SI2), "-o", str(out_path)]) == 0
+        out = capsys.readouterr().out
+        assert out.isascii()
+        assert out.startswith("Workflow Complete (")
         rows = [
             line.split()
-            for line in capsys.readouterr().out.splitlines()
-            if len(line.split()) == 5 and line.split()[2] == "in"
+            for line in out.splitlines()
+            if len(line.split()) == 5 and line.split()[0].isdigit()
         ]
-        assert [(row[0], int(row[1]), int(row[3])) for row in rows] == [
+        assert [(r[1], int(r[2]), int(r[3])) for r in rows] == [
             ("SuperCellCard", 1, 1),
             ("CellStrainCard", 1, 23),
         ]
+        assert "input   : 1 structure" in out
+        assert "output  : 23 structures (scope: final)" in out
+        assert f"written : {out_path}" in out
 
-    def test_preview_lists_stages_without_writing(self, tmp_path, capsys):
+    def test_run_json_output_and_dry_run(self, tmp_path, capsys):
+        """``workflow run --json`` and ``--dry-run`` expose structured machine output."""
+        from NepTrainKit.cli import run_cli
+
+        path = self._write(tmp_path, _workflow(
+            {"class": "SuperCellCard", "check_state": True, "params": _supercell_params()},
+            {"class": "CellStrainCard", "check_state": True, "params": {
+                "axes": "uniaxial", "x_range": [-2.0, 2.0, 2.0],
+                "y_range": [-5.0, 5.0, 1.0], "z_range": [-5.0, 5.0, 1.0],
+                "identify_organic": False,
+            }},
+        ))
+        out_path = tmp_path / "o.xyz"
+        assert run_cli(["run", str(path), "-i", str(SI2), "-o", str(out_path), "--json"]) == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["dry_run"] is False
+        assert payload["input_count"] == 1
+        assert payload["output_count"] == 23
+        assert [(s["card_class"], s["input_count"], s["output_count"]) for s in payload["stages"]] == [
+            ("SuperCellCard", 1, 1),
+            ("CellStrainCard", 1, 23),
+        ]
+        assert payload["written"][0]["path"] == str(out_path)
+        assert payload["written"][0]["size_bytes"] > 0
+
+        # --dry-run executes in memory and does NOT write -o.
+        dry_out = tmp_path / "should_not_exist.xyz"
+        assert run_cli(["run", str(path), "-i", str(SI2), "-o", str(dry_out), "--dry-run"]) == 0
+        dry_text = capsys.readouterr().out
+        assert dry_text.isascii()
+        assert "Workflow Dry-Run Complete" in dry_text
+        assert "min dist:" in dry_text
+        assert "none (dry-run mode)" in dry_text
+        assert not dry_out.exists()
+
+        assert run_cli(["run", str(path), "-i", str(SI2), "--dry-run", "--json"]) == 0
+        dry_payload = json.loads(capsys.readouterr().out)
+        assert dry_payload["dry_run"] is True
+        assert dry_payload["written"] == []
+        assert dry_payload["geometry_check"]["min_distance_A"] > 1.0
+
+        # --dry-run refuses workflows whose estimated peak exceeds 1,000 structures.
+        exploding = self._write(tmp_path, _workflow(
+            {"class": "CellStrainCard", "check_state": True, "params": {
+                "axes": "triaxial", "x_range": [-5.0, 5.0, 1.0],
+                "y_range": [-5.0, 5.0, 1.0], "z_range": [-5.0, 5.0, 1.0],
+                "identify_organic": False,
+            }},
+        ), name="exploding.json")
+        assert run_cli(["run", str(exploding), "-i", str(SI2), "--dry-run"]) == 2
+        assert "dry-run refused" in capsys.readouterr().err
+
+    def test_preview_lists_tree_and_scale_without_writing(self, tmp_path, capsys):
+        from NepTrainKit.cli import run_cli
+
+        path = self._write(tmp_path, _workflow(
+            {"class": "SuperCellCard", "check_state": True, "params": _supercell_params()},
+            {
+                "class": "CardGroup",
+                "check_state": True,
+                "card_list": [
+                    {"class": "PerturbCard", "check_state": True, "params": {"max_num": 3}},
+                    {"class": "CellScalingCard", "check_state": True, "params": {"max_num": 2}},
+                ],
+                "filter_card": None,
+            },
+        ))
+        assert run_cli(["preview", str(path)]) == 0
+        out = capsys.readouterr().out
+        assert out.isascii()
+        assert "Workflow Preview" in out
+        assert "SuperCellCard" in out
+        assert "CardGroup [group]" in out
+        assert "|- #2 PerturbCard" in out
+        assert "`- #3 CellScalingCard" in out
+        assert "Estimated Scale" in out
+        assert "risk   : LOW" in out
+        assert "no structures were produced" in out
+        assert not list(tmp_path.glob("*.xyz"))
+
+        assert run_cli(["preview", str(path), "--json"]) == 0
+        preview_payload = json.loads(capsys.readouterr().out)
+        assert preview_payload["scale_estimate"]["final_max"] == 5
+        assert preview_payload["scale_estimate"]["risk_level"] == "low"
+
+    def test_output_dir_error_does_not_write_output_file_first(self, tmp_path, capsys):
+        """Passing -o alongside an invalid --output-dir must fail before writing -o."""
         from NepTrainKit.cli import run_cli
 
         path = self._write(tmp_path, _workflow(
             {"class": "SuperCellCard", "check_state": True, "params": _supercell_params()},
         ))
-        assert run_cli(["preview", str(path)]) == 0
-        out = capsys.readouterr().out
-        assert "SuperCellCard" in out
-        assert "no structures were produced" in out
-        assert not list(tmp_path.glob("*.xyz"))
+        out_file = tmp_path / "must_not_be_created.xyz"
+        code = run_cli([
+            "run", str(path), "-i", str(SI2),
+            "-o", str(out_file), "--output-dir", str(tmp_path / "branches"),
+        ])
+        assert code == 2
+        assert "WorkflowFork" in capsys.readouterr().err
+        assert not out_file.exists()
 
     def test_run_writes_all_outputs(self, tmp_path, capsys):
         from NepTrainKit.cli import run_cli
@@ -916,7 +990,7 @@ class TestCli:
         assert run_cli(["workflow", "run", str(path), "-o", str(out_path)]) == 0
         out = capsys.readouterr().out
         assert "CrystalPrototypeBuilderCard" in out
-        assert "total: 0 in," in out
+        assert "input   : 0 structures" in out
         frames = read(str(out_path), index=":")
         assert len(frames) == 1
         assert len(frames[0]) == 8
@@ -960,9 +1034,10 @@ class TestCli:
         }), name="valid.json")
         assert run_cli(["workflow", "validate", str(valid_path)]) == 0
         text_out = capsys.readouterr().out
-        assert "status: valid" in text_out
+        assert "Workflow Validation: VALID" in text_out
         assert "CrystalPrototypeBuilderCard" in text_out
         assert "not required" in text_out
+        assert "Estimated Scale" in text_out
         assert text_out.isascii()
 
         assert run_cli(["workflow", "validate", str(valid_path), "--json"]) == 0
@@ -971,6 +1046,7 @@ class TestCli:
         assert payload["schema"] == 2
         assert payload["requires_input"] is False
         assert payload["errors"] == []
+        assert payload["scale_estimate"]["final_max"] == 1
         assert [s["card_class"] for s in payload["stages"]] == ["CrystalPrototypeBuilderCard"]
 
         invalid_path = self._write(tmp_path, {
@@ -990,52 +1066,74 @@ class TestCli:
         assert missing_payload["valid"] is False
         assert missing_payload["errors"][0]["code"] == "file-not-found"
 
-    def test_validate_routing_preserves_exit_codes_and_gui_default(self, tmp_path, monkeypatch):
+    def test_top_level_dispatch_help_typos_and_gui_fallback(self, tmp_path, monkeypatch, capsys):
         import NepTrainKit.__main__ as entry
         from NepTrainKit.cli import run_cli
 
-        assert "validate" in entry.CLI_SUBCOMMANDS
-        assert "workflow" in entry.CLI_SUBCOMMANDS
+        assert entry.CLI_SUBCOMMANDS == frozenset({"workflow", "audit", "cards", "mcp"})
+        assert "validate" not in entry.CLI_SUBCOMMANDS
 
-        seen_calls: list[list[str]] = []
-
-        for expected_code in (0, 1, 2):
-            def fake_validation_main(argv, code=expected_code):
-                seen_calls.append(list(argv))
-                return code
-
-            monkeypatch.setattr("NepTrainKit.core.validation.cli.main", fake_validation_main)
-            assert run_cli(["validate", "run", "nep.txt", "--suite", "FeNi"]) == expected_code
-            monkeypatch.setattr(sys, "argv", ["nepkit", "validate", "list", "models"])
-            with pytest.raises(SystemExit) as excinfo:
-                entry.main()
-            assert excinfo.value.code == expected_code
-
-        assert seen_calls[-1] == ["list", "models"]
-
+        # --help and --version stay in CLI and never launch GUI.
         gui_called = []
         monkeypatch.setattr("NepTrainKit.main.main", lambda: gui_called.append(True))
+
+        for flag in ("--help", "-h", "--version", "-V"):
+            monkeypatch.setattr(sys, "argv", ["nepkit", flag])
+            with pytest.raises(SystemExit) as excinfo:
+                entry.main()
+            assert excinfo.value.code == 0
+        out = capsys.readouterr().out
+        assert "NepTrainKit" in out
+        assert "workflow" in out
+        assert not any(line.strip().startswith("validate ") for line in out.splitlines())
+        assert gui_called == []
+
+        # Typoed command and removed 'validate' return exit code 2 without launching GUI.
+        monkeypatch.setattr(sys, "argv", ["nepkit", "audti"])
+        with pytest.raises(SystemExit) as excinfo:
+            entry.main()
+        assert excinfo.value.code == 2
+        err = capsys.readouterr().err
+        assert "unknown command 'audti'" in err
+        assert "Did you mean 'audit'?" in err
+
+        assert run_cli(["validate", "list", "models"]) == 2
+        assert "unknown command 'validate'" in capsys.readouterr().err
+        assert gui_called == []
+
+        # Bare invocation, an existing directory, and Qt flags still launch GUI.
         monkeypatch.setattr(sys, "argv", ["nepkit"])
         entry.main()
-        assert gui_called == [True]
+        monkeypatch.setattr(sys, "argv", ["nepkit", str(tmp_path)])
+        entry.main()
+        monkeypatch.setattr(sys, "argv", ["nepkit", "-platform", "offscreen"])
+        entry.main()
+        assert len(gui_called) == 3
 
-    def test_nepkit_validate_subprocess_does_not_import_qt(self, tmp_path):
+    def test_top_level_help_and_typo_subprocess_do_not_import_qt(self):
         proc = subprocess.run(
             [sys.executable, "-c", """
 import sys
 sys.path.insert(0, sys.argv[1])
-from NepTrainKit.cli import run_cli
+import NepTrainKit.__main__ as entry
 
-code = run_cli(["validate", "--library", sys.argv[2], "--json", "list", "models"])
-assert code == 0
-assert "PySide6.QtWidgets" not in sys.modules
-assert "NepTrainKit.ui" not in sys.modules
-""", str(SRC_PATH), str(tmp_path / "val_lib")],
+for argv, expected in ((['nepkit', '--help'], 0), (['nepkit', 'validate'], 2)):
+    sys.argv = argv
+    try:
+        entry.main()
+    except SystemExit as exc:
+        assert exc.code == expected
+    else:
+        raise AssertionError('expected SystemExit')
+assert 'PySide6.QtWidgets' not in sys.modules
+assert 'NepTrainKit.ui' not in sys.modules
+""", str(SRC_PATH)],
             capture_output=True,
             text=True,
             check=True,
         )
-        assert json.loads(proc.stdout) == []
+        assert "NepTrainKit" in proc.stdout
+        assert "unknown command 'validate'" in proc.stderr
 
     def test_missing_input_file_is_reported(self, tmp_path, capsys):
         from NepTrainKit.cli import run_cli

@@ -615,67 +615,266 @@ def _ascii_unit(unit: str) -> str:
     )
 
 
+def _ascii_text(text: str) -> str:
+    return (
+        _ascii_unit(str(text))
+        .replace("→", "->")
+        .replace("–", "-")
+        .replace("—", "-")
+        .encode("ascii", errors="replace")
+        .decode("ascii")
+    )
+
+
+def _style_catalog(text: str, code: str, *, color: bool) -> str:
+    if not color or not code:
+        return text
+    return f"\033[{code}m{text}\033[0m"
+
+
+def _truncate_line(text: str, max_len: int = 72) -> str:
+    clean = " ".join(_ascii_text(text).split())
+    for prefix in (
+        "Generator card (no input needed): ",
+        "Dataset filter: ",
+        "Deprecated compatibility card ",
+    ):
+        if clean.startswith(prefix):
+            rest = clean[len(prefix) :].strip()
+            if prefix.startswith("Deprecated"):
+                clean = "Deprecated " + rest
+            elif rest:
+                clean = rest[0].upper() + rest[1:]
+            break
+    if len(clean) <= max_len:
+        return clean
+    clipped = clean[: max_len - 3]
+    if " " in clipped:
+        clipped = clipped.rsplit(" ", 1)[0]
+    return clipped.rstrip(" ,;:-") + "..."
+
+
+def _format_num(value: Any) -> str:
+    if isinstance(value, bool):
+        return str(value)
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _format_human_type(raw_type: str, unit: str | None) -> str:
+    t = str(raw_type or "any").strip()
+    if t.startswith("Optional[Literal[") and t.endswith("]]"):
+        t = "choice | None"
+    elif t.startswith("Literal[") and t.endswith("]"):
+        t = "choice"
+    elif t == "tuple[int, int, int]":
+        t = "int[3]"
+    elif t == "tuple[float, float, float]":
+        t = "float[3]"
+    elif t == "tuple[bool, bool, bool]":
+        t = "bool[3]"
+    elif t == "tuple[float, float]":
+        t = "float[2]"
+    elif t == "tuple[int, int]":
+        t = "int[2]"
+    if unit:
+        t = f"{t} ({_ascii_unit(str(unit))})"
+    return _ascii_text(t)
+
+
+def _format_bounds_human(bounds: Any) -> str:
+    if not isinstance(bounds, Mapping) or not bounds:
+        return ""
+    kind = bounds.get("kind")
+    parts: list[str] = []
+
+    if kind == "triplet":
+        parts.append("[start, stop, step]")
+        if "start_gt" in bounds:
+            parts.append(f"start > {_format_num(bounds['start_gt'])}")
+        if "start_min" in bounds:
+            parts.append(f"start >= {_format_num(bounds['start_min'])}")
+        if "step_gt" in bounds:
+            parts.append(f"step > {_format_num(bounds['step_gt'])}")
+    elif kind == "pair":
+        parts.append("[min, max]")
+        if "low_min" in bounds:
+            parts.append(f"min >= {_format_num(bounds['low_min'])}")
+        if bounds.get("ordered"):
+            parts.append("min <= max")
+    elif kind in {"vec3", "vec3_int", "vec3_float"}:
+        label = {"vec3_int": "3 ints", "vec3_float": "3 floats", "vec3": "3 values"}[str(kind)]
+        parts.append(label)
+        if "item_min" in bounds:
+            parts.append(f"each >= {_format_num(bounds['item_min'])}")
+        if "item_gt" in bounds:
+            parts.append(f"each > {_format_num(bounds['item_gt'])}")
+    elif kind == "mapping":
+        parts.append("map")
+        if "value_min" in bounds:
+            parts.append(f"values >= {_format_num(bounds['value_min'])}")
+    else:
+        if "length" in bounds:
+            parts.append(f"len={bounds['length']}")
+        if "min_length" in bounds and "max_length" in bounds:
+            parts.append(f"len {bounds['min_length']}..{bounds['max_length']}")
+        elif "min_length" in bounds:
+            parts.append(f"len >= {bounds['min_length']}")
+        elif "max_length" in bounds:
+            parts.append(f"len <= {bounds['max_length']}")
+
+    if "min" in bounds and "max" in bounds:
+        parts.append(f"{_format_num(bounds['min'])}..{_format_num(bounds['max'])}")
+    else:
+        if "min" in bounds:
+            parts.append(f">= {_format_num(bounds['min'])}")
+        if "gt" in bounds:
+            parts.append(f"> {_format_num(bounds['gt'])}")
+        if "max" in bounds:
+            parts.append(f"<= {_format_num(bounds['max'])}")
+
+    if "item_min" in bounds and kind not in {"vec3", "vec3_int", "vec3_float"}:
+        parts.append(f"each >= {_format_num(bounds['item_min'])}")
+    if "item_gt" in bounds and kind not in {"vec3", "vec3_int", "vec3_float"}:
+        parts.append(f"each > {_format_num(bounds['item_gt'])}")
+    if "item_kind" in bounds:
+        parts.append(f"item={bounds['item_kind']}")
+    if "allowed_kinds" in bounds:
+        allowed = ", ".join(str(x) for x in bounds["allowed_kinds"])
+        parts.append(f"kinds: {allowed}")
+    if "named_modes" in bounds:
+        modes = ", ".join(str(x) for x in bounds["named_modes"])
+        parts.append(f"or {modes}")
+    if "lte_when_positive" in bounds:
+        parts.append(f"<= {bounds['lte_when_positive']} when > 0")
+    if bounds.get("nonzero"):
+        parts.append("non-zero")
+    if bounds.get("non_empty"):
+        parts.append("non-empty")
+    if "pattern" in bounds:
+        parts.append(f"pattern: {bounds['pattern']}")
+
+    return _ascii_text(", ".join(parts))
+
+
+def _format_default_human(field_info: Mapping[str, Any]) -> str:
+    if field_info.get("required"):
+        return "REQUIRED"
+    default = field_info.get("default")
+    return f"default={_ascii_text(repr(default))}"
+
+
 def format_card_catalog_text(
     catalog: Mapping[str, Any],
     *,
     detailed: bool = False,
+    color: bool = False,
 ) -> str:
     """Format a catalog dictionary for human-readable CLI output (ASCII-safe)."""
     cards = list(catalog.get("cards", ()))
-    lines: list[str] = [
-        f"cards: {len(cards)} (total registered: {catalog.get('total_registered_cards', len(cards))})"
-    ]
+    total_registered = int(catalog.get("total_registered_cards", len(cards)))
+
     if not cards:
-        lines.append("(no matching cards)")
-        return "\n".join(lines)
+        return f"Make Dataset Cards: 0 matching (total registered: {total_registered})\n(no matching cards)"
 
     if not detailed:
-        width_name = max(len(str(item["card_class"])) for item in cards)
-        width_kind = max(len(str(item["kind"])) for item in cards)
-        for item in cards:
-            req = item.get("requires_input")
-            req_label = "container" if req is None else ("input" if req else "no-input")
-            params_name = item.get("params_class") or "-"
-            field_count = len(item.get("fields", ()))
-            lines.append(
-                f"  {item['card_class']:<{width_name}}  "
-                f"{item['kind']:<{width_kind}}  "
-                f"{req_label:<9}  "
-                f"{field_count:>2} fields  "
-                f"{params_name}"
-            )
+        header = (
+            f"Make Dataset Cards ({len(cards)} registered)"
+            if len(cards) == total_registered
+            else f"Make Dataset Cards ({len(cards)} matching of {total_registered} registered)"
+        )
+        lines: list[str] = [_style_catalog(header, "1", color=color)]
+
+        sections = (
+            ("Generators", "create structures without input", ("generator",)),
+            ("Structure Transforms", "transform each input structure", ("structure",)),
+            ("Dataset Filters", "filter or sample across the full dataset", ("dataset",)),
+            ("Workflow Containers", "branch or group cards in parallel", ("group", "fork")),
+        )
+        all_labels = [
+            f"{item['card_class']} [legacy]"
+            if item.get("discoverable") is False
+            else str(item["card_class"])
+            for item in cards
+        ]
+        width_name = max(len(lbl) for lbl in all_labels)
+
+        for title, subtitle, kind_group in sections:
+            group_items = [item for item in cards if item.get("kind") in kind_group]
+            if not group_items:
+                continue
+            lines.append("")
+            sec_title = _style_catalog(f"{title} ({len(group_items)})", "1", color=color)
+            sec_sub = _style_catalog(f"- {subtitle}", "2", color=color)
+            lines.append(f"{sec_title} {sec_sub}")
+            for item in group_items:
+                name = str(item["card_class"])
+                if item.get("discoverable") is False:
+                    name_label = f"{name} [legacy]"
+                else:
+                    name_label = name
+                n_fields = len(item.get("fields", ()))
+                desc = _truncate_line(str(item.get("description") or ""), max_len=70)
+                lines.append(f"  {name_label:<{width_name}}  {n_fields:>2} params  {desc}")
+
+        lines.append("")
+        lines.append(
+            "Tip: Run 'nepkit cards --card <CardName>' to inspect parameter defaults and constraints."
+        )
         return "\n".join(lines)
 
-    for item in cards:
-        lines.append("")
+    lines = []
+    for idx, item in enumerate(cards):
+        if idx > 0:
+            lines.append("")
         req = item.get("requires_input")
-        req_text = "depends-on-children" if req is None else str(bool(req)).lower()
-        disc_suffix = (
-            "  discoverable=false"
-            if item.get("discoverable") is False
-            else ""
-        )
-        lines.append(
-            f"{item['card_class']}  kind={item['kind']}  "
-            f"requires_input={req_text}  "
-            f"params={item.get('params_class') or '-'}  "
-            f"legacy_migration={str(bool(item.get('supports_legacy_migration'))).lower()}"
-            f"{disc_suffix}"
-        )
+        if req is None:
+            req_tag = "container"
+        elif req:
+            req_tag = "requires input"
+        else:
+            req_tag = "no input required"
+
+        meta_tags = [str(item["kind"]), req_tag]
+        if item.get("discoverable") is False:
+            meta_tags.append("legacy/hidden")
+        title = _style_catalog(str(item["card_class"]), "1", color=color)
+        badge = _style_catalog(f"[{' | '.join(meta_tags)}]", "36", color=color)
+        lines.append(f"{title}  {badge}")
+
         if item.get("description"):
-            lines.append(f"  {_ascii_unit(str(item['description']))}")
-        for field_info in item.get("fields", ()):
-            extras: list[str] = []
-            if field_info.get("required"):
-                extras.append("required")
-            else:
-                extras.append(f"default={field_info.get('default')!r}")
-            if field_info.get("unit"):
-                extras.append(f"unit={_ascii_unit(str(field_info['unit']))}")
-            if field_info.get("choices") is not None:
-                extras.append(f"choices={field_info['choices']!r}")
-            if field_info.get("bounds") is not None:
-                extras.append(f"bounds={field_info['bounds']!r}")
-            extra_str = "; ".join(extras)
-            lines.append(f"  - {field_info['name']}: {field_info['type']} ({extra_str})")
+            lines.append(f"  {_ascii_text(str(item['description']))}")
+
+        fields = list(item.get("fields", ()))
+        if fields:
+            lines.append("")
+            lines.append(_style_catalog(f"  Parameters ({len(fields)}):", "1", color=color))
+            rendered_rows: list[tuple[str, str, str, str]] = []
+            for field_info in fields:
+                f_name = str(field_info["name"])
+                f_type = _format_human_type(
+                    str(field_info.get("type", "any")),
+                    field_info.get("unit"),
+                )
+                f_default = _format_default_human(field_info)
+
+                notes: list[str] = []
+                choices = field_info.get("choices")
+                if choices is not None:
+                    opts = " | ".join(_ascii_text(str(c)) for c in choices)
+                    notes.append(f"options: {opts}")
+                bounds_text = _format_bounds_human(field_info.get("bounds"))
+                if bounds_text:
+                    notes.append(bounds_text)
+                rendered_rows.append((f_name, f_type, f_default, "; ".join(notes)))
+
+            w_name = max(len(r[0]) for r in rendered_rows)
+            w_type = max(len(r[1]) for r in rendered_rows)
+            w_def = max(len(r[2]) for r in rendered_rows)
+            for f_name, f_type, f_default, f_notes in rendered_rows:
+                row = f"    {f_name:<{w_name}}  {f_type:<{w_type}}  {f_default:<{w_def}}"
+                if f_notes:
+                    row += f"  {f_notes}"
+                lines.append(row.rstrip())
     return "\n".join(lines)

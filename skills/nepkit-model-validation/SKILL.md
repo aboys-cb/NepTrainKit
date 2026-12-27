@@ -1,47 +1,32 @@
 ---
 name: nepkit-model-validation
-description: Manage NepTrainKit validation libraries, seal benchmark sets, evaluate and compare NEP model versions (`nep.txt`), inspect multi-model scorecards and regression verdicts, and interpret EFV, EOS/mEOS, reference response (including four-state exchange), and reference-free diagnostic protocols via `nepkit validate` and MCP `validation_scorecard` (模型验证, 势函数对比, 基准评测, EOS 状态方程, 四态法磁交换, 回归检测).
+description: Manage NepTrainKit validation libraries, seal benchmark sets, evaluate and compare NEP model versions (`nep.txt`), inspect multi-model scorecards and regression verdicts, and interpret EFV, EOS/mEOS, reference response (including four-state exchange), and reference-free diagnostic protocols via the desktop Model Validation workbench, `NepTrainKit.core.validation.ValidationService`, and MCP `validation_scorecard` (模型验证, 势函数对比, 基准评测, EOS 状态方程, 四态法磁交换, 回归检测).
 ---
 
 # NepTrainKit Model Validation
 
 Evaluate `nep.txt` iterations against sealed, immutable benchmark suites, compare candidate models against a baseline with automated regression exit codes, and turn failure modes into targeted active-learning seeds.
 
-## Step 1 — Operate the Validation Library via CLI & MCP
+## Step 1 — Operate the Validation Library via GUI, Python API & MCP
 
-All global flags (`--library`, `--backend`, `--json`) go **before** the subcommand in `nepkit validate` (also available as `nepkit-validate`). Default library location comes from `NEPTRAINKIT_LIBRARY` or the user setting.
+Model validation is operated through the desktop **Model Validation** workbench, Python `NepTrainKit.core.validation.ValidationService`, or the read-only MCP tool `validation_scorecard` (standalone `nepkit validate` CLI entrypoints have been removed). Default library location comes from `NEPTRAINKIT_LIBRARY` or the user setting.
 
-### End-to-End CLI Playbook
-```bash
-# 1. Register / snapshot a nep.txt model version (SHA-256 content-addressed)
-nepkit validate --library ./val_lib --json capture runs/gen1/nep.txt --name gen1 --dataset runs/gen1/train.xyz --star
+### Python API Example (`ValidationService`)
+```python
+from NepTrainKit.core.validation.library import Library
+from NepTrainKit.core.validation.service import ValidationService
 
-# 2. Seal labelled EXTXYZ reference sets into the library
-nepkit validate --library ./val_lib --json import holdout_efv.xyz --name "Holdout EFV" --source DFT --protocol efv --note "PBE, 520 eV"
-nepkit validate --library ./val_lib --json import fe_bcc_fm_eos.xyz --name "Fe bcc FM EOS" --source DFT --protocol eos --note "PBE, fixed FM"
-nepkit validate --library ./val_lib --json import four_state_j.xyz --name "Fe 1NN Jij" --source DFT --protocol response --analysis four_state_recipe.json --note "SOC off"
+service = ValidationService(Library("./val_lib"), backend="auto")
+m1 = service.capture_model("runs/gen1/nep.txt", name="gen1", dataset_path="runs/gen1/train.xyz", auto=False)
+service.star_model(m1["id"])
+s1 = service.import_set("holdout_efv.xyz", name="Holdout EFV", provenance={"source_kind": "DFT", "conditions": "PBE, 520 eV"}, protocol="efv")
+suite = service.create_suite("FeSuite", [s1["id"]])
+service.set_baseline(suite["id"], m1["id"], "Production v1 baseline")
 
-# 3. Assemble a suite and pin a baseline model
-nepkit validate --library ./val_lib --json suite create FeSuite <set_id_1> <set_id_2> <set_id_3>
-nepkit validate --library ./val_lib --json suite add FeSuite <extra_set_id>
-nepkit validate --library ./val_lib --json suite baseline FeSuite gen1_or_model_id --note "Production v1 baseline"
-
-# 4. Evaluate a candidate nep.txt (or model id) on the suite and print the scorecard
-nepkit validate --library ./val_lib --backend auto --json run runs/gen2/nep.txt --suite FeSuite
-
-# 5. Inventory & garbage collection
-nepkit validate --library ./val_lib --json list models
-nepkit validate --library ./val_lib --json list sets
-nepkit validate --library ./val_lib --json suite list
-nepkit validate --library ./val_lib --json library --gc --days 30
+m2 = service.capture_model("runs/gen2/nep.txt", name="gen2", auto=False)
+service.run_suite(m2["id"], suite["id"])
+card = service.scorecard(suite["id"], [m2["id"]])
 ```
-
-Pass `--force` to `run` to bypass cached run results. Pass `--allow-large` to `import` only when deliberately sealing very large benchmark files.
-
-### Automated Gate Exit Codes (`nepkit validate run`)
-- **`0`**: Completed cleanly with **0 regressions** against the suite baseline and **0 diagnostic check failures**.
-- **`1`**: Completed, but **at least one baseline regression** (`row.regressions > 0`) **or** at least one reference-free diagnostic consistency failure (`check_failures > 0`).
-- **`2`**: Execution failed, suite is empty, model/set error occurred, or baseline comparison is incomplete (`complete: false` or `comparison_complete: false`).
 
 ### Read-Only MCP Inspection (`validation_scorecard`)
 When connected to `nepkit mcp`, query cached library state without running live inference or modifying SQLite:
@@ -68,7 +53,7 @@ Read [references/protocols-and-cli-playbook.md](references/protocols-and-cli-pla
 | `diagnostic` | Reference-free internal physics & derivative consistency (`volume`, `displacement`, `spin_angle`, `spin_magnitude`) | `energy_span` (meV/atom, unranked), `check_failures` | Never proves external accuracy; `check_failures > 0` signals broken analytic forces/virials/mforces, translational drift, or violated declared time-reversal / spin-rotation symmetry. |
 
 ### Baseline Verdict Semantics
-Each non-baseline cell receives `verdict` (`better`, `worse`, `same`, or `null` for unranked metrics) using relative tolerance `tolerance` (default `5%`) OR metric-specific `abs_tolerance` (`0.1%` for `v0_error`, `1.0%` for `b0_error`). A single `worse` cell increments `row.regressions` and makes `nepkit validate run` return exit code `1`.
+Each non-baseline cell receives `verdict` (`better`, `worse`, `same`, or `null` for unranked metrics) using relative tolerance `tolerance` (default `5%`) OR metric-specific `abs_tolerance` (`0.1%` for `v0_error`, `1.0%` for `b0_error`). A single `worse` cell increments `row.regressions`.
 
 ## Step 3 — Convert Regressions into Active-Learning Seeds
 

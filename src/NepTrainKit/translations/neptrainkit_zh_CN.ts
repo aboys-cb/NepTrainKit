@@ -35558,6 +35558,682 @@ Magnetic: {magnetic}</source>
       <source>Sample composition coverage simplex (not an equilibrium phase diagram).</source>
       <translation>样本成分覆盖单纯形（仅反映训练集采样分布，并非平衡相图）。</translation>
     </message>
+    <message>
+      <source>Overview &amp; coverage</source>
+      <translation>总览与覆盖</translation>
+    </message>
+    <message>
+      <source>Coverage overview</source>
+      <translation>覆盖度全景</translation>
+    </message>
+    <message>
+      <source>Only coverage dimensions applicable to the current dataset are shown.</source>
+      <translation>仅展示适用于当前数据集的覆盖维度，不显示空白标签页。</translation>
+    </message>
+    <message>
+      <source>Group profile</source>
+      <translation>分组画像</translation>
+    </message>
+    <message>
+      <source>Crystal phases by Config_type</source>
+      <translation>各构型标签的晶相分布</translation>
+    </message>
+    <message>
+      <source>Phase breakdown &amp; physics summary</source>
+      <translation>晶相物理与构型明细</translation>
+    </message>
+    <message>
+      <source>Magnetic breakdown &amp; physics summary</source>
+      <translation>磁序物理与构型明细</translation>
+    </message>
+    <message>
+      <source>Click a row to select matching frames; double-click to inspect in Dataset Display.</source>
+      <translation>单击选中该组结构，双击直接在数据集展示中打开。</translation>
+    </message>
+    <message>
+      <source>Top Config_types</source>
+      <translation>主要构型标签</translation>
+    </message>
+    <message>
+      <source>Selected: {label} ({count:,} structures)</source>
+      <translation>已选：{label}（{count:,} 个结构）</translation>
+    </message>
+    <message>
+      <source>(unlabeled)</source>
+      <translation>未标注</translation>
+    </message>
+    <message>
+      <source>Quality check</source>
+      <translation>质量体检</translation>
+    </message>
+    <message>
+      <source>Quality check ({count})</source>
+      <translation>质量体检 ({count})</translation>
+    </message>
+    <message>
+      <source>Quality check · {count} dup</source>
+      <translation>质量体检 · {count} 组重复</translation>
+    </message>
+    <message>
+      <source>Duplicates 0</source>
+      <translation>重复 0</translation>
+    </message>
+    <message>
+      <source>Duplicates {count}</source>
+      <translation>重复 {count} 组</translation>
+    </message>
+    <message>
+      <source>Needs check</source>
+      <translation>需排查</translation>
+    </message>
+    <message>
+      <source>Needs check {count}</source>
+      <translation>需排查 {count}</translation>
+    </message>
+    <message>
+      <source>Needs check ({count})</source>
+      <translation>需排查 ({count})</translation>
+    </message>
+    <message>
+      <source>Select redundant copies</source>
+      <translation>选中冗余副本</translation>
+    </message>
+    <message>
+      <source>Select {count:,} redundant copies</source>
+      <translation>选中 {count:,} 个冗余副本</translation>
+    </message>
+    <message>
+      <source>View all duplicate frames</source>
+      <translation>查看全部重复帧</translation>
+    </message>
+    <message>
+      <source>View all {count:,} frames</source>
+      <translation>查看全部 {count:,} 帧</translation>
+    </message>
+    <message>
+      <source>Exact duplicates (matching geometry &amp; spin): {groups} groups · {total:,} frames ({redundant:,} redundant copies).</source>
+      <translation>完全重复构型（几何与自旋完全相同）：{groups} 组 · 共 {total:,} 帧（含 {redundant:,} 个冗余副本）。</translation>
+    </message>
+    <message>
+      <source>{pending} to check · {affected:,} affected frames</source>
+      <translation>{pending} 项待查 · 涉及 {affected:,} 帧</translation>
+    </message>
+    <message>
+      <source>{count:,} redundant duplicates</source>
+      <translation>{count:,} 个冗余副本</translation>
+    </message>
+    <message>
+      <source>{count} ignored</source>
+      <translation>{count} 项已忽略</translation>
+    </message>
+    <message>
+      <source>{blockers} severe · {anomalies} to check</source>
+      <translation>{blockers} 项严重 · {anomalies} 项待查</translation>
+    </message>
+    <message>
+      <source>{count} items to check</source>
+      <translation>{count} 项需排查</translation>
+    </message>
+    <message>
+      <source>Healthy · {count} duplicate groups</source>
+      <translation>无硬伤 · {count} 组重复</translation>
+    </message>
+    <message>
+      <source>No severe errors · click to deduplicate →</source>
+      <translation>无严重错误 · 点击查看重复帧 →</translation>
+    </message>
+    <message>
+      <source>Ready for training</source>
+      <translation>可直接用于训练</translation>
+    </message>
+    <message>
+      <source>No pre-training data-quality defects detected. Ready for training.</source>
+      <translation>未发现影响训练的数据质量问题，可直接用于训练。</translation>
+    </message>
+    <message>
+      <source>Duplicate structures with conflicting labels</source>
+      <translation>完全相同构型的标签冲突</translation>
+    </message>
+    <message>
+      <source>{count} structures share identical geometry (and spin, if present) but disagree in training labels.</source>
+      <translation>{count} 个结构具有完全相同的几何（及自旋状态），但训练标签存在冲突。</translation>
+    </message>
+    <message>
+      <source>The same physical configuration maps to inconsistent targets and needs provenance review.</source>
+      <translation>同一物理构型对应了不一致的训练目标值，需要核对计算来源或收敛性。</translation>
+    </message>
+    <message>
+      <source>Reset to all {count} frames</source>
+      <translation>恢复全部 {count} 帧</translation>
+    </message>
+    <message>
+      <source>{groups} conflict groups</source>
+      <translation>{groups} 组冲突</translation>
+    </message>
+    <message>
+      <source>{count} cross-tag</source>
+      <translation>跨标签 {count} 组</translation>
+    </message>
+    <message>
+      <source>E: {count} (max {val} meV/at)</source>
+      <translation>能量 {count} · 最大 {val} meV/at</translation>
+    </message>
+    <message>
+      <source>F: {count} (max {val} eV/Å)</source>
+      <translation>受力 {count} · 最大 {val} eV/Å</translation>
+    </message>
+    <message>
+      <source>V: {count} (max {val})</source>
+      <translation>位力 {count} · 最大 {val}</translation>
+    </message>
+    <message>
+      <source>Fm: {count} (max {val})</source>
+      <translation>磁力 {count} · 最大 {val}</translation>
+    </message>
+    <message>
+      <source>Frame IDs</source>
+      <translation>冲突帧号</translation>
+    </message>
+    <message>
+      <source>Conflict groups (worst first · click to filter, double-click to inspect)</source>
+      <translation>冲突差异明细（按严重程度降序 · 单击选组，双击直达对比）</translation>
+    </message>
+    <message>
+      <source>Fields</source>
+      <translation>冲突字段</translation>
+    </message>
+    <message>
+      <source>ΔE (meV/at)</source>
+      <translation>ΔE (meV/at)</translation>
+    </message>
+    <message>
+      <source>ΔF (eV/Å)</source>
+      <translation>ΔF (eV/Å)</translation>
+    </message>
+    <message>
+      <source>ΔV / ΔFm</source>
+      <translation>ΔV / ΔFm</translation>
+    </message>
+    <message>
+      <source>{count} colliding frames</source>
+      <translation>{count} 帧原子过近</translation>
+    </message>
+    <message>
+      <source>Min r_min: {val} Å</source>
+      <translation>最小间距 {val} Å</translation>
+    </message>
+    <message>
+      <source>Top pair: {pair}</source>
+      <translation>主要碰撞对 {pair}</translation>
+    </message>
+    <message>
+      <source>Shortest-distance frames (ascending · click to select, double-click to inspect)</source>
+      <translation>碰撞帧明细（按间距升序 · 单击选中，双击直达检查）</translation>
+    </message>
+    <message>
+      <source>Frame</source>
+      <translation>帧号</translation>
+    </message>
+    <message>
+      <source>Pair</source>
+      <translation>元素对</translation>
+    </message>
+    <message>
+      <source>r_min (Å)</source>
+      <translation>最小间距 (Å)</translation>
+    </message>
+    <message>
+      <source>{count} affected frames</source>
+      <translation>{count} 个受影响帧</translation>
+    </message>
+    <message>
+      <source>Max |ΣF|: {val} eV/Å</source>
+      <translation>最大 |ΣF| {val} eV/Å</translation>
+    </message>
+    <message>
+      <source>Median |ΣF|: {val} eV/Å</source>
+      <translation>中位 |ΣF| {val} eV/Å</translation>
+    </message>
+    <message>
+      <source>Net-force drift frames (worst first · click to select, double-click to inspect)</source>
+      <translation>净受力漂移明细（按 |ΣF| 降序 · 单击选中，双击直达检查）</translation>
+    </message>
+    <message>
+      <source>|ΣF| (eV/Å)</source>
+      <translation>|ΣF| (eV/Å)</translation>
+    </message>
+    <message>
+      <source>{count} stoichiometries</source>
+      <translation>{count} 种化学式</translation>
+    </message>
+    <message>
+      <source>Max gap: {val} eV/at</source>
+      <translation>最大能隙 {val} eV/at</translation>
+    </message>
+    <message>
+      <source>Baseline splits by formula (click to select split frames, double-click to inspect)</source>
+      <translation>按化学式拆解能级断层（单击选组，双击直达对比）</translation>
+    </message>
+    <message>
+      <source>Gap (eV/at)</source>
+      <translation>能隙 (eV/at)</translation>
+    </message>
+    <message>
+      <source>Main median</source>
+      <translation>主群中位能</translation>
+    </message>
+    <message>
+      <source>Split median</source>
+      <translation>分裂群中位能</translation>
+    </message>
+    <message>
+      <source>Split frames</source>
+      <translation>分裂帧数</translation>
+    </message>
+    <message>
+      <source>{count} missing mforce</source>
+      <translation>{count} 帧缺磁力</translation>
+    </message>
+    <message>
+      <source>{count} with mforce</source>
+      <translation>{count} 帧含磁力</translation>
+    </message>
+    <message>
+      <source>Missing magnetic-force breakdown by Config_type</source>
+      <translation>按构型标签汇总缺失磁力的帧（单击选组，双击查看）</translation>
+    </message>
+    <message>
+      <source>Missing frames</source>
+      <translation>缺失帧数</translation>
+    </message>
+    <message>
+      <source>Sample frames</source>
+      <translation>示例帧号</translation>
+    </message>
+    <message>
+      <source>Affected frames (click to select, double-click to inspect)</source>
+      <translation>受影响帧明细（单击选中，双击直达检查）</translation>
+    </message>
+    <message>
+      <source>Detail</source>
+      <translation>异常详情</translation>
+    </message>
+    <message>
+      <source>Affected breakdown by Config_type (click to select, double-click to inspect)</source>
+      <translation>按构型标签汇总受影响帧（单击选组，双击直达检查）</translation>
+    </message>
+    <message>
+      <source>Pair r_min</source>
+      <translation>原子间距 r_min</translation>
+    </message>
+    <message>
+      <source>Phases</source>
+      <translation>晶相覆盖</translation>
+    </message>
+    <message>
+      <source>NEP cutoffs</source>
+      <translation>NEP 截断配位</translation>
+    </message>
+    <message>
+      <source>Ward</source>
+      <translation>Ward 自洽</translation>
+    </message>
+    <message>
+      <source>Field explorer</source>
+      <translation>自定义分布</translation>
+    </message>
+    <message>
+      <source>Open in Coverage view</source>
+      <translation>在覆盖视图中查看</translation>
+    </message>
+    <message>
+      <source>Shortest interatomic distance (r_min)</source>
+      <translation>元素对最短原子间距 (r_min)</translation>
+    </message>
+    <message>
+      <source>Model-free shortest distance per element pair (≤ 4.2 Å). Colored by ratio to covalent sum; click a cell to inspect the closest frame.</source>
+      <translation>无需势函数即可扫描各元素对在 4.2 Å 内的最短间距；按与共价半径和的比值着色，点击色块可定位最近帧。</translation>
+    </message>
+    <message>
+      <source>Model-free shortest interatomic distance (≤ 4.2 Å), compared against the covalent sum to flag collisions.</source>
+      <translation>无需势函数即可扫描 4.2 Å 内的最短原子间距，并与共价半径和比值对照以排查异常重叠。</translation>
+    </message>
+    <message>
+      <source>Shortest r_min</source>
+      <translation>最短间距 r_min</translation>
+    </message>
+    <message>
+      <source>Covalent ratio</source>
+      <translation>共价半径和比值</translation>
+    </message>
+    <message>
+      <source>Pairs ≤ 4.2 Å</source>
+      <translation>4.2 Å 内原子对数</translation>
+    </message>
+    <message>
+      <source>&lt; 0.65× collision</source>
+      <translation>&lt; 0.65× 过近碰撞</translation>
+    </message>
+    <message>
+      <source>0.65–0.85× repulsion</source>
+      <translation>0.65–0.85× 排斥区</translation>
+    </message>
+    <message>
+      <source>≥ 0.85× normal</source>
+      <translation>≥ 0.85× 正常间距</translation>
+    </message>
+    <message>
+      <source>Click a pair tile to locate its closest-contact frame.</source>
+      <translation>点击元素对色块可定位最近接触帧。</translation>
+    </message>
+    <message>
+      <source>Inspect closest frame</source>
+      <translation>定位最近帧</translation>
+    </message>
+    <message>
+      <source>Pair distance distribution (≤ 4.2 Å)</source>
+      <translation>原子对间距分布 (≤ 4.2 Å)</translation>
+    </message>
+    <message>
+      <source>Click any distance bin to select frames containing pairs in that range (orange marks &lt; 0.5 Å overlaps).</source>
+      <translation>点击任意间距柱条即可选中包含该间距区间的帧（橙色标记 &lt; 0.5 Å 重叠告警）。</translation>
+    </message>
+    <message>
+      <source>Phase</source>
+      <translation>晶相</translation>
+    </message>
+    <message>
+      <source>Magnetic</source>
+      <translation>磁序</translation>
+    </message>
+    <message>
+      <source>Sort by error</source>
+      <translation>按误差排序</translation>
+    </message>
+    <message>
+      <source>E RMSE (meV/at)</source>
+      <translation>能量 RMSE (meV/at)</translation>
+    </message>
+    <message>
+      <source>F RMSE (meV/Å)</source>
+      <translation>受力 RMSE (meV/Å)</translation>
+    </message>
+    <message>
+      <source>V RMSE (meV/at)</source>
+      <translation>维里 RMSE (meV/at)</translation>
+    </message>
+    <message>
+      <source>Fm RMSE (meV/μB)</source>
+      <translation>磁力 RMSE (meV/μB)</translation>
+    </message>
+    <message>
+      <source>Run structural phase, magnetic order, and chemical SRO analysis on demand to unlock crystal-phase and spin breakdowns.</source>
+      <translation>按需运行晶相、磁序与化学短程序分析，即可在此查看局域晶相与自旋序分布。</translation>
+    </message>
+    <message>
+      <source>{ratio:.2f}× covalent sum ({cov:.2f} Å)</source>
+      <translation>共价半径和的 {ratio:.2f}×（参考共价和 {cov:.2f} Å）</translation>
+    </message>
+    <message>
+      <source>Closest frame #{frame} · {count:,} pairs ≤ 4.2 Å</source>
+      <translation>最近接触帧 #{frame} · 4.2 Å 内共 {count:,} 对</translation>
+    </message>
+    <message>
+      <source>No {a}–{b} pair found within 4.2 Å.</source>
+      <translation>在 4.2 Å 内未发现 {a}–{b} 原子对。</translation>
+    </message>
+    <message>
+      <source>{count} collision pairs</source>
+      <translation>{count} 对过近碰撞</translation>
+    </message>
+    <message>
+      <source>{count} repulsion pairs</source>
+      <translation>{count} 对处于排斥区</translation>
+    </message>
+    <message>
+      <source>Min {dist:.2f} Å ({pair})</source>
+      <translation>最短 {dist:.2f} Å ({pair})</translation>
+    </message>
+    <message>
+      <source>No interatomic pairs within 4.2 Å in the current scope.</source>
+      <translation>当前范围内 4.2 Å 以内无原子对。</translation>
+    </message>
+    <message>
+      <source>{pair}: r_min = {dist:.3f} Å{ratio} · frame #{frame}</source>
+      <translation>{pair}：最短间距 {dist:.3f} Å{ratio} · 第 #{frame} 帧</translation>
+    </message>
+    <message>
+      <source>Inspect frame #{frame}</source>
+      <translation>定位第 #{frame} 帧</translation>
+    </message>
+    <message>
+      <source>Crystal phase</source>
+      <translation>晶相</translation>
+    </message>
+    <message>
+      <source>{count} structural phase groups across {total:,} structures.</source>
+      <translation>共 {count} 类晶相分组，覆盖 {total:,} 个结构。</translation>
+    </message>
+    <message>
+      <source>{count} magnetic-order groups across {total:,} structures.</source>
+      <translation>共 {count} 类磁序分组，覆盖 {total:,} 个结构。</translation>
+    </message>
+    <message>
+      <source>Live RMSE ({count:,} frames): {metrics}</source>
+      <translation>已关联预测 RMSE（{count:,} 帧）：{metrics}</translation>
+    </message>
+    <message>
+      <source>Possible energy baseline split (same formula)</source>
+      <translation>同化学式能量基线分裂</translation>
+    </message>
+    <message>
+      <source>{count} structures share identical reduced stoichiometries with a ≥ 1.5 eV/atom energy gap between clusters ({formulas}).</source>
+      <translation>{count} 个结构具有相同的约化化学式，但单原子能量存在 ≥ 1.5 eV/atom 的断层（{formulas}）。</translation>
+    </message>
+    <message>
+      <source>Mixing DFT runs with different pseudopotentials, functionals, Hubbard U, or spin-polarization settings creates contradictory energy baselines that corrupt NEP fitting.</source>
+      <translation>混入不同赝势、泛函、Hubbard U 或自旋极化设置的 DFT 计算会导致能量参考零点不一致，严重破坏势函数拟合。</translation>
+    </message>
+    <message>
+      <source>Extreme compression or radical dissociation can also span wide energies; verify calculation provenance before removing frames.</source>
+      <translation>极端高压压缩或化学键解离也可能带来较大能量跨度，剔除前请先核对 DFT 计算来源。</translation>
+    </message>
+    <message>
+      <source>Non-zero net force (momentum drift)</source>
+      <translation>净受力不为零（动量漂移）</translation>
+    </message>
+    <message>
+      <source>{count} structures have a net force magnitude |ΣF| above 0.05 eV/Å.</source>
+      <translation>{count} 个结构的总净力大小 |ΣF| 超过 0.05 eV/Å。</translation>
+    </message>
+    <message>
+      <source>Physical isolated/periodic DFT forces obey Newton's third law (ΣF ≈ 0). Large net force indicates unconverged SCF, FFT wrap-around noise, or an external field.</source>
+      <translation>无外场下的孤立/周期性 DFT 受力应满足牛顿第三定律（ΣF ≈ 0）。较大净力通常意味着 SCF 未收敛、网格缠绕误差或附加外场。</translation>
+    </message>
+    <message>
+      <source>Verify SCF convergence and k-point/grid settings in the source DFT calculations before training.</source>
+      <translation>训练前请核查对应 DFT 帧的 SCF 收敛精度与网格设置。</translation>
+    </message>
+    <message>
+      <source>Spin structures missing magnetic force labels</source>
+      <translation>含自旋构型缺失磁力标签</translation>
+    </message>
+    <message>
+      <source>{count} structures carry valid atomic spins (spin:R:3) but lack magnetic force (mforce / force_mag) labels, while {present} spin structures include them.</source>
+      <translation>{count} 个结构带有有效原子自旋 (spin:R:3) 但缺少磁力 (mforce / force_mag) 标签，而其余 {present} 个自旋结构包含磁力标签。</translation>
+    </message>
+    <message>
+      <source>For Spin-NEP training, mixing spin frames with and without magnetic forces can bias torque fitting across configurations.</source>
+      <translation>训练 Spin-NEP 时，混用有/无磁力标签的自旋帧可能导致不同构型的磁力矩拟合权重失衡。</translation>
+    </message>
+    <message>
+      <source>Acceptable if intentionally training energy/force-only spin frames; otherwise recompute or filter incomplete frames.</source>
+      <translation>若有意仅用能量/原子力监督部分自旋帧可忽略此提示，否则建议补算或筛除缺失磁力的帧。</translation>
+    </message>
+    <message>
+      <source>Ward residual data is unavailable.</source>
+      <translation>当前数据集无 Ward 残差数据。</translation>
+    </message>
+    <message>
+      <source>Interatomic pair distance distribution (≤ 4.2 Å)</source>
+      <translation>原子对间距分布 (≤ 4.2 Å)</translation>
+    </message>
+    <message>
+      <source>Interatomic distance (Å)</source>
+      <translation>原子间距 (Å)</translation>
+    </message>
+    <message>
+      <source>Pair count</source>
+      <translation>原子对数</translation>
+    </message>
+    <message>
+      <source>Net force magnitude |ΣF| distribution</source>
+      <translation>总净力大小 |ΣF| 分布</translation>
+    </message>
+    <message>
+      <source>Net force |ΣF| (eV/Å)</source>
+      <translation>总净力 |ΣF| (eV/Å)</translation>
+    </message>
+    <message>
+      <source>Energy baseline split ({formula})</source>
+      <translation>同化学式能量基线分裂 ({formula})</translation>
+    </message>
+    <message>
+      <source>Inspect existing {count} frames</source>
+      <translation>查看已有 {count} 帧</translation>
+    </message>
+    <message>
+      <source>Sample in Make Dataset</source>
+      <translation>发送到造数据集补采样</translation>
+    </message>
+    <message>
+      <source>Ward consistency</source>
+      <translation>Ward 物理自洽</translation>
+    </message>
+    <message>
+      <source>Composition &amp; simplex</source>
+      <translation>配比与单纯形</translation>
+    </message>
+    <message>
+      <source>Short-range interatomic pair distances</source>
+      <translation>短程原子对间距分布 (≤ 4.2 Å)</translation>
+    </message>
+    <message>
+      <source>Pair distance (Å)</source>
+      <translation>原子间距 (Å)</translation>
+    </message>
+    <message>
+      <source>Pair occurrences</source>
+      <translation>原子对频次</translation>
+    </message>
+    <message>
+      <source>Energy baseline split in {formula} (gap {gap} eV/atom)</source>
+      <translation>同化学式能量基线分裂：{formula}（断层 {gap} eV/atom）</translation>
+    </message>
+    <message>
+      <source>V/at (Å³)</source>
+      <translation>体积/原子</translation>
+    </message>
+    <message>
+      <source>E/at (eV)</source>
+      <translation>能量/原子</translation>
+    </message>
+    <message>
+      <source>|F|max</source>
+      <translation>|F|max</translation>
+    </message>
+    <message>
+      <source>|Fm|max</source>
+      <translation>|Fm|max</translation>
+    </message>
+    <message>
+      <source>E RMSE</source>
+      <translation>E RMSE</translation>
+    </message>
+    <message>
+      <source>F RMSE</source>
+      <translation>F RMSE</translation>
+    </message>
+    <message>
+      <source>V RMSE</source>
+      <translation>V RMSE</translation>
+    </message>
+    <message>
+      <source>Fm RMSE</source>
+      <translation>Fm RMSE</translation>
+    </message>
+    <message>
+      <source>Maximum force per frame (eV/Å)</source>
+      <translation>单帧最大原子力 (eV/Å)</translation>
+    </message>
+    <message>
+      <source>Maximum magnetic force per frame (eV/μB)</source>
+      <translation>单帧最大磁力 (eV/μB)</translation>
+    </message>
+    <message>
+      <source>Energy RMSE (meV/atom)</source>
+      <translation>能量 RMSE (meV/atom)</translation>
+    </message>
+    <message>
+      <source>Force RMSE (meV/Å)</source>
+      <translation>受力 RMSE (meV/Å)</translation>
+    </message>
+    <message>
+      <source>Virial RMSE (meV/atom)</source>
+      <translation>维里 RMSE (meV/atom)</translation>
+    </message>
+    <message>
+      <source>Magnetic force RMSE (meV/μB)</source>
+      <translation>磁力 RMSE (meV/μB)</translation>
+    </message>
+    <message>
+      <source>Clear selection</source>
+      <translation>清除选择</translation>
+    </message>
+    <message>
+      <source>Crystal phases by chemical formula</source>
+      <translation>各化学式的晶相分布</translation>
+    </message>
+    <message>
+      <source>Formula × Phase</source>
+      <translation>化学式 × 晶相</translation>
+    </message>
+    <message>
+      <source>{count} formula × crystal-phase combinations across {total:,} structures.</source>
+      <translation>共 {count} 种“化学式 × 晶相”组合，覆盖 {total:,} 个结构。</translation>
+    </message>
+    <message>
+      <source>Ward residual |r| vs magnetic torque |P|</source>
+      <translation>Ward 残差 |r| 与磁力矩 |P| 判别图</translation>
+    </message>
+    <message>
+      <source>Magnetic torque |P| (μeV/atom)</source>
+      <translation>磁力矩响应 |P| (μeV/atom)</translation>
+    </message>
+    <message>
+      <source>Ward residual |r| (μeV/atom)</source>
+      <translation>Ward 残差 |r| (μeV/atom)</translation>
+    </message>
+    <message>
+      <source>Calculable frames</source>
+      <translation>可计算帧数</translation>
+    </message>
+    <message>
+      <source>Median |r| (μeV/at)</source>
+      <translation>中位残差 |r| (μeV/at)</translation>
+    </message>
+    <message>
+      <source>P95 / Max |r|</source>
+      <translation>P95 / 最大 |r|</translation>
+    </message>
+    <message>
+      <source>Frames &gt; 1 μeV/at</source>
+      <translation>残差 &gt; 1 μeV/at 帧数</translation>
+    </message>
+    <message>
+      <source>Showing top {shown} highest-residual frames out of {total:,} ({valid:,} calculable). Double-click any row to inspect in Dataset Display.</source>
+      <translation>仅展示残差最大的前 {shown} 帧（共 {total:,} 帧，其中 {valid:,} 帧可计算）；双击任意行可在数据集展示中定位。</translation>
+    </message>
   </context>
   <context>
     <name>TrainingSetAuditWindow</name>

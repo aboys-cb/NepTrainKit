@@ -1718,18 +1718,42 @@ class NepResultPlotWidget(QWidget):
         )
 
     def _run_distribution_analysis_task(self, data, request) -> dict:
-        """Run distribution analysis in a worker thread and return the payload."""
+        """Run distribution analysis in a worker thread and return the payload safely."""
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication
+
         structures = getattr(data, "structure", None)
         total_structures = int(getattr(structures, "now_data", np.array([])).shape[0]) if structures is not None else 0
-        progress_diag = QProgressDialog("", self.tr("Cancel"), 0, max(total_structures, 1), self._parent)
-        progress_diag.setFixedSize(300, 100)
+        dialog_parent = QApplication.activeWindow() or self._parent
+        progress_diag = QProgressDialog("", self.tr("Cancel"), 0, max(total_structures, 1), dialog_parent)
+        progress_diag.setFixedSize(320, 106)
         progress_diag.setWindowTitle(self.tr("Building distributions"))
-        thread = BackgroundTask(self._parent, show_tip=False)
-        thread.progressSignal.connect(progress_diag.setValue)
-        thread.finished.connect(progress_diag.accept)
+        progress_diag.setMinimumDuration(150)
+
+        thread = BackgroundTask(dialog_parent, show_tip=False)
+        state = {"done": False, "last_step": -1}
+        stride = max(1, total_structures // 80)
+
+        def _on_progress(step: int) -> None:
+            if state["done"]:
+                return
+            if step == 0 or step >= total_structures or step - state["last_step"] >= stride:
+                state["last_step"] = step
+                progress_diag.setValue(min(step, max(total_structures, 1)))
+
+        def _on_finished() -> None:
+            state["done"] = True
+            progress_diag.accept()
+
+        thread.progressSignal.connect(_on_progress)
+        thread.finished.connect(_on_finished)
         progress_diag.canceled.connect(thread.stop_work)
-        thread.start_work(data.iter_distribution_analysis, request=request)
-        progress_diag.exec()
+
+        QTimer.singleShot(0, lambda: thread.start_work(data.iter_distribution_analysis, request=request))
+        if not state["done"]:
+            progress_diag.exec()
+        if thread.isRunning():
+            thread.wait(5000)
         if thread.outcome == "canceled":
             return {}
         if thread.outcome == "failed":

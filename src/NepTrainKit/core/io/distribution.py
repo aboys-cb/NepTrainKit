@@ -263,44 +263,53 @@ class DistributionAnalysisMixin:
         return specs, lookup
 
     def _discover_atomic_property_specs(self, structure_indices: npt.NDArray[np.int64]) -> list[FieldSpec]:
-        """Return discoverable numeric atomic-property field specs."""
+        """Return discoverable numeric atomic-property field specs (cached per structure version/scope)."""
         if structure_indices.size == 0:
             return []
+
+        version = int(getattr(getattr(self, "structure", None), "data", None).version) if hasattr(getattr(getattr(self, "structure", None), "data", None), "version") else -1
+        cache_key = (version, int(structure_indices.size), int(structure_indices[0]), int(structure_indices[-1]))
+        cached = getattr(self, "_atomic_field_spec_cache", None)
+        if cached is not None and cached[0] == cache_key:
+            return list(cached[1])
 
         blacklist = {"species", "species_id", "pos"}
         stats: dict[str, dict[str, Any]] = {}
 
+        all_data = self.structure.all_data
         for idx in structure_indices.tolist():
-            structure = self.structure.all_data[int(idx)]
+            structure = all_data[int(idx)]
             props = getattr(structure, "atomic_properties", {}) or {}
             n_atoms = int(len(structure))
             for prop_key, prop_val in props.items():
                 name = str(prop_key)
                 if name in blacklist:
                     continue
-                try:
-                    arr = np.asarray(prop_val)
-                except Exception:
-                    continue
+                if isinstance(prop_val, np.ndarray):
+                    arr = prop_val
+                else:
+                    try:
+                        arr = np.asarray(prop_val)
+                    except Exception:
+                        continue
                 if arr.size == 0 or not np.issubdtype(arr.dtype, np.number):
                     continue
-                if arr.ndim == 0:
-                    continue
-                if int(arr.shape[0]) != n_atoms:
+                if arr.ndim == 0 or int(arr.shape[0]) != n_atoms:
                     continue
 
                 n_comp = int(np.prod(arr.shape[1:])) if arr.ndim > 1 else 1
-                entry = stats.setdefault(
-                    name,
-                    {
+                entry = stats.get(name)
+                if entry is None:
+                    stats[name] = {
                         "n_comp": n_comp,
                         "max_rank": int(arr.ndim),
                         "compatible": True,
-                    },
-                )
-                if int(entry["n_comp"]) != n_comp:
-                    entry["compatible"] = False
-                entry["max_rank"] = max(int(entry["max_rank"]), int(arr.ndim))
+                    }
+                else:
+                    if int(entry["n_comp"]) != n_comp:
+                        entry["compatible"] = False
+                    if int(arr.ndim) > int(entry["max_rank"]):
+                        entry["max_rank"] = int(arr.ndim)
 
         specs: list[FieldSpec] = []
         for prop_key in sorted(stats.keys()):
@@ -323,6 +332,8 @@ class DistributionAnalysisMixin:
                     label=prop_key,
                 )
             )
+        if version >= 0:
+            self._atomic_field_spec_cache = (cache_key, tuple(specs))
         return specs
 
     def discover_atomic_numeric_fields(self, scope: str | DistributionScope = DistributionScope.ACTIVE) -> list[FieldSpec]:
@@ -666,6 +677,48 @@ class DistributionAnalysisMixin:
                     if proc_values.ndim == 1:
                         proc_values = proc_values.reshape(-1, 1)
 
+                    def _bulk_append_column(m_key: str, col_arr: npt.NDArray[np.float64], m_meta: dict[str, Any]) -> None:
+                        finite_mask = np.isfinite(col_arr)
+                        if not np.any(finite_mask):
+                            return
+                        valid_vals = col_arr[finite_mask]
+                        valid_sids = row_struct[finite_mask]
+                        if req_norm.group_mode == DistributionGroupMode.VALUE_VIEW:
+                            s_key = str(proc_view_label or "").strip()
+                            if s_key and (groups_filter is None or s_key in groups_filter):
+                                metric_values.setdefault(m_key, {}).setdefault(s_key, []).extend(valid_vals.tolist())
+                                metric_structs.setdefault(m_key, {}).setdefault(s_key, []).extend(valid_sids.tolist())
+                                if m_key not in metric_meta:
+                                    metric_meta[m_key] = dict(m_meta)
+                            return
+                        if req_norm.group_mode == DistributionGroupMode.ELEMENT and row_elem is not None:
+                            valid_elems = row_elem[finite_mask]
+                            for el in np.unique(valid_elems).tolist():
+                                s_key = str(el or "").strip()
+                                if not s_key or (groups_filter is not None and s_key not in groups_filter):
+                                    continue
+                                el_mask = valid_elems == el
+                                metric_values.setdefault(m_key, {}).setdefault(s_key, []).extend(valid_vals[el_mask].tolist())
+                                metric_structs.setdefault(m_key, {}).setdefault(s_key, []).extend(valid_sids[el_mask].tolist())
+                                if m_key not in metric_meta:
+                                    metric_meta[m_key] = dict(m_meta)
+                            return
+                        for v, sid_raw in zip(valid_vals.tolist(), valid_sids.tolist()):
+                            sid = int(sid_raw)
+                            if req_norm.group_mode == DistributionGroupMode.FORMULA:
+                                groups = [formula_map.get(sid, "")]
+                            elif req_norm.group_mode == DistributionGroupMode.ELEMENT:
+                                groups = sorted(elem_set_map.get(sid, set()))
+                            elif req_norm.group_mode == DistributionGroupMode.CUSTOM:
+                                if selected_views:
+                                    groups = [proc_view_label] if sid in custom_group_map else []
+                                else:
+                                    groups = custom_group_map.get(sid, [])
+                            else:
+                                groups = [formula_map.get(sid, "")]
+                            for grp in groups:
+                                _append_sample(m_key, grp, v, sid, m_meta)
+
                     for ci, comp_name in enumerate(comp_names):
                         metric_key = f"{field_key}|{comp_name}"
                         meta = {
@@ -681,33 +734,7 @@ class DistributionAnalysisMixin:
                                 DistributionValueView.ERROR.value,
                             ],
                         }
-                        col = proc_values[:, ci]
-                        for ridx, sid_raw in enumerate(row_struct.tolist()):
-                            sid = int(sid_raw)
-                            v = float(col[ridx])
-                            if req_norm.group_mode == DistributionGroupMode.FORMULA:
-                                groups = [formula_map.get(sid, "")]
-                            elif req_norm.group_mode == DistributionGroupMode.ELEMENT:
-                                if row_elem is not None:
-                                    groups = [str(row_elem[ridx])]
-                                else:
-                                    groups = sorted(elem_set_map.get(sid, set()))
-                            elif req_norm.group_mode == DistributionGroupMode.VALUE_VIEW:
-                                groups = [proc_view_label]
-                            elif req_norm.group_mode == DistributionGroupMode.CUSTOM:
-                                if selected_views:
-                                    # CUSTOM + multi-value: group by value view, filter by custom groups
-                                    if sid in custom_group_map:
-                                        groups = [proc_view_label]
-                                    else:
-                                        groups = []
-                                else:
-                                    # CUSTOM + single value: group by custom group label
-                                    groups = custom_group_map.get(sid, [])
-                            else:
-                                groups = [formula_map.get(sid, "")]
-                            for grp in groups:
-                                _append_sample(metric_key, grp, v, sid, meta)
+                        _bulk_append_column(metric_key, proc_values[:, ci], meta)
 
                     if req_norm.include_norm and n_comp > 1:
                         metric_key = f"{field_key}|norm"
@@ -725,30 +752,7 @@ class DistributionAnalysisMixin:
                             ],
                         }
                         norm_vals = np.linalg.norm(proc_values, axis=1)
-                        for ridx, sid_raw in enumerate(row_struct.tolist()):
-                            sid = int(sid_raw)
-                            v = float(norm_vals[ridx])
-                            if req_norm.group_mode == DistributionGroupMode.FORMULA:
-                                groups = [formula_map.get(sid, "")]
-                            elif req_norm.group_mode == DistributionGroupMode.ELEMENT:
-                                if row_elem is not None:
-                                    groups = [str(row_elem[ridx])]
-                                else:
-                                    groups = sorted(elem_set_map.get(sid, set()))
-                            elif req_norm.group_mode == DistributionGroupMode.VALUE_VIEW:
-                                groups = [proc_view_label]
-                            elif req_norm.group_mode == DistributionGroupMode.CUSTOM:
-                                if selected_views:
-                                    if sid in custom_group_map:
-                                        groups = [proc_view_label]
-                                    else:
-                                        groups = []
-                                else:
-                                    groups = custom_group_map.get(sid, [])
-                            else:
-                                groups = [formula_map.get(sid, "")]
-                            for grp in groups:
-                                _append_sample(metric_key, grp, v, sid, meta)
+                        _bulk_append_column(metric_key, norm_vals, meta)
 
                 yield 1
                 continue

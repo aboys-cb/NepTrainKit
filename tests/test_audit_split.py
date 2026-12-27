@@ -256,15 +256,16 @@ def _sample_audit_result() -> AuditResult:
                 limit="Missing labels are not included.",
             ),
             AuditSlice(
-                id="label_ranges:force_high_tail",
-                title="High force tail",
-                dimension_id="label_ranges",
+                id="data_quality:net_force_imbalance",
+                title="Non-zero net force (momentum drift)",
+                dimension_id="data_quality",
                 severity=AuditSeverity.MEDIUM,
                 bias_type=AuditBiasType.RISK_CONCENTRATION,
+                finding_kind=AuditFindingKind.REVIEW,
                 structure_indices=(1, 2),
-                observed="Two structures are in the force tail.",
-                interpretation="Inspect these structures.",
-                limit="High force is not automatically wrong.",
+                observed="Two structures have a net force magnitude above 0.05 eV/A.",
+                interpretation="Inspect SCF convergence.",
+                limit="Verify source DFT settings.",
             ),
         ),
         overview_metrics={
@@ -412,11 +413,11 @@ def test_bilingual_rendering_hits_translations_across_all_split_modules():
         assert en_widget.header_label.text() == "Dataset Audit"
         assert not hasattr(en_widget, "ai_prompt_pack_button")
         assert not hasattr(en_widget, "create_ai_prompt_pack_dialog")
-        assert [en_widget.page_tabs.tabText(i) for i in range(3)] == [
-            "Overview",
-            "Issues & gaps",
-            "Physical evidence",
+        assert [en_widget.page_tabs.tabText(i) for i in range(en_widget.page_tabs.count())] == [
+            "Overview & coverage",
         ]
+        assert en_widget.view_picker.isHidden()
+        assert en_widget.coverage_pill_buttons["quality"].text() == "Quality check (2)"
         assert en_widget.matrix_selection_label.text() == "Click any cell to filter and view matching structures"
         assert en_widget.composition_view_selector.itemText(0) == "Sample counts"
         assert en_widget.composition_view_selector.itemText(1) == "Counts colored by structural phase"
@@ -439,11 +440,11 @@ def test_bilingual_rendering_hits_translations_across_all_split_modules():
         assert zh_widget.header_label.text() == "数据集评估"
         assert zh_widget.rerun_button.text() == "重新检查"
         assert zh_widget.export_report_button.text() == "导出 HTML 报告"
-        assert [zh_widget.page_tabs.tabText(i) for i in range(3)] == [
-            "概览",
-            "异常与缺口",
-            "结构与物理证据",
+        assert [zh_widget.page_tabs.tabText(i) for i in range(zh_widget.page_tabs.count())] == [
+            "总览与覆盖",
         ]
+        assert zh_widget.view_picker.isHidden()
+        assert zh_widget.coverage_pill_buttons["quality"].text() == "质量体检 (2)"
         assert zh_widget.metric_structure_label.text() == "结构数"
         assert zh_widget.metric_findings_label.text() == "体检状态"
 
@@ -467,7 +468,7 @@ def test_bilingual_rendering_hits_translations_across_all_split_modules():
         assert zh_widget.slice_table.horizontalHeaderItem(0).text() == "类型"
         assert zh_widget.slice_table.item(0, 0).text() == "严重错误"
         assert zh_widget.slice_table.item(1, 0).text() == "疑似异常"
-        assert "待看" in zh_widget.review_summary_label.text()
+        assert "待查" in zh_widget.review_summary_label.text()
 
         local_row = next(
             row

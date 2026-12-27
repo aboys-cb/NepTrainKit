@@ -71,13 +71,13 @@ class _MiniPillToggle(QPushButton):
     def __init__(self, text: str, parent: QWidget | None = None) -> None:
         super().__init__(text, parent)
         self.setCheckable(True)
-        self.setFixedHeight(25)
+        self.setFixedHeight(26)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setStyleSheet(
             f"QPushButton {{"
             f" background: {palette.SURFACE};"
             f" border: 1px solid {palette.BORDER};"
-            f" border-radius: 6px;"
+            f" border-radius: 5px;"
             f" color: {palette.TEXT_SECONDARY};"
             f" font-size: 11px;"
             f" font-weight: 600;"
@@ -109,7 +109,7 @@ class _LegendChip(QPushButton):
         super().__init__(parent)
         self.entry = entry
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(22)
+        self.setFixedHeight(23)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
         is_selected = bool(active_highlight and active_highlight == entry.group_id)
@@ -149,7 +149,7 @@ class _LegendChip(QPushButton):
             f" border: 1px solid {border};"
             f" border-radius: 11px;"
             f" color: {fg};"
-            f" font-size: 11px;"
+            f" font-size: 11.5px;"
             f" font-weight: {weight};"
             f" padding: 0 8px;"
             f"}}"
@@ -437,7 +437,7 @@ class PhaseSpaceControlBar(QFrame):
     resetAxesRequested = Signal()
     keepVisibleSelectionRequested = Signal()
 
-    _WRAP_THRESHOLD_PX = 820
+    _WRAP_THRESHOLD_PX = 640
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -457,15 +457,27 @@ class PhaseSpaceControlBar(QFrame):
         self._wrapped_controls: bool | None = None
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(10, 6, 10, 6)
-        root.setSpacing(5)
+        root.setContentsMargins(8, 5, 8, 5)
+        root.setSpacing(4)
 
         lbl_style = (
             f"color: {palette.TEXT_SECONDARY}; font-size: 11px; font-weight: 600; "
             f"background: transparent; border: none;"
         )
+        combo_style = (
+            f"ComboBox {{"
+            f" background-color: {palette.SURFACE};"
+            f" border: 1px solid {palette.BORDER};"
+            f" border-radius: 5px;"
+            f" color: {palette.TEXT_PRIMARY};"
+            f" font-size: 12px;"
+            f" padding: 2px 26px 2px 9px;"
+            f"}}"
+            f"ComboBox:hover {{ background-color: #F8FAFC; border-color: {palette.BORDER_STRONG}; }}"
+            f"ComboBox:pressed {{ background-color: #F1F5F9; }}"
+        )
 
-        # Group 1A: Preset + X + Y
+        # Group 1A: Preset + X + Y (crisp vertical text centering, single-row fit on desktop splits)
         self._axes_group = QWidget(self)
         self._axes_group.setStyleSheet("background: transparent; border: none;")
         axes_row = QHBoxLayout(self._axes_group)
@@ -473,9 +485,10 @@ class PhaseSpaceControlBar(QFrame):
         axes_row.setSpacing(5)
 
         self.preset_combo = ComboBox(self._axes_group)
-        self.preset_combo.setFixedHeight(26)
-        self.preset_combo.setMinimumWidth(116)
-        self.preset_combo.setMaximumWidth(210)
+        self.preset_combo.setFixedHeight(28)
+        self.preset_combo.setMinimumWidth(96)
+        self.preset_combo.setMaximumWidth(164)
+        self.preset_combo.setStyleSheet(combo_style)
         self.preset_combo.currentIndexChanged.connect(self._on_preset_changed)
         axes_row.addWidget(self.preset_combo)
 
@@ -484,9 +497,10 @@ class PhaseSpaceControlBar(QFrame):
         x_lbl = QLabel("X", self._axes_group)
         x_lbl.setStyleSheet(lbl_style)
         self.x_combo = ComboBox(self._axes_group)
-        self.x_combo.setFixedHeight(26)
-        self.x_combo.setMinimumWidth(98)
-        self.x_combo.setMaximumWidth(156)
+        self.x_combo.setFixedHeight(28)
+        self.x_combo.setMinimumWidth(88)
+        self.x_combo.setMaximumWidth(136)
+        self.x_combo.setStyleSheet(combo_style)
         self.x_combo.currentIndexChanged.connect(self._on_x_changed)
         axes_row.addWidget(x_lbl)
         axes_row.addWidget(self.x_combo)
@@ -494,13 +508,13 @@ class PhaseSpaceControlBar(QFrame):
         y_lbl = QLabel("Y", self._axes_group)
         y_lbl.setStyleSheet(lbl_style)
         self.y_combo = ComboBox(self._axes_group)
-        self.y_combo.setFixedHeight(26)
-        self.y_combo.setMinimumWidth(98)
-        self.y_combo.setMaximumWidth(156)
+        self.y_combo.setFixedHeight(28)
+        self.y_combo.setMinimumWidth(88)
+        self.y_combo.setMaximumWidth(136)
+        self.y_combo.setStyleSheet(combo_style)
         self.y_combo.currentIndexChanged.connect(self._on_y_changed)
         axes_row.addWidget(y_lbl)
         axes_row.addWidget(self.y_combo)
-        axes_row.addStretch(1)
 
         # Group 1B: Color + Log Y + P99
         self._style_group = QWidget(self)
@@ -515,9 +529,10 @@ class PhaseSpaceControlBar(QFrame):
         c_lbl = QLabel(_tr("Color"), self._style_group)
         c_lbl.setStyleSheet(lbl_style)
         self.color_combo = ComboBox(self._style_group)
-        self.color_combo.setFixedHeight(26)
-        self.color_combo.setMinimumWidth(108)
-        self.color_combo.setMaximumWidth(168)
+        self.color_combo.setFixedHeight(28)
+        self.color_combo.setMinimumWidth(88)
+        self.color_combo.setMaximumWidth(138)
+        self.color_combo.setStyleSheet(combo_style)
         self.color_combo.currentIndexChanged.connect(self._on_color_changed)
         style_row.addWidget(c_lbl)
         style_row.addWidget(self.color_combo)
@@ -539,15 +554,15 @@ class PhaseSpaceControlBar(QFrame):
 
         self._controls_grid = QGridLayout()
         self._controls_grid.setContentsMargins(0, 0, 0, 0)
-        self._controls_grid.setHorizontalSpacing(6)
-        self._controls_grid.setVerticalSpacing(4)
+        self._controls_grid.setHorizontalSpacing(4)
+        self._controls_grid.setVerticalSpacing(3)
         root.addLayout(self._controls_grid)
         self._apply_responsive_layout(wrapped=False)
 
         # Row 2: Clickable discrete group chips OR continuous gradient colorbar
         row2 = QHBoxLayout()
         row2.setContentsMargins(0, 0, 0, 0)
-        row2.setSpacing(6)
+        row2.setSpacing(5)
 
         self.legend_scroll = QScrollArea(self)
         self.legend_scroll.setObjectName("phaseSpaceLegendScroll")
@@ -555,7 +570,7 @@ class PhaseSpaceControlBar(QFrame):
         self.legend_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.legend_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.legend_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.legend_scroll.setFixedHeight(26)
+        self.legend_scroll.setFixedHeight(25)
         self.legend_scroll.setStyleSheet(
             "QScrollArea#phaseSpaceLegendScroll { background: transparent; border: none; }"
             "QScrollBar:horizontal { height: 4px; background: transparent; }"
@@ -573,7 +588,7 @@ class PhaseSpaceControlBar(QFrame):
 
         self.more_groups_btn = _MiniPillToggle("", self)
         self.more_groups_btn.setCheckable(False)
-        self.more_groups_btn.setFixedHeight(22)
+        self.more_groups_btn.setFixedHeight(23)
         self.more_groups_btn.setStyleSheet(
             f"QPushButton {{"
             f" background: {palette.SURFACE};"
@@ -592,7 +607,7 @@ class PhaseSpaceControlBar(QFrame):
 
         self.clear_highlight_btn = _MiniPillToggle(_tr("Clear isolate"), self)
         self.clear_highlight_btn.setCheckable(False)
-        self.clear_highlight_btn.setFixedHeight(22)
+        self.clear_highlight_btn.setFixedHeight(23)
         self.clear_highlight_btn.clicked.connect(lambda: self.groupHighlightToggled.emit(""))
         self.clear_highlight_btn.hide()
         row2.addWidget(self.clear_highlight_btn)

@@ -57,9 +57,17 @@ def composition_formula(
         idx = elements.index(primary_element)
         primary_val = fractions[idx] if idx < len(fractions) else 0.0
         rest = [(el, fr) for el, fr in pairs if el != primary_element]
-        pairs = [(primary_element, primary_val)] + rest
-    fmt = f".{max(2, int(precision))}%"
-    populated = [f"{element} {fraction:{fmt}}" for element, fraction in pairs]
+        if primary_val > 1.0e-10 or not rest:
+            pairs = [(primary_element, primary_val)] + rest
+        else:
+            pairs = rest
+    prec = max(2, int(precision))
+    populated = []
+    for element, fraction in pairs:
+        pct = f"{fraction * 100.0:.{prec}f}"
+        if prec == 2:
+            pct = pct.rstrip("0").rstrip(".")
+        populated.append(f"{element} {pct}%")
     return " · ".join(populated) or "—"
 
 
@@ -1120,13 +1128,24 @@ def _property_error_stats_by_sid(
     prop_name: str,
     scope_indices: np.ndarray | None,
 ) -> tuple[dict[int, tuple[float, float, int]], tuple[float, float] | None]:
-    """Return ``(per_sid_abs_sq_count, overall_mae_rmse)`` in meV units."""
+    """Return ``(per_sid_abs_sq_count, overall_mae_rmse)`` in meV units (always from raw vectors)."""
     sub = None
     if prop_name == "force":
         candidate = getattr(result_data, "_force_vector_dataset", None)
         if candidate is not None and int(getattr(candidate, "cols", 0) or 0) > 0:
             sub = candidate
-    if sub is None:
+    elif prop_name == "mforce":
+        for attr in (
+            "_spin_force_vector_dataset",
+            "_mforce_vector_dataset",
+            "spin_force",
+            "mforce",
+        ):
+            candidate = getattr(result_data, attr, None)
+            if candidate is not None and int(getattr(candidate, "cols", 0) or 0) > 0:
+                sub = candidate
+                break
+    if sub is None and prop_name != "mforce":
         sub = getattr(result_data, prop_name, None)
     if sub is None:
         return {}, None
@@ -1189,6 +1208,45 @@ def _property_error_stats_by_sid(
         if int(c) > 0
     }
     return per_sid, overall
+
+
+def per_sid_model_errors(
+    result_data: Any,
+    audit_result: Any,
+) -> tuple[
+    dict[str, dict[int, tuple[float, float, int]]],
+    dict[str, tuple[float, float] | None],
+    int,
+] | None:
+    """Compute per-structure raw-vector error accumulators for E, F, V, and Fm."""
+    if result_data is None:
+        return None
+    scope_indices: np.ndarray | None = None
+    scope = getattr(audit_result, "scope", None) if audit_result is not None else None
+    if scope is not None and getattr(scope, "indices", None) is not None:
+        scope_indices = np.asarray(scope.indices, dtype=np.int64).reshape(-1)
+    else:
+        structure = getattr(result_data, "structure", None)
+        raw_now = getattr(structure, "now_indices", None)
+        if raw_now is not None:
+            scope_indices = np.asarray(raw_now, dtype=np.int64).reshape(-1)
+
+    per_prop_sid: dict[str, dict[int, tuple[float, float, int]]] = {}
+    overall: dict[str, tuple[float, float] | None] = {}
+    for prop in ("energy", "force", "virial", "mforce"):
+        by_sid, ov = _property_error_stats_by_sid(result_data, prop, scope_indices)
+        per_prop_sid[prop] = by_sid
+        overall[prop] = ov
+
+    if not any(overall.values()):
+        return None
+    evaluated_count = len(
+        set(per_prop_sid["energy"])
+        | set(per_prop_sid["force"])
+        | set(per_prop_sid["virial"])
+        | set(per_prop_sid["mforce"])
+    )
+    return per_prop_sid, overall, evaluated_count
 
 
 def _aggregate_group_mae_rmse(
@@ -1424,6 +1482,8 @@ def update_model_scope_summary(owner: Any, _index: int = -1) -> None:
         if error_table is not None:
             error_table.setRowCount(0)
             error_table.hide()
+        if hasattr(owner, "_populate_config_overview_table"):
+            owner._populate_config_overview_table()
         if not declared:
             owner.model_empty_label.setText(
                 _tr(
@@ -1543,6 +1603,8 @@ def update_model_scope_summary(owner: Any, _index: int = -1) -> None:
             error_table.setUpdatesEnabled(True)
             error_table.blockSignals(False)
         error_table.show()
+    if hasattr(owner, "_populate_config_overview_table"):
+        owner._populate_config_overview_table()
 
 
 def phase_evidence_status_text(owner: Any) -> str:
@@ -1567,44 +1629,52 @@ def phase_evidence_status_text(owner: Any) -> str:
     ).format(count=phase_inventory.analyzed_structure_count)
 
 
+def _cached_magnetic_summary(owner: Any, mag_inv: Any) -> Any:
+    if mag_inv is None:
+        return None
+    cache = getattr(owner, "_audit_summary_cache", None)
+    if not isinstance(cache, dict):
+        cache = {}
+        owner._audit_summary_cache = cache
+    key = ("magnetic", id(mag_inv))
+    if key not in cache:
+        cache[key] = summarize_magnetic_inventory(mag_inv)
+    return cache[key]
+
+
+def _cached_chemical_sro_summary(owner: Any, chem_inv: Any) -> Any:
+    if chem_inv is None:
+        return None
+    cache = getattr(owner, "_audit_summary_cache", None)
+    if not isinstance(cache, dict):
+        cache = {}
+        owner._audit_summary_cache = cache
+    key = ("chemical_sro", id(chem_inv))
+    if key not in cache:
+        cache[key] = summarize_chemical_sro_inventory(chem_inv)
+    return cache[key]
+
+
 def phase_evidence_plots(owner: Any) -> list[dict[str, Any]]:
-    """Build categorical bar-chart payloads for structural-phase evidence."""
+    """Build clickable phase-breakdown and Formula × Phase stacked charts in O(N)."""
     _tr = resolve_tr(owner)
     if owner._result is None or owner._result.phase_inventory is None:
         return []
-    structures = tuple(
-        structure
-        for point in owner._result.phase_inventory.composition_points
-        for structure in point.structures
-    )
-    phase_order = PHASE_PARTITION_LABELS
-    phase_groups = tuple(
-        tuple(
-            structure.source_index
-            for structure in structures
-            if phase_partition_label(structure) == label
-        )
-        for label in phase_order
-    )
+    phase_buckets: dict[str, list[int]] = {}
+    phase_by_idx: dict[int, str] = {}
+    for point in owner._result.phase_inventory.composition_points:
+        for structure in point.structures:
+            sid = int(structure.source_index)
+            label = phase_partition_label(structure)
+            phase_by_idx[sid] = label
+            phase_buckets.setdefault(label, []).append(sid)
+
     phase_labels = tuple(
-        label for label, indices in zip(phase_order, phase_groups) if indices
+        label for label in PHASE_PARTITION_LABELS if phase_buckets.get(label)
     )
-    phase_groups = tuple(indices for indices in phase_groups if indices)
-    confidence_order = ("strong", "mixed", "unresolved")
-    confidence_groups = tuple(
-        tuple(
-            structure.source_index
-            for structure in structures
-            if structure.confidence_state == state
-        )
-        for state in confidence_order
-    )
-    confidence_labels = {
-        "strong": _tr("Strong evidence"),
-        "mixed": _tr("Mixed local structure"),
-        "unresolved": _tr("Unresolved"),
-    }
-    return [
+    phase_groups = tuple(tuple(phase_buckets[label]) for label in phase_labels)
+
+    plots: list[dict[str, Any]] = [
         {
             "kind": "categorical_bars",
             "id": "phase_evidence:structure_labels",
@@ -1622,27 +1692,121 @@ def phase_evidence_plots(owner: Any) -> list[dict[str, Any]]:
                     "structure_indices": phase_groups,
                 },
             ),
-        },
-        {
-            "kind": "categorical_bars",
-            "id": "phase_evidence:confidence",
-            "title": _tr("Phase-evidence confidence"),
-            "x_label": _tr("Structures"),
-            "y_label": _tr("Evidence state"),
-            "series": (
-                {
-                    "labels": tuple(
-                        confidence_labels[state] for state in confidence_order
-                    ),
-                    "bar_ids": confidence_order,
-                    "counts": tuple(
-                        len(indices) for indices in confidence_groups
-                    ),
-                    "structure_indices": confidence_groups,
-                },
-            ),
-        },
+        }
     ]
+
+    # Formula × Phase breakdown when >= 2 chemical formulas exist (single O(N) pass)
+    inventory = owner._inventory()
+    telemetry = getattr(owner._result, "physics_telemetry", None)
+    formula_by_idx: dict[int, str] = {}
+    if telemetry is not None and telemetry.indices:
+        for sid, form in zip(telemetry.indices, telemetry.formulas):
+            formula_by_idx[int(sid)] = str(form or "—")
+    elif inventory is not None:
+        for pt in inventory.composition_points:
+            stoich = "".join(
+                f"{el}{'' if int(c) == 1 else int(c)}"
+                for el, c in zip(inventory.elements, pt.reduced_counts)
+                if int(c) > 0
+            ) or "—"
+            for sid in pt.structure_indices:
+                formula_by_idx[int(sid)] = stoich
+
+    formula_counts: dict[str, int] = {}
+    pair_buckets: dict[tuple[str, str], list[int]] = {}
+    for sid, pl in phase_by_idx.items():
+        form = formula_by_idx.get(sid, "—")
+        formula_counts[form] = formula_counts.get(form, 0) + 1
+        pair_buckets.setdefault((pl, form), []).append(sid)
+
+    ranked_formulas = [
+        form for form, _cnt in sorted(formula_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:16]
+    ]
+    if len(ranked_formulas) >= 2 and phase_labels:
+        series = []
+        for p_label in phase_labels:
+            groups = tuple(
+                tuple(sorted(pair_buckets.get((p_label, form), ())))
+                for form in ranked_formulas
+            )
+            if any(groups):
+                series.append(
+                    {
+                        "id": p_label,
+                        "label": owner._phase_display_name(p_label),
+                        "counts": tuple(len(g) for g in groups),
+                        "structure_indices": groups,
+                    }
+                )
+        if series:
+            plots.append(
+                {
+                    "kind": "category_share_stacks",
+                    "id": "phase_evidence:formula_to_phase",
+                    "title": _tr("Crystal phases by chemical formula"),
+                    "x_label": _tr("Share of structure frames"),
+                    "y_label": _tr("Formula"),
+                    "row_ids": tuple(ranked_formulas),
+                    "row_labels": tuple(
+                        f"{form} ({formula_counts[form]:,})" for form in ranked_formulas
+                    ),
+                    "series": tuple(series),
+                }
+            )
+
+    # Config_type × Phase breakdown when >= 2 Config_types exist (hugely useful for single-element sets too!)
+    cfg_by_idx: dict[int, str] = {}
+    if telemetry is not None and telemetry.indices:
+        for sid, cfg in zip(telemetry.indices, telemetry.config_types):
+            cfg_by_idx[int(sid)] = str(cfg or "").strip() or _tr("(unlabeled)")
+    elif inventory is not None:
+        for pt in inventory.composition_points:
+            for cfg_name, idxs in pt.config_type_indices:
+                label = str(cfg_name or "").strip() or _tr("(unlabeled)")
+                for sid in idxs:
+                    cfg_by_idx[int(sid)] = label
+    if cfg_by_idx and phase_labels:
+        cfg_counts: dict[str, int] = {}
+        cfg_pair_buckets: dict[tuple[str, str], list[int]] = {}
+        for sid, pl in phase_by_idx.items():
+            cfg = cfg_by_idx.get(sid, _tr("(unlabeled)"))
+            cfg_counts[cfg] = cfg_counts.get(cfg, 0) + 1
+            cfg_pair_buckets.setdefault((pl, cfg), []).append(sid)
+        ranked_cfgs = [
+            cfg for cfg, _cnt in sorted(cfg_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:16]
+        ]
+        if len(ranked_cfgs) >= 2:
+            cfg_series = []
+            for p_label in phase_labels:
+                groups = tuple(
+                    tuple(sorted(cfg_pair_buckets.get((p_label, cfg), ())))
+                    for cfg in ranked_cfgs
+                )
+                if any(groups):
+                    cfg_series.append(
+                        {
+                            "id": p_label,
+                            "label": owner._phase_display_name(p_label),
+                            "counts": tuple(len(g) for g in groups),
+                            "structure_indices": groups,
+                        }
+                    )
+            if cfg_series:
+                plots.append(
+                    {
+                        "kind": "category_share_stacks",
+                        "id": "phase_evidence:config_to_phase",
+                        "title": _tr("Crystal phases by Config_type"),
+                        "x_label": _tr("Share of structure frames"),
+                        "y_label": _tr("Config_type"),
+                        "row_ids": tuple(ranked_cfgs),
+                        "row_labels": tuple(
+                            f"{cfg} ({cfg_counts[cfg]:,})" for cfg in ranked_cfgs
+                        ),
+                        "series": tuple(cfg_series),
+                    }
+                )
+    return plots
 
 
 def magnetic_evidence_status_text(owner: Any) -> str:
@@ -1724,15 +1888,16 @@ def magnetic_evidence_plots(owner: Any) -> list[dict[str, Any]]:
         segment_ids = ordered_present(segment_by_index.values(), segment_order)
         if not row_ids or not segment_ids:
             return None
+        buckets: dict[tuple[str, str], list[int]] = {}
+        for index in all_indices:
+            r_val = row_by_index.get(index)
+            s_val = segment_by_index.get(index)
+            if r_val is not None and s_val is not None:
+                buckets.setdefault((r_val, s_val), []).append(index)
         series = []
         for segment in segment_ids:
             groups = tuple(
-                tuple(
-                    index
-                    for index in all_indices
-                    if row_by_index.get(index) == row
-                    and segment_by_index.get(index) == segment
-                )
+                tuple(buckets.get((row, segment), ()))
                 for row in row_ids
             )
             if any(groups):
@@ -1812,7 +1977,7 @@ def magnetic_evidence_plots(owner: Any) -> list[dict[str, Any]]:
     if overall is not None:
         plots.append(overall)
 
-    summary = summarize_magnetic_inventory(owner._result.magnetic_inventory)
+    summary = _cached_magnetic_summary(owner, owner._result.magnetic_inventory)
     if (
         summary is not None
         and len(summary.chem_mag_coupling) >= 2
@@ -1871,7 +2036,7 @@ def _chemical_sro_source(
         return (), ()
     chem_inv = owner._result.chemical_sro_inventory
     if chem_inv is not None:
-        chem_summary = summarize_chemical_sro_inventory(chem_inv)
+        chem_summary = _cached_chemical_sro_summary(owner, chem_inv)
         if chem_summary is not None:
             hetero = tuple(
                 item for item in chem_summary.shell_chemical_pairs
@@ -1886,7 +2051,7 @@ def _chemical_sro_source(
                 return hetero, structures
     mag_inv = owner._result.magnetic_inventory
     if mag_inv is not None:
-        mag_summary = summarize_magnetic_inventory(mag_inv)
+        mag_summary = _cached_magnetic_summary(owner, mag_inv)
         if mag_summary is not None:
             hetero = tuple(
                 item for item in mag_summary.shell_chemical_pairs
@@ -1919,9 +2084,7 @@ def _magnetic_sro_modes(
         )
     modes: list[tuple[str, str]] = []
     mag_inv = owner._result.magnetic_inventory
-    summary = (
-        summarize_magnetic_inventory(mag_inv) if mag_inv is not None else None
-    )
+    summary = _cached_magnetic_summary(owner, mag_inv)
     if summary is not None and summary.shell_magnetic_pairs:
         modes.append(("magnetic_sro", _tr("Shell magnetic SRO (1NN / 2NN)")))
     if chem_pairs:
@@ -1947,7 +2110,11 @@ def update_magnetic_sro_panel(
         owner.sro_evidence_panel.hide()
         if hasattr(owner, "evidence_lower_box"):
             owner.evidence_lower_box.setVisible(
-                hasattr(owner, "ward_table") and owner.ward_table.isVisible()
+                (hasattr(owner, "ward_table") and not owner.ward_table.isHidden())
+                or (
+                    hasattr(owner, "evidence_detail_panel")
+                    and not owner.evidence_detail_panel.isHidden()
+                )
             )
         return
     modes = _magnetic_sro_modes(owner, chemical_only=chemical_only)
@@ -1956,7 +2123,11 @@ def update_magnetic_sro_panel(
         owner.sro_evidence_panel.hide()
         if hasattr(owner, "evidence_lower_box"):
             owner.evidence_lower_box.setVisible(
-                hasattr(owner, "ward_table") and owner.ward_table.isVisible()
+                (hasattr(owner, "ward_table") and not owner.ward_table.isHidden())
+                or (
+                    hasattr(owner, "evidence_detail_panel")
+                    and not owner.evidence_detail_panel.isHidden()
+                )
             )
         return
     previous = owner.sro_mode_selector.currentData()
@@ -1971,7 +2142,19 @@ def update_magnetic_sro_panel(
     owner.sro_evidence_panel.show()
     if hasattr(owner, "evidence_lower_box"):
         owner.evidence_lower_box.show()
+    active_mode = owner.sro_mode_selector.currentData() or "magnetic_sro"
+    cache_key = (id(owner._result), bool(chemical_only), active_mode)
+    if (
+        getattr(owner, "_sro_table_cache_key", None) == cache_key
+        and owner.sro_evidence_table.rowCount() > 0
+    ):
+        owner.sro_evidence_table.blockSignals(True)
+        owner.sro_evidence_table.clearSelection()
+        owner.sro_evidence_table.setCurrentCell(-1, -1)
+        owner.sro_evidence_table.blockSignals(False)
+        return
     refresh_magnetic_sro_table(owner)
+    owner._sro_table_cache_key = cache_key
 
 
 def refresh_magnetic_sro_table(owner: Any) -> None:
@@ -1999,9 +2182,7 @@ def refresh_magnetic_sro_table(owner: Any) -> None:
         }
         owner.sro_evidence_title.setText(mode_titles.get(mode, _tr("Short-range order & coupling")))
     mag_inv = owner._result.magnetic_inventory
-    summary = (
-        summarize_magnetic_inventory(mag_inv) if mag_inv is not None else None
-    )
+    summary = _cached_magnetic_summary(owner, mag_inv)
     all_structures = (
         tuple(
             structure
@@ -2198,6 +2379,209 @@ def on_magnetic_sro_row_selected(owner: Any) -> None:
     owner.chart_send_button.setEnabled(bool(selected))
 
 
+def _compact_range_summary(values: list[float], *, max_med: bool = False) -> str:
+    if not values:
+        return "—"
+    arr = np.asarray(values, dtype=np.float64)
+    if max_med:
+        mx = float(np.max(arr))
+        med = float(np.median(arr))
+        return f"≤ {mx:.3g} ({med:.2g})"
+    lo = float(np.min(arr))
+    hi = float(np.max(arr))
+    if abs(hi - lo) <= 1.0e-6:
+        return f"{lo:.4g}"
+    return f"{lo:.4g} ~ {hi:.4g}"
+
+
+def update_evidence_detail_panel(owner: Any, dimension_id: str) -> None:
+    """Populate the phase/magnetic physical summary breakdown below the chart."""
+    _tr = resolve_tr(owner)
+    panel = getattr(owner, "evidence_detail_panel", None)
+    table = getattr(owner, "evidence_detail_table", None)
+    if panel is None or table is None:
+        return
+    if owner._result is None or dimension_id not in {"phase_evidence", "magnetic_evidence"}:
+        panel.hide()
+        return
+    # On magnetic_evidence, let the SRO table own the lower half whenever SRO pairs are shown
+    if (
+        dimension_id == "magnetic_evidence"
+        and hasattr(owner, "sro_evidence_panel")
+        and not owner.sro_evidence_panel.isHidden()
+    ):
+        panel.hide()
+        return
+
+    groups: list[tuple[str, str, tuple[int, ...]]] = []
+    if dimension_id == "phase_evidence":
+        phase_inv = owner._result.phase_inventory
+        if phase_inv is None or phase_inv.analyzed_structure_count <= 0:
+            panel.hide()
+            return
+        buckets: dict[str, list[int]] = {}
+        for pt in phase_inv.composition_points:
+            for st in pt.structures:
+                lbl = phase_partition_label(st)
+                buckets.setdefault(lbl, []).append(int(st.source_index))
+        for lbl in PHASE_PARTITION_LABELS:
+            idxs = buckets.get(lbl)
+            if idxs:
+                groups.append((lbl, owner._phase_display_name(lbl), tuple(idxs)))
+        owner.evidence_detail_title.setText(_tr("Phase breakdown & physics summary"))
+        table.horizontalHeaderItem(0).setText(_tr("Phase"))
+    else:
+        mag_inv = owner._result.magnetic_inventory
+        if mag_inv is None or mag_inv.analyzed_structure_count <= 0:
+            panel.hide()
+            return
+        buckets = {}
+        for pt in mag_inv.composition_points:
+            for st in pt.structures:
+                lbl = magnetic_partition_label(st)
+                buckets.setdefault(lbl, []).append(int(st.source_index))
+        for lbl in MAGNETIC_PARTITION_LABELS:
+            idxs = buckets.get(lbl)
+            if idxs:
+                groups.append((lbl, owner._magnetic_display_name(lbl), tuple(idxs)))
+        owner.evidence_detail_title.setText(_tr("Magnetic breakdown & physics summary"))
+        table.horizontalHeaderItem(0).setText(_tr("Magnetic order"))
+
+    if not groups:
+        panel.hide()
+        return
+
+    cache_key = (id(owner._result), dimension_id)
+    if (
+        getattr(owner, "_evidence_detail_cache_key", None) == cache_key
+        and table.rowCount() == len(groups)
+    ):
+        table.blockSignals(True)
+        table.clearSelection()
+        table.setCurrentCell(-1, -1)
+        table.blockSignals(False)
+        panel.show()
+        return
+
+    groups.sort(key=lambda g: (-len(g[2]), g[1]))
+    total = sum(len(g[2]) for g in groups)
+
+    telemetry = getattr(owner._result, "physics_telemetry", None)
+    tel_map: dict[int, int] = {}
+    if telemetry is not None and telemetry.indices:
+        tel_map = {int(sid): pos for pos, sid in enumerate(telemetry.indices)}
+    has_v = bool(telemetry is not None and any(v is not None for v in telemetry.volume_per_atom))
+    has_e = bool(telemetry is not None and any(v is not None for v in telemetry.energy_per_atom))
+    has_f = bool(telemetry is not None and any(v is not None for v in telemetry.max_force))
+    has_m = bool(telemetry is not None and any(v is not None for v in telemetry.mean_moment))
+
+    table.setColumnHidden(3, not has_v)
+    table.setColumnHidden(4, not has_e)
+    table.setColumnHidden(5, not has_f)
+    table.setColumnHidden(6, not has_m)
+
+    table.blockSignals(True)
+    table.setUpdatesEnabled(False)
+    try:
+        table.clearContents()
+        table.setRowCount(len(groups))
+        for r_idx, (_gid, display_name, idxs) in enumerate(groups):
+            cnt = len(idxs)
+            share = 0.0 if total <= 0 else cnt / total
+            v_vals: list[float] = []
+            e_vals: list[float] = []
+            f_vals: list[float] = []
+            m_vals: list[float] = []
+            cfg_counts: dict[str, int] = {}
+            if telemetry is not None and tel_map:
+                v_arr = telemetry.volume_per_atom
+                e_arr = telemetry.energy_per_atom
+                f_arr = telemetry.max_force
+                m_arr = telemetry.mean_moment
+                c_arr = telemetry.config_types
+                for sid in idxs:
+                    pos = tel_map.get(sid)
+                    if pos is None:
+                        continue
+                    v = v_arr[pos]
+                    if v is not None:
+                        v_vals.append(float(v))
+                    e = e_arr[pos]
+                    if e is not None:
+                        e_vals.append(float(e))
+                    f = f_arr[pos]
+                    if f is not None:
+                        f_vals.append(float(f))
+                    m = m_arr[pos]
+                    if m is not None:
+                        m_vals.append(float(m))
+                    cfg = str(c_arr[pos] or "").strip() or _tr("(unlabeled)")
+                    cfg_counts[cfg] = cfg_counts.get(cfg, 0) + 1
+
+            top_cfgs = sorted(cfg_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+            cfg_text = " · ".join(f"{c} ({n:,})" for c, n in top_cfgs[:3])
+            if len(top_cfgs) > 3:
+                cfg_text += f" · +{len(top_cfgs) - 3}"
+            cfg_full = "\n".join(f"{c}: {n:,}" for c, n in top_cfgs)
+
+            name_item = QTableWidgetItem(display_name)
+            name_item.setData(Qt.ItemDataRole.UserRole, idxs)
+            name_item.setToolTip(f"{display_name} · {cnt:,} ({share:.1%})")
+            cnt_item = QTableWidgetItem(f"{cnt:,}")
+            cnt_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            share_item = QTableWidgetItem(f"{share:.1%}")
+            share_item.setData(Qt.ItemDataRole.UserRole, float(share))
+            share_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            v_item = QTableWidgetItem(_compact_range_summary(v_vals))
+            v_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            e_item = QTableWidgetItem(_compact_range_summary(e_vals))
+            e_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            f_item = QTableWidgetItem(_compact_range_summary(f_vals, max_med=True))
+            f_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            m_item = QTableWidgetItem(_compact_range_summary(m_vals))
+            m_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            cfg_item = QTableWidgetItem(cfg_text or "—")
+            if cfg_full:
+                cfg_item.setToolTip(cfg_full)
+
+            for col_i, cell in enumerate(
+                (name_item, cnt_item, share_item, v_item, e_item, f_item, m_item, cfg_item)
+            ):
+                table.setItem(r_idx, col_i, cell)
+        table.clearSelection()
+    finally:
+        table.setUpdatesEnabled(True)
+        table.blockSignals(False)
+    owner._evidence_detail_cache_key = cache_key
+    panel.show()
+
+
+def on_evidence_detail_row_selected(owner: Any) -> None:
+    """Select the structures matching the currently highlighted phase/magnetic detail row."""
+    _tr = resolve_tr(owner)
+    table = getattr(owner, "evidence_detail_table", None)
+    if table is None:
+        return
+    row = table.currentRow()
+    item = table.item(row, 0) if row >= 0 else None
+    if item is None:
+        return
+    indices = item.data(Qt.ItemDataRole.UserRole) or ()
+    selected = [int(index) for index in indices]
+    owner._selected_chart_indices = selected
+    count = len(selected)
+    owner.chart_selection_label.setText(
+        _tr("Selected: {label} ({count:,} structures)").format(
+            label=item.text(), count=count
+        )
+    )
+    owner._set_fitted_button_text(
+        owner.chart_send_button,
+        _tr("Show {count} structures").format(count=count),
+    )
+    owner.chart_send_button.setEnabled(bool(selected))
+
+
 def sync_phase_dimension_item(owner: Any) -> None:
     """Create or update the phase-evidence entry in the dimension rail."""
     _tr = resolve_tr(owner)
@@ -2367,15 +2751,16 @@ def chemical_sro_evidence_plots(owner: Any) -> list[dict[str, Any]]:
         segment_ids = ordered_present(segment_by_index.values(), segment_order)
         if not row_ids or not segment_ids:
             return None
+        buckets: dict[tuple[str, str], list[int]] = {}
+        for index in all_indices:
+            r_val = row_by_index.get(index)
+            s_val = segment_by_index.get(index)
+            if r_val is not None and s_val is not None:
+                buckets.setdefault((r_val, s_val), []).append(index)
         series = []
         for segment in segment_ids:
             groups = tuple(
-                tuple(
-                    index
-                    for index in all_indices
-                    if row_by_index.get(index) == row
-                    and segment_by_index.get(index) == segment
-                )
+                tuple(buckets.get((row, segment), ()))
                 for row in row_ids
             )
             if any(groups):

@@ -57,6 +57,7 @@ from NepTrainKit.ui.views.audit import (
     add_metric,
     apply_audit_stylesheet,
     apply_composition_target,
+    apply_review_topic_cta_hierarchy,
     build_audit_ui,
     build_review_topics,
     build_topics,
@@ -64,6 +65,7 @@ from NepTrainKit.ui.views.audit import (
     chemical_sro_evidence_plots,
     chemical_sro_evidence_status_text,
     clear_overview_element_filter,
+    clear_review_evidence_details,
     compact_bin_labels,
     composition_formula,
     composition_plot,
@@ -88,9 +90,11 @@ from NepTrainKit.ui.views.audit import (
     magnetic_display_name,
     magnetic_evidence_plots,
     magnetic_evidence_status_text,
+    on_evidence_detail_row_selected,
     on_magnetic_sro_row_selected,
     on_overview_element_set_selected,
     on_overview_matrix_cell_clicked,
+    on_pair_rmin_cell_clicked,
     overview_label_counts,
     pair_contact_topic,
     pair_key,
@@ -101,9 +105,12 @@ from NepTrainKit.ui.views.audit import (
     phase_evidence_status_text,
     plot_selector_text,
     populate_composition_table,
+    populate_config_overview_table,
     populate_local_center_selector,
     populate_overview_element_sets,
     populate_overview_matrix,
+    populate_pair_rmin_stage,
+    populate_review_evidence_details,
     populate_slice_table,
     populate_ward_table,
     refresh_composition_map,
@@ -112,10 +119,13 @@ from NepTrainKit.ui.views.audit import (
     refresh_phase_drilldown,
     render_phase_summary,
     resize_overview_matrix,
+    resize_pair_rmin_table,
     review_state_options,
+    select_coverage_tab,
     set_fitted_button_text,
     status_text,
     sync_chemical_sro_dimension_item,
+    sync_coverage_pills,
     sync_magnetic_dimension_item,
     sync_phase_dimension_item,
     topic_category_text,
@@ -124,13 +134,14 @@ from NepTrainKit.ui.views.audit import (
     update_dataset_facts,
     update_element_overview,
     update_label_availability,
+    update_evidence_detail_panel,
     update_magnetic_sro_panel,
     update_model_scope_summary,
     update_overview_selection_status,
     update_review_summary,
     update_summary,
 )
-from NepTrainKit.ui.widgets.audit_chart import AuditChartWidget, SCATTER_PALETTE
+from NepTrainKit.ui.widgets.audit_chart import AuditChartWidget
 
 
 class TrainingSetAuditWidget(QWidget):
@@ -153,7 +164,7 @@ class TrainingSetAuditWidget(QWidget):
     _overview_heat_color = staticmethod(overview_heat_color)
     _element_set_summaries = staticmethod(element_set_summaries)
 
-    _VIEW_KEYS = ("overview", "issues", "evidence")
+    _VIEW_KEYS = ("overview", "issues")
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -192,12 +203,22 @@ class TrainingSetAuditWidget(QWidget):
         self._selected_overview_cell: tuple[int, int] | None = None
         self._selected_overview_mode = ""
         self._selected_overview_indices: list[int] = []
-        self._selected_phase_space_indices: list[int] = []
+        self._active_coverage_tab = ""
+        self._coverage_tab_user_selected = False
+        self._pair_rmin_records: dict[tuple[int, int], dict[str, Any]] = {}
+        self._selected_pair_rmin_frame: int | None = None
+        self._selected_pair_rmin_chart_indices: list[int] = []
         self._config_overview_mode = "config_type"
+        self._config_mode_user_selected = False
         self._selected_config_indices: list[int] = []
-        self._snapshot_plots: list[tuple[str, str, dict[str, Any]]] = []
-        self._selected_snapshot_indices: list[int] = []
+        self._all_duplicate_indices: list[int] = []
+        self._redundant_duplicate_indices: list[int] = []
         self._requested_composition_view = ""
+        self._analysis_plots_cache: dict[tuple[int, str], Any] = {}
+        self._audit_summary_cache: dict[tuple[str, int], Any] = {}
+        self._sro_table_cache_key: tuple[int, bool, str] | None = None
+        self._evidence_detail_cache_key: tuple[int, str] | None = None
+        self._last_rendered_analysis_key: tuple[int, str] | None = None
         self._build_ui()
         self.phaseAnalysisProgressSignal.connect(
             self.update_phase_analysis_progress
@@ -207,20 +228,46 @@ class TrainingSetAuditWidget(QWidget):
     def _build_ui(self) -> None:
         build_audit_ui(self)
 
+    def _invalidate_evidence_caches(self) -> None:
+        self._analysis_plots_cache.clear()
+        self._audit_summary_cache.clear()
+        self._sro_table_cache_key = None
+        self._evidence_detail_cache_key = None
+        self._last_rendered_analysis_key = None
+        if hasattr(self, "chart_widget") and hasattr(self.chart_widget, "_normalized_plot_cache"):
+            self.chart_widget._normalized_plot_cache.clear()
+
     def _select_main_view(self, key: str) -> None:
-        if key not in self._VIEW_KEYS:
+        if key == "evidence":
+            if self._active_coverage_tab in {"", "profile", "quality", "comp", "pair"}:
+                self._select_coverage_tab("phase", user_triggered=False)
             return
-        idx = self._VIEW_KEYS.index(key)
-        if self.page_tabs.currentIndex() != idx:
-            self.page_tabs.setCurrentIndex(idx)
+        if key == "issues":
+            self._select_coverage_tab("quality", user_triggered=True)
+            return
+        if key == "overview":
+            if self._active_coverage_tab == "quality":
+                self._select_coverage_tab("profile", user_triggered=False)
+            return
+
+    def _emit_redundant_duplicates(self) -> None:
+        if self._redundant_duplicate_indices:
+            self.selectStructuresSignal.emit(list(self._redundant_duplicate_indices))
+
+    def _emit_all_duplicates(self) -> None:
+        if self._all_duplicate_indices:
+            self.selectStructuresSignal.emit(list(self._all_duplicate_indices))
 
     def _on_page_tab_changed(self, index: int) -> None:
         if 0 <= index < len(self._VIEW_KEYS) and hasattr(self, "view_picker"):
             key = self._VIEW_KEYS[index]
             if self.view_picker.currentRouteKey() != key:
                 self.view_picker.setCurrentItem(key)
-        if index == 0 and hasattr(self, "cooccurrence_table") and self.cooccurrence_table.columnCount() > 0:
-            QTimer.singleShot(0, self._resize_overview_matrix)
+        if index == 0:
+            if hasattr(self, "cooccurrence_table") and self.cooccurrence_table.columnCount() > 0:
+                QTimer.singleShot(0, self._resize_overview_matrix)
+            if hasattr(self, "pair_rmin_table") and self.pair_rmin_table.columnCount() > 0:
+                QTimer.singleShot(0, lambda: resize_pair_rmin_table(self))
 
     def _jump_to_issues(self, filter_key: str) -> None:
         self._set_issue_filter(filter_key)
@@ -234,199 +281,53 @@ class TrainingSetAuditWidget(QWidget):
         )
         self._jump_to_issues("blocker" if has_blocker else "all")
 
-    def _set_overview_left_mode(self, mode: str) -> None:
-        if not hasattr(self, "overview_left_stack"):
-            return
-        if mode == "cooccurrence":
-            self.overview_left_stack.setCurrentWidget(self.cooccurrence_panel)
-            QTimer.singleShot(0, self._resize_overview_matrix)
-        else:
-            self.overview_left_stack.setCurrentWidget(self.phase_space_panel)
+    def _select_coverage_tab(self, key: str, *, user_triggered: bool = False) -> None:
+        select_coverage_tab(self, key, user_triggered=user_triggered)
 
-    def _toggle_ternary_composition_view(self) -> None:
-        self._refresh_composition_map(refresh_table=False)
+    def _on_pair_rmin_cell_clicked(self, row: int, column: int) -> None:
+        on_pair_rmin_cell_clicked(self, row, column)
 
-    def _has_phase_space_data(self) -> bool:
-        telemetry = getattr(self._result, "physics_telemetry", None) if self._result is not None else None
-        if telemetry is None or not telemetry.indices:
-            return False
-        has_e = any(v is not None for v in telemetry.energy_per_atom)
-        has_v = any(v is not None for v in telemetry.volume_per_atom)
-        has_f = any(v is not None for v in telemetry.max_force)
-        has_m = any(v is not None for v in telemetry.mean_moment)
-        return (has_e and has_v) or (has_e and has_f) or (has_e and has_m) or (has_v and has_m)
+    def _emit_pair_rmin_closest_frame(self) -> None:
+        if self._selected_pair_rmin_frame is not None:
+            self.selectStructuresSignal.emit([int(self._selected_pair_rmin_frame)])
 
-    def _build_scatter_plot(
-        self,
-        mode: str,
-        color_by: str,
-        *,
-        y_log: bool = False,
-    ) -> dict[str, Any] | None:
-        telemetry = getattr(self._result, "physics_telemetry", None) if self._result is not None else None
-        if telemetry is None or not telemetry.indices:
-            return None
-        spec_map = {
-            "ev": (
-                telemetry.volume_per_atom,
-                telemetry.energy_per_atom,
-                self.tr("Energy–Volume phase space"),
-                self.tr("Volume per atom (Å³/atom)"),
-                self.tr("Energy per atom (eV/atom)"),
-            ),
-            "ef": (
-                telemetry.energy_per_atom,
-                telemetry.max_force,
-                self.tr("Energy–Force distribution"),
-                self.tr("Energy per atom (eV/atom)"),
-                self.tr("Maximum force (eV/Å)"),
-            ),
-            "em": (
-                telemetry.energy_per_atom,
-                telemetry.mean_moment,
-                self.tr("Energy–Moment distribution"),
-                self.tr("Energy per atom (eV/atom)"),
-                self.tr("Mean |m| (μB/atom)"),
-            ),
-            "vm": (
-                telemetry.volume_per_atom,
-                telemetry.mean_moment,
-                self.tr("Volume–Moment distribution"),
-                self.tr("Volume per atom (Å³/atom)"),
-                self.tr("Mean |m| (μB/atom)"),
-            ),
-        }
-        if mode not in spec_map:
-            return None
-        xs_raw, ys_raw, title, x_label, y_label = spec_map[mode]
-        raw_labels = (
-            telemetry.formulas if color_by == "formula" else telemetry.config_types
-        )
-        unlabeled_text = self.tr("(Unlabeled)")
-        grouped: dict[str, tuple[str, list[float], list[float], list[int]]] = {}
-        for idx, xv, yv, raw_lbl in zip(telemetry.indices, xs_raw, ys_raw, raw_labels):
-            if xv is None or yv is None:
-                continue
-            xf, yf = float(xv), float(yv)
-            if not (np.isfinite(xf) and np.isfinite(yf)):
-                continue
-            gid = str(raw_lbl or "").strip() or "__unlabeled__"
-            disp = unlabeled_text if gid == "__unlabeled__" else gid
-            if gid not in grouped:
-                grouped[gid] = (disp, [], [], [])
-            grouped[gid][1].append(xf)
-            grouped[gid][2].append(yf)
-            grouped[gid][3].append(int(idx))
-        if not grouped:
-            return None
-        sorted_groups = sorted(grouped.items(), key=lambda kv: (-len(kv[1][1]), kv[0]))
-        groups_payload = tuple(
-            {
-                "id": gid,
-                "label": disp,
-                "color": SCATTER_PALETTE[i % len(SCATTER_PALETTE)],
-                "x": xs,
-                "y": ys,
-                "indices": idxs,
-            }
-            for i, (gid, (disp, xs, ys, idxs)) in enumerate(sorted_groups)
-        )
-        return {
-            "kind": "scatter_2d",
-            "id": f"overview:scatter:{mode}:{color_by}",
-            "title": title,
-            "x_label": x_label,
-            "y_label": y_label,
-            "y_log": bool(y_log and mode == "ef"),
-            "groups": groups_payload,
-        }
-
-    def _populate_phase_space_controls(self) -> None:
-        if not hasattr(self, "phase_space_mode_selector"):
-            return
-        telemetry = getattr(self._result, "physics_telemetry", None) if self._result is not None else None
-        self.phase_space_mode_selector.blockSignals(True)
-        self.phase_space_mode_selector.clear()
-        if telemetry is not None and telemetry.indices:
-            has_e = any(v is not None for v in telemetry.energy_per_atom)
-            has_v = any(v is not None for v in telemetry.volume_per_atom)
-            has_f = any(v is not None for v in telemetry.max_force)
-            has_m = any(v is not None for v in telemetry.mean_moment)
-            if has_e and has_v:
-                self.phase_space_mode_selector.addItem(self.tr("Energy – Volume (E–V)"), userData="ev")
-            if has_e and has_f:
-                self.phase_space_mode_selector.addItem(self.tr("Energy – Max force (E–|F|)"), userData="ef")
-            if has_e and has_m:
-                self.phase_space_mode_selector.addItem(self.tr("Energy – Moment (E–|m|)"), userData="em")
-            if has_v and has_m:
-                self.phase_space_mode_selector.addItem(self.tr("Volume – Moment (V–|m|)"), userData="vm")
-        self.phase_space_mode_selector.setCurrentIndex(0 if self.phase_space_mode_selector.count() else -1)
-        self.phase_space_mode_selector.blockSignals(False)
-        self._fit_combo_to_contents(self.phase_space_mode_selector, 156)
-
-        inventory = self._inventory()
-        has_multi_comp = inventory is not None and len(inventory.composition_points) >= 2
-        has_cfg = inventory is not None and bool(inventory.config_types)
-        preferred_color = "formula" if (has_multi_comp or not has_cfg) else "config_type"
-        c_idx = self.phase_space_color_selector.findData(preferred_color)
-        self.phase_space_color_selector.blockSignals(True)
-        if c_idx >= 0:
-            self.phase_space_color_selector.setCurrentIndex(c_idx)
-        self.phase_space_color_selector.blockSignals(False)
-        self._fit_combo_to_contents(self.phase_space_color_selector, 120)
-        self._refresh_phase_space_chart()
-
-    def _refresh_phase_space_chart(self, _index: int = -1) -> None:
-        if not hasattr(self, "phase_space_chart"):
-            return
-        mode = str(self.phase_space_mode_selector.currentData() or "")
-        color_by = str(self.phase_space_color_selector.currentData() or "config_type")
-        self.phase_space_log_check.setVisible(mode == "ef")
-        y_log = bool(self.phase_space_log_check.isChecked()) if mode == "ef" else False
-        plot = self._build_scatter_plot(mode, color_by, y_log=y_log) if mode else None
-        self._selected_phase_space_indices = []
-        self.phase_space_selection_label.clear()
-        self.phase_space_show_button.setEnabled(False)
-        self._set_fitted_button_text(
-            self.phase_space_show_button, self.tr("Show selected structures")
-        )
-        if plot is not None:
-            self.phase_space_chart.set_plot(plot)
-        else:
-            self.phase_space_chart.clear()
-
-    def _on_phase_space_selected(self, structure_indices: list[int]) -> None:
-        self._selected_phase_space_indices = [int(i) for i in structure_indices]
-        count = len(self._selected_phase_space_indices)
-        self.phase_space_selection_label.setText(
+    def _on_pair_rmin_chart_selected(self, structure_indices: list[int]) -> None:
+        self._selected_pair_rmin_chart_indices = [int(i) for i in structure_indices]
+        count = len(self._selected_pair_rmin_chart_indices)
+        self.pair_rmin_chart_selection_label.setText(
             self.tr("Selected: {count:,} frames").format(count=count) if count else ""
         )
         self._set_fitted_button_text(
-            self.phase_space_show_button,
+            self.pair_rmin_chart_show_button,
             self.tr("Show {count:,} structures").format(count=count)
             if count
             else self.tr("Show selected structures"),
         )
-        self.phase_space_show_button.setEnabled(count > 0)
+        self.pair_rmin_chart_show_button.setEnabled(count > 0)
 
-    def _emit_phase_space_structures(self) -> None:
-        if self._selected_phase_space_indices:
-            self.selectStructuresSignal.emit(list(self._selected_phase_space_indices))
+    def _emit_pair_rmin_chart_structures(self) -> None:
+        if self._selected_pair_rmin_chart_indices:
+            self.selectStructuresSignal.emit(list(self._selected_pair_rmin_chart_indices))
+
+    def _toggle_ternary_composition_view(self) -> None:
+        self._refresh_composition_map(refresh_table=False)
 
     def _clear_profile_selection(self) -> None:
         if hasattr(self, "config_overview_table"):
             self.config_overview_table.clearSelection()
-        if hasattr(self, "phase_space_chart"):
-            self.phase_space_chart.set_highlight_group("")
-        if hasattr(self, "overview_snapshot_chart"):
-            self.overview_snapshot_chart.set_highlight_group("")
         if hasattr(self, "clear_profile_highlight_button"):
             self.clear_profile_highlight_button.hide()
 
-    def _set_config_overview_mode(self, mode: str) -> None:
+    def _set_config_overview_mode(
+        self, mode: str, *, user_triggered: bool = True
+    ) -> None:
         self._config_overview_mode = (
-            mode if mode in {"config_type", "formula", "atom_count"} else "config_type"
+            mode
+            if mode in {"config_type", "formula", "atom_count", "phase", "formula_phase", "magnetic"}
+            else "config_type"
         )
+        if user_triggered:
+            self._config_mode_user_selected = True
         if hasattr(self, "config_mode_buttons"):
             for key, btn in self.config_mode_buttons.items():
                 btn.blockSignals(True)
@@ -435,212 +336,7 @@ class TrainingSetAuditWidget(QWidget):
         self._populate_config_overview_table()
 
     def _populate_config_overview_table(self) -> None:
-        if not hasattr(self, "config_overview_table"):
-            return
-        inventory = self._inventory()
-        telemetry = getattr(self._result, "physics_telemetry", None) if self._result is not None else None
-        table = self.config_overview_table
-        self._selected_config_indices = []
-        self.view_config_group_button.setEnabled(False)
-        self.config_selection_label.clear()
-        if hasattr(self, "clear_profile_highlight_button"):
-            self.clear_profile_highlight_button.hide()
-        if hasattr(self, "phase_space_chart"):
-            self.phase_space_chart.set_highlight_group("")
-        if hasattr(self, "overview_snapshot_chart"):
-            self.overview_snapshot_chart.set_highlight_group("")
-        if inventory is None or inventory.structure_count <= 0:
-            table.setRowCount(0)
-            self.config_filter_edit.hide()
-            self.config_overview_summary_label.setText("")
-            return
-
-        total = inventory.structure_count
-        mode = self._config_overview_mode
-        # Index per-structure telemetry by source index for fast physical range summaries
-        tel_by_idx: dict[
-            int, tuple[int, float | None, float | None, float | None, float | None, float | None]
-        ] = {}
-        if telemetry is not None:
-            moments = telemetry.mean_moment or (None,) * len(telemetry.indices)
-            mforces = telemetry.max_mforce or (None,) * len(telemetry.indices)
-            for sid, na, va, ea, fa, ma, mfa in zip(
-                telemetry.indices,
-                telemetry.num_atoms,
-                telemetry.volume_per_atom,
-                telemetry.energy_per_atom,
-                telemetry.max_force,
-                moments,
-                mforces,
-            ):
-                tel_by_idx[int(sid)] = (int(na), va, ea, fa, ma, mfa)
-
-        def _range_text(vals: list[float], *, prefix_max_med: bool = False) -> str:
-            if not vals:
-                return "—"
-            arr = np.asarray(vals, dtype=np.float64)
-            arr = arr[np.isfinite(arr)]
-            if arr.size == 0:
-                return "—"
-            if prefix_max_med:
-                mx = float(np.max(arr))
-                med = float(np.median(arr))
-                return self.tr("≤ {max:.3g} (med {med:.3g})").format(max=mx, med=med)
-            lo = float(np.min(arr))
-            hi = float(np.max(arr))
-            if abs(hi - lo) <= 1.0e-9:
-                return f"{lo:.4g}"
-            return f"{lo:.4g} ~ {hi:.4g}"
-
-        # Build rows: (group_id, display_label, count, indices)
-        rows: list[tuple[str, str, int, tuple[int, ...]]] = []
-        if mode == "config_type":
-            table.horizontalHeaderItem(0).setText(self.tr("Config_type"))
-            idx_by_name: dict[str, list[int]] = {}
-            for pt in inventory.composition_points:
-                for cname, idxs in pt.config_type_indices:
-                    idx_by_name.setdefault(cname, []).extend(int(i) for i in idxs)
-            for cname, cnt in inventory.config_types:
-                rows.append((cname, cname, int(cnt), tuple(sorted(set(idx_by_name.get(cname, ()))))))
-            if inventory.missing_config_type_count > 0:
-                rows.append(
-                    (
-                        "__unlabeled__",
-                        self.tr("(Unlabeled)"),
-                        int(inventory.missing_config_type_count),
-                        tuple(int(i) for i in inventory.missing_config_type_indices),
-                    )
-                )
-            summary = self.tr(
-                "{count} configuration groups with physical ranges. Double-click to inspect in Dataset Display."
-            ).format(count=len(rows))
-        elif mode == "formula":
-            table.horizontalHeaderItem(0).setText(self.tr("Formula"))
-            if telemetry is not None and telemetry.indices:
-                f_groups: dict[str, list[int]] = {}
-                for sid, form in zip(telemetry.indices, telemetry.formulas):
-                    f_groups.setdefault(form, []).append(int(sid))
-                for form, idxs in sorted(f_groups.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-                    rows.append((form, form, len(idxs), tuple(sorted(set(idxs)))))
-            else:
-                for pt in sorted(inventory.composition_points, key=lambda p: -p.structure_count):
-                    stoich = "".join(
-                        f"{el}{'' if int(c) == 1 else int(c)}"
-                        for el, c in zip(inventory.elements, pt.reduced_counts)
-                        if int(c) > 0
-                    ) or "—"
-                    rows.append((stoich, stoich, int(pt.structure_count), tuple(int(i) for i in pt.structure_indices)))
-            summary = self.tr(
-                "{count} chemical formulas with physical ranges. Double-click to inspect in Dataset Display."
-            ).format(count=len(rows))
-        else:
-            table.horizontalHeaderItem(0).setText(self.tr("Atoms per frame"))
-            idx_by_size = {
-                int(n): tuple(int(i) for i in idxs)
-                for n, idxs in inventory.atom_count_indices
-            }
-            for n_atoms, cnt in sorted(inventory.atom_counts, key=lambda kv: (-kv[1], kv[0])):
-                label = self.tr("{count} atoms").format(count=int(n_atoms))
-                rows.append((str(int(n_atoms)), label, int(cnt), idx_by_size.get(int(n_atoms), ())))
-            summary = self.tr(
-                "{count} supercell sizes across {total:,} structures."
-            ).format(count=len(inventory.atom_counts), total=total)
-
-        show_filter = mode in {"config_type", "formula"} and len(rows) > 8
-        self.config_filter_edit.setVisible(show_filter)
-        needle = self.config_filter_edit.text().strip().lower() if show_filter else ""
-        if needle:
-            rows = [r for r in rows if needle in r[1].lower()]
-
-        has_any_v = bool(telemetry is not None and any(v is not None for v in telemetry.volume_per_atom))
-        has_any_e = bool(telemetry is not None and any(v is not None for v in telemetry.energy_per_atom))
-        has_any_f = bool(telemetry is not None and any(v is not None for v in telemetry.max_force))
-        has_any_m = bool(telemetry is not None and any(v is not None for v in telemetry.mean_moment))
-        has_any_mf = bool(telemetry is not None and any(v is not None for v in telemetry.max_mforce))
-        table.setColumnHidden(3, mode == "atom_count" or not tel_by_idx)
-        table.setColumnHidden(4, not has_any_v)
-        table.setColumnHidden(5, not has_any_e)
-        table.setColumnHidden(6, not has_any_f)
-        table.setColumnHidden(7, not has_any_m)
-        table.setColumnHidden(8, not has_any_mf)
-
-        self.config_overview_summary_label.setText(summary)
-        table.blockSignals(True)
-        table.setUpdatesEnabled(False)
-        try:
-            table.clearContents()
-            table.setRowCount(len(rows))
-            for row_idx, (gid, label, cnt, indices) in enumerate(rows):
-                share = 0.0 if total <= 0 else cnt / total
-                name_item = QTableWidgetItem(label)
-                name_item.setData(Qt.ItemDataRole.UserRole, indices)
-                name_item.setData(Qt.ItemDataRole.UserRole + 1, gid)
-                name_item.setToolTip(f"{label} · {cnt:,} ({share:.1%})")
-                cnt_item = QTableWidgetItem(f"{cnt:,}")
-                cnt_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                share_item = QTableWidgetItem(f"{share:.1%}")
-                share_item.setData(Qt.ItemDataRole.UserRole, float(share))
-                share_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-
-                atoms_vals: list[int] = []
-                v_vals: list[float] = []
-                e_vals: list[float] = []
-                f_vals: list[float] = []
-                m_vals: list[float] = []
-                mf_vals: list[float] = []
-                for sid in indices:
-                    rec = tel_by_idx.get(sid)
-                    if rec is None:
-                        continue
-                    atoms_vals.append(rec[0])
-                    if rec[1] is not None:
-                        v_vals.append(float(rec[1]))
-                    if rec[2] is not None:
-                        e_vals.append(float(rec[2]))
-                    if rec[3] is not None:
-                        f_vals.append(float(rec[3]))
-                    if rec[4] is not None:
-                        m_vals.append(float(rec[4]))
-                    if rec[5] is not None:
-                        mf_vals.append(float(rec[5]))
-                if atoms_vals:
-                    lo_a, hi_a = min(atoms_vals), max(atoms_vals)
-                    atom_txt = f"{lo_a:,}" if lo_a == hi_a else f"{lo_a:,}–{hi_a:,}"
-                else:
-                    atom_txt = "—"
-                atom_item = QTableWidgetItem(atom_txt)
-                atom_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                v_item = QTableWidgetItem(_range_text(v_vals))
-                v_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                e_item = QTableWidgetItem(_range_text(e_vals))
-                e_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                f_item = QTableWidgetItem(_range_text(f_vals, prefix_max_med=True))
-                f_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                m_item = QTableWidgetItem(_range_text(m_vals))
-                m_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                mf_item = QTableWidgetItem(_range_text(mf_vals, prefix_max_med=True))
-                mf_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-
-                table.setItem(row_idx, 0, name_item)
-                table.setItem(row_idx, 1, cnt_item)
-                table.setItem(row_idx, 2, share_item)
-                table.setItem(row_idx, 3, atom_item)
-                table.setItem(row_idx, 4, v_item)
-                table.setItem(row_idx, 5, e_item)
-                table.setItem(row_idx, 6, f_item)
-                table.setItem(row_idx, 7, m_item)
-                table.setItem(row_idx, 8, mf_item)
-            table.clearSelection()
-        finally:
-            table.setUpdatesEnabled(True)
-            table.blockSignals(False)
-
-        # Adaptive exact table height (4 rows -> ~172px, ZERO giant blank gap!)
-        header_h = max(32, table.horizontalHeader().height())
-        row_h = table.verticalHeader().defaultSectionSize()
-        exact_h = min(260, max(86, header_h + len(rows) * row_h + 6))
-        table.setMinimumHeight(exact_h)
-        table.setMaximumHeight(exact_h)
+        populate_config_overview_table(self)
 
     def _on_config_overview_selected(self) -> None:
         if not hasattr(self, "config_overview_table"):
@@ -662,34 +358,32 @@ class TrainingSetAuditWidget(QWidget):
         self._selected_config_indices = sorted(set(combined))
         count = len(self._selected_config_indices)
         self.view_config_group_button.setEnabled(count > 0)
+        if hasattr(self, "profile_send_make_button"):
+            self.profile_send_make_button.setEnabled(count > 0)
         self._set_fitted_button_text(
             self.view_config_group_button,
             self.tr("View {count:,} structures").format(count=count)
             if count
             else self.tr("View selected structures"),
         )
-        self.config_selection_label.setText(self.tr("Selected: {count:,} frames").format(count=count) if count else "")
+        self.config_selection_label.setText(
+            self.tr("Selected: {count:,} frames").format(count=count) if count else ""
+        )
         if hasattr(self, "open_phase_space_button"):
-            if single_gid and count > 0:
-                self.open_phase_space_button.setText(self.tr("Highlight in Phase Space ({count:,}) →").format(count=count))
-                self.open_phase_space_button.setToolTip(self.tr("Open Show NEP Phase Space highlighting '{group}' ({count:,} frames).").format(group=single_gid, count=count))
+            if single_gid and count > 0 and self._config_overview_mode in {"config_type", "formula", "atom_count"}:
+                self.open_phase_space_button.setText(
+                    self.tr("Highlight in Phase Space ({count:,}) →").format(count=count)
+                )
+                self.open_phase_space_button.setToolTip(
+                    self.tr("Open Show NEP Phase Space highlighting '{group}' ({count:,} frames).").format(
+                        group=single_gid, count=count
+                    )
+                )
             else:
                 self.open_phase_space_button.setText(self.tr("Explore in Phase Space →"))
                 self.open_phase_space_button.setToolTip("")
-        # Linked spotlighting on the 2D scatter plots above!
-        can_spotlight = bool(single_gid) and self._config_overview_mode in {"config_type", "formula"}
-        if can_spotlight and hasattr(self, "phase_space_color_selector"):
-            if str(self.phase_space_color_selector.currentData() or "") != self._config_overview_mode:
-                c_idx = self.phase_space_color_selector.findData(self._config_overview_mode)
-                if c_idx >= 0:
-                    self.phase_space_color_selector.setCurrentIndex(c_idx)
-        hl_id = single_gid if (can_spotlight and hasattr(self, "phase_space_panel") and not self.phase_space_panel.isHidden()) else ""
-        if hasattr(self, "phase_space_chart"):
-            self.phase_space_chart.set_highlight_group(hl_id)
-        if hasattr(self, "overview_snapshot_chart"):
-            self.overview_snapshot_chart.set_highlight_group(hl_id)
         if hasattr(self, "clear_profile_highlight_button"):
-            self.clear_profile_highlight_button.setVisible(bool(hl_id))
+            self.clear_profile_highlight_button.setVisible(count > 0)
 
     def selected_phase_space_group(self) -> tuple[str, str]:
         """Return ``(color_by, group_id)`` when one group row is selected in the profile table."""
@@ -706,114 +400,24 @@ class TrainingSetAuditWidget(QWidget):
         if self._selected_config_indices:
             self.selectStructuresSignal.emit(list(self._selected_config_indices))
 
-    def _populate_overview_snapshots(self) -> None:
-        if not hasattr(self, "snapshot_selector"):
+    def _emit_config_group_to_make_dataset(self) -> None:
+        if not self._selected_config_indices:
             return
-        previous_id = self.snapshot_selector.currentData()
-        entries: list[tuple[str, str, str, dict[str, Any]]] = []
-        for plot_id, label in (
-            ("label_ranges:max_force", self.tr("Maximum force distribution")),
-            ("label_ranges:energy_per_atom", self.tr("Energy per atom distribution")),
-            ("label_ranges:virial_norm", self.tr("Virial norm distribution")),
-        ):
-            raw = self._plot_by_id(plot_id)
-            if raw is not None:
-                entries.append((plot_id, "label_ranges", label, self._localized_plot(raw)))
-        phase_plots = self._phase_evidence_plots()
-        if phase_plots:
-            entries.append(
-                (
-                    str(phase_plots[0].get("id", "phase_evidence:structure_labels")),
-                    "phase_evidence",
-                    self.tr("Crystal phase breakdown"),
-                    phase_plots[0],
-                )
-            )
-        mag_plots = self._magnetic_evidence_plots()
-        if mag_plots:
-            overall_mag = next(
-                (p for p in mag_plots if p.get("id") == "magnetic_evidence:overall"),
-                mag_plots[0],
-            )
-            entries.append(
-                (
-                    str(overall_mag.get("id", "magnetic_evidence:overall")),
-                    "magnetic_evidence",
-                    self.tr("Magnetic order breakdown"),
-                    overall_mag,
-                )
-            )
-
-        self._snapshot_plots = [(pid, dim_id, payload) for pid, dim_id, _lbl, payload in entries]
-        self.snapshot_selector.blockSignals(True)
-        self.snapshot_selector.clear()
-        for pid, _dim_id, lbl, _payload in entries:
-            self.snapshot_selector.addItem(lbl, userData=pid)
-        target = self.snapshot_selector.findData(previous_id)
-        self.snapshot_selector.setCurrentIndex(target if target >= 0 else (0 if entries else -1))
-        self.snapshot_selector.blockSignals(False)
-        self._fit_combo_to_contents(self.snapshot_selector, 165)
-        self._show_selected_snapshot_plot()
-
-    def _show_selected_snapshot_plot(self, index: int = -1) -> None:
-        if not hasattr(self, "overview_snapshot_chart"):
-            return
-        if index < 0:
-            index = self.snapshot_selector.currentIndex()
-        self._selected_snapshot_indices = []
-        self.snapshot_selection_label.clear()
-        self.snapshot_show_button.setEnabled(False)
-        self._set_fitted_button_text(
-            self.snapshot_show_button, self.tr("Show selected structures")
+        selected_rows = sorted(
+            {idx.row() for idx in self.config_overview_table.selectionModel().selectedRows()}
         )
-        if 0 <= index < len(self._snapshot_plots):
-            _pid, _dim_id, payload = self._snapshot_plots[index]
-            if hasattr(self, "snapshot_log_check"):
-                self.snapshot_log_check.hide()
-            self.overview_snapshot_chart.set_plot(payload)
-            self.snapshot_hint_label.setText(
-                self.tr("Click any bar to select matching frames; switch above for force, virial, or crystal phases.")
-            )
-        else:
-            if hasattr(self, "snapshot_log_check"):
-                self.snapshot_log_check.hide()
-            self.overview_snapshot_chart.clear()
-            self.snapshot_hint_label.setText(
-                self.tr("No label or phase distribution is available yet.")
-            )
-
-    def _on_snapshot_group_selected(self, structure_indices: list[int]) -> None:
-        self._selected_snapshot_indices = [int(i) for i in structure_indices]
-        count = len(self._selected_snapshot_indices)
-        self.snapshot_selection_label.setText(
-            self.tr("Selected: {count:,} frames").format(count=count) if count else ""
+        labels = [
+            self.config_overview_table.item(r, 0).text()
+            for r in selected_rows
+            if self.config_overview_table.item(r, 0) is not None
+        ]
+        source_label = ", ".join(labels[:3])
+        if len(labels) > 3:
+            source_label += f" +{len(labels) - 3}"
+        self.sendToMakeDatasetSignal.emit(
+            list(self._selected_config_indices),
+            source_label or self.tr("Grouped physics profile"),
         )
-        self._set_fitted_button_text(
-            self.snapshot_show_button,
-            self.tr("Show {count:,} structures").format(count=count)
-            if count
-            else self.tr("Show selected structures"),
-        )
-        self.snapshot_show_button.setEnabled(count > 0)
-
-    def _emit_snapshot_structures(self) -> None:
-        if self._selected_snapshot_indices:
-            self.selectStructuresSignal.emit(list(self._selected_snapshot_indices))
-
-    def _open_snapshot_in_evidence(self) -> None:
-        idx = self.snapshot_selector.currentIndex()
-        if 0 <= idx < len(self._snapshot_plots):
-            pid, dim_id, _payload = self._snapshot_plots[idx]
-            for row in range(self.dimension_list.count()):
-                if self.dimension_list.item(row).data(Qt.ItemDataRole.UserRole) == dim_id:
-                    self.dimension_list.setCurrentRow(row)
-                    break
-            for p_idx, plot in enumerate(self._active_plots):
-                if str(plot.get("id", "")) == pid:
-                    self.plot_selector.setCurrentIndex(p_idx)
-                    self._show_selected_plot(p_idx)
-                    break
-        self._select_main_view("evidence")
 
     def _set_issue_filter(self, filter_key: str) -> None:
         self._issue_filter = filter_key if filter_key in {"all", "blocker", "review", "gap", "ignored"} else "all"
@@ -889,6 +493,7 @@ class TrainingSetAuditWidget(QWidget):
         if hasattr(self, "review_chart"):
             self.review_chart.clear()
             self.review_chart.hide()
+        clear_review_evidence_details(self)
         if hasattr(self, "review_spacer"):
             self.review_spacer.show()
         if hasattr(self, "sro_evidence_table"):
@@ -939,32 +544,43 @@ class TrainingSetAuditWidget(QWidget):
         self._selected_overview_cell = None
         self._selected_overview_mode = ""
         self._selected_overview_indices = []
+        self._active_coverage_tab = ""
+        self._coverage_tab_user_selected = False
+        self._pair_rmin_records = {}
+        self._selected_pair_rmin_frame = None
+        self._selected_pair_rmin_chart_indices = []
         self._config_overview_mode = "config_type"
+        self._config_mode_user_selected = False
         self._selected_config_indices = []
-        self._snapshot_plots = []
-        self._selected_snapshot_indices = []
+        self._all_duplicate_indices = []
+        self._redundant_duplicate_indices = []
+        if hasattr(self, "duplicate_summary_bar"):
+            self.duplicate_summary_bar.hide()
+        self._invalidate_evidence_caches()
         self.cooccurrence_table.setRowCount(0)
         self.cooccurrence_table.setColumnCount(0)
         self.element_sets_table.setRowCount(0)
         self.element_sets_summary_label.clear()
+        if hasattr(self, "pair_rmin_table"):
+            self.pair_rmin_table.setRowCount(0)
+            self.pair_rmin_table.setColumnCount(0)
+            self.pair_rmin_chart.clear()
+            self.pair_rmin_inspect_button.setEnabled(False)
+            self.pair_rmin_chart_show_button.setEnabled(False)
+            self.pair_rmin_chart_selection_label.clear()
         if hasattr(self, "config_overview_table"):
             self.config_overview_table.setRowCount(0)
             self.config_filter_edit.clear()
             self.config_filter_edit.hide()
             self.config_selection_label.clear()
             self.view_config_group_button.setEnabled(False)
-        if hasattr(self, "overview_snapshot_chart"):
-            self.overview_snapshot_chart.clear()
-            self.snapshot_selector.clear()
-            self.snapshot_selection_label.clear()
-            self.snapshot_show_button.setEnabled(False)
-            self.snapshot_evidence_button.hide()
-        if hasattr(self, "phase_space_chart"):
-            self._selected_phase_space_indices = []
-            self.phase_space_chart.clear()
-            self.phase_space_mode_selector.clear()
-            self.phase_space_selection_label.clear()
-            self.phase_space_show_button.setEnabled(False)
+            if hasattr(self, "profile_send_make_button"):
+                self.profile_send_make_button.setEnabled(False)
+            if hasattr(self, "config_model_badge"):
+                self.config_model_badge.hide()
+            if hasattr(self, "config_sort_error_button"):
+                self.config_sort_error_button.setChecked(False)
+                self.config_sort_error_button.hide()
         self.pair_coverage_label.setText("—")
         if hasattr(self, "element_pure_summary_label"):
             self.element_pure_summary_label.clear()
@@ -1008,10 +624,17 @@ class TrainingSetAuditWidget(QWidget):
     def set_loading(self, dataset_id: str) -> None:
         """Show a quiet progress state while the audit runs off the UI thread."""
         self._set_empty_state()
+        short_name = Path(str(dataset_id)).name or str(dataset_id)
         self.no_dataset_state.setText(
-            self.tr("Analyzing {dataset}...").format(dataset=dataset_id)
+            self.tr("Analyzing {dataset}...").format(dataset=short_name)
         )
-        self.no_dataset_hint.setText(self.tr("Please wait while the checks run."))
+        self.no_dataset_state.setToolTip(str(dataset_id))
+        if short_name != str(dataset_id):
+            self.no_dataset_hint.setText(
+                f"{dataset_id}\n{self.tr('Please wait while the checks run.')}"
+            )
+        else:
+            self.no_dataset_hint.setText(self.tr("Please wait while the checks run."))
         self._reserve_no_dataset_hint_height()
         self.no_dataset_action_button.hide()
 
@@ -1060,27 +683,32 @@ class TrainingSetAuditWidget(QWidget):
         apply_selection_callback=None,
     ) -> None:
         """Attach the current ResultData to the embedded distribution explorer."""
-        self._result_data = data
-        self.distribution_explorer.set_context(
-            data=data,
-            run_analysis_callback=run_analysis_callback,
-            apply_selection_callback=apply_selection_callback,
+        same_data = (
+            data is not None
+            and self._result_data is data
+            and getattr(self.distribution_explorer, "_data", None) is data
+            and self.distribution_explorer.fieldCombo.count() > 0
         )
+        self._result_data = data
+        if same_data:
+            self.distribution_explorer._run_analysis_callback = run_analysis_callback
+            self.distribution_explorer._apply_selection_callback = apply_selection_callback
+        else:
+            self.distribution_explorer.set_context(
+                data=data,
+                run_analysis_callback=run_analysis_callback,
+                apply_selection_callback=apply_selection_callback,
+            )
         if self._result is not None:
             self._update_model_scope_summary()
             self._sync_distribution_dimension_item()
+            sync_coverage_pills(self)
 
     def show_distribution_explorer(self) -> None:
-        """Switch to View 2 (Physical evidence) and activate the numeric-field explorer."""
-        self._select_main_view("evidence")
+        """Switch to Tab 0 (Overview & coverage) and activate the numeric-field explorer pill."""
+        self._select_main_view("overview")
         self._sync_distribution_dimension_item()
-        for row in range(self.dimension_list.count()):
-            item = self.dimension_list.item(row)
-            if item.data(Qt.ItemDataRole.UserRole) == "distribution_explorer":
-                self.dimension_list.setCurrentRow(row)
-                break
-        if hasattr(self, "evidence_stack"):
-            self.evidence_stack.setCurrentWidget(self.distribution_tab)
+        self._select_coverage_tab("distribution", user_triggered=True)
 
     def _inventory(self) -> DatasetInventory | None:
         if self._result is None:
@@ -1214,32 +842,22 @@ class TrainingSetAuditWidget(QWidget):
         )
         evidence_complete = phase_ready and (magnetic_ready or no_spin) and chemical_sro_complete
         evidence_partial = phase_ready or magnetic_ready or chemical_sro_present
-        self.composition_evidence_button.setVisible(not evidence_complete)
-        self._set_fitted_button_text(
-            self.composition_evidence_button,
-            self.tr("Analyze remaining")
-            if evidence_partial
-            else self.tr("Analyze phases & spin"),
-        )
-        if hasattr(self, "snapshot_evidence_button"):
-            self.snapshot_evidence_button.setVisible(not evidence_complete)
-            self.snapshot_evidence_button.setEnabled(not evidence_complete)
-            if not evidence_complete:
-                self._set_fitted_button_text(
-                    self.snapshot_evidence_button,
-                    self.tr("Analyze remaining")
-                    if evidence_partial
-                    else self.tr("Analyze phases & spin"),
-                )
+        self.composition_evidence_button.setVisible(False)
         self.analyze_structure_evidence_button.setVisible(not evidence_complete)
         self.analyze_structure_evidence_button.setEnabled(not evidence_complete)
         if not evidence_complete:
-            self._set_fitted_button_text(
-                self.analyze_structure_evidence_button,
+            btn_text = (
                 self.tr("Analyze remaining")
                 if evidence_partial
-                else self.tr("Analyze phases & spin"),
+                else self.tr("Analyze phases & spin")
             )
+            self._set_fitted_button_text(
+                self.analyze_structure_evidence_button,
+                btn_text,
+            )
+            if hasattr(self, "evidence_prompt_button"):
+                self._set_fitted_button_text(self.evidence_prompt_button, btn_text)
+                self.evidence_prompt_button.setEnabled(True)
 
     def _request_composition_structure_evidence(self) -> None:
         self._requested_composition_view = "structural"
@@ -1397,18 +1015,11 @@ class TrainingSetAuditWidget(QWidget):
             self.analyze_structure_evidence_button,
             self.tr("Analyzing evidence..."),
         )
-        self.composition_evidence_button.show()
-        self.composition_evidence_button.setEnabled(False)
-        self._set_fitted_button_text(
-            self.composition_evidence_button,
-            self.tr("Analyzing phases and magnetic order..."),
-        )
-        if hasattr(self, "snapshot_evidence_button"):
-            self.snapshot_evidence_button.show()
-            self.snapshot_evidence_button.setEnabled(False)
+        if hasattr(self, "evidence_prompt_button"):
+            self.evidence_prompt_button.setEnabled(False)
             self._set_fitted_button_text(
-                self.snapshot_evidence_button,
-                self.tr("Analyzing..."),
+                self.evidence_prompt_button,
+                self.tr("Analyzing evidence..."),
             )
         self.export_report_button.setEnabled(False)
         self.export_report_button.setToolTip(
@@ -1479,6 +1090,7 @@ class TrainingSetAuditWidget(QWidget):
         else:
             status = self._phase_evidence_status_text()
         self.analysis_status_label.setText(status)
+        self._invalidate_evidence_caches()
         self._update_summary()
         self._populate_inventory_views()
         self.composition_evidence_button.setEnabled(True)
@@ -1492,6 +1104,7 @@ class TrainingSetAuditWidget(QWidget):
         self._sync_phase_dimension_item()
         self._sync_magnetic_dimension_item()
         self._sync_chemical_sro_dimension_item()
+        sync_coverage_pills(self)
         if prev_from_chart and prev_indices:
             self._on_composition_group_selected(list(prev_indices))
         elif selected_key is not None:
@@ -1526,19 +1139,12 @@ class TrainingSetAuditWidget(QWidget):
             self.analyze_structure_evidence_button,
             self.tr("Retry evidence"),
         )
-        self.composition_evidence_button.show()
-        self.composition_evidence_button.setEnabled(True)
-        if hasattr(self, "snapshot_evidence_button"):
-            self.snapshot_evidence_button.show()
-            self.snapshot_evidence_button.setEnabled(True)
+        if hasattr(self, "evidence_prompt_button"):
+            self.evidence_prompt_button.setEnabled(True)
             self._set_fitted_button_text(
-                self.snapshot_evidence_button,
+                self.evidence_prompt_button,
                 self.tr("Retry evidence"),
             )
-        self._set_fitted_button_text(
-            self.composition_evidence_button,
-            self.tr("Retry phases and magnetic order"),
-        )
         self.export_report_button.setEnabled(True)
         self.export_report_button.setToolTip("")
         self.analysis_status_label.setText(
@@ -1553,6 +1159,7 @@ class TrainingSetAuditWidget(QWidget):
         )
         self.composition_phase_summary_label.show()
         self._requested_composition_view = ""
+        self._invalidate_evidence_caches()
         self._update_summary()
         self._sync_phase_dimension_item()
         self._sync_magnetic_dimension_item()
@@ -1587,17 +1194,84 @@ class TrainingSetAuditWidget(QWidget):
         self._update_review_summary()
 
     def _on_review_chart_selected(self, structure_indices: list[int]) -> None:
+        topic = self._selected_topic()
         selected = [int(idx) for idx in structure_indices]
         if not selected:
-            topic = self._selected_topic()
             selected = list(topic.structure_indices) if topic is not None else []
+        if hasattr(self, "review_detail_table"):
+            self.review_detail_table.blockSignals(True)
+            self.review_detail_table.clearSelection()
+            self.review_detail_table.blockSignals(False)
         self._selected_review_indices = selected
         count = len(selected)
-        self._set_fitted_button_text(
-            self.send_button,
-            self.tr("Inspect {count} frames in Dataset Display").format(count=count),
-        )
+        apply_review_topic_cta_hierarchy(self, topic, count)
         self.send_button.setEnabled(bool(selected))
+        self._sync_review_reset_button(topic)
+
+    def _sync_review_reset_button(self, topic: _AuditTopic | None) -> None:
+        btn = getattr(self, "reset_review_selection_button", None)
+        if btn is None:
+            return
+        if topic is None or not topic.structure_indices:
+            btn.hide()
+            return
+        is_subset = (
+            bool(self._selected_review_indices)
+            and len(self._selected_review_indices) < len(topic.structure_indices)
+        )
+        btn.setText(
+            self.tr("Reset to all {count} frames").format(
+                count=len(topic.structure_indices)
+            )
+        )
+        btn.setVisible(is_subset)
+
+    def _on_review_detail_row_selected(self) -> None:
+        topic = self._selected_topic()
+        table = getattr(self, "review_detail_table", None)
+        if topic is None or table is None:
+            return
+        selected_rows = table.selectionModel().selectedRows()
+        if not selected_rows:
+            self._selected_review_indices = list(topic.structure_indices)
+        else:
+            row = selected_rows[0].row()
+            item = table.item(row, 0)
+            sids = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+            if isinstance(sids, (list, tuple)) and sids:
+                self._selected_review_indices = [int(i) for i in sids]
+            else:
+                self._selected_review_indices = list(topic.structure_indices)
+        apply_review_topic_cta_hierarchy(self, topic, len(self._selected_review_indices))
+        self.send_button.setEnabled(bool(self._selected_review_indices))
+        if hasattr(self, "send_to_make_dataset_button"):
+            self.send_to_make_dataset_button.setEnabled(bool(self._selected_review_indices))
+        self._sync_review_reset_button(topic)
+
+    def _on_review_detail_row_activated(self, row: int, _col: int) -> None:
+        table = getattr(self, "review_detail_table", None)
+        if table is None or row < 0:
+            return
+        item = table.item(row, 0)
+        sids = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        if isinstance(sids, (list, tuple)) and sids:
+            self._selected_review_indices = [int(i) for i in sids]
+            self.selectStructuresSignal.emit(list(self._selected_review_indices))
+
+    def _reset_review_detail_selection(self) -> None:
+        topic = self._selected_topic()
+        if hasattr(self, "review_detail_table"):
+            self.review_detail_table.blockSignals(True)
+            self.review_detail_table.clearSelection()
+            self.review_detail_table.blockSignals(False)
+        if topic is None:
+            return
+        self._selected_review_indices = list(topic.structure_indices)
+        apply_review_topic_cta_hierarchy(self, topic, len(self._selected_review_indices))
+        self.send_button.setEnabled(bool(self._selected_review_indices))
+        if hasattr(self, "send_to_make_dataset_button"):
+            self.send_to_make_dataset_button.setEnabled(bool(self._selected_review_indices))
+        self._sync_review_reset_button(topic)
 
     def _open_review_topic(self, index: int) -> None:
         self._set_issue_filter("all")
@@ -1670,12 +1344,19 @@ class TrainingSetAuditWidget(QWidget):
         self._selected_review_indices = []
         self._selected_composition_indices = []
         self._selected_composition_from_chart = False
+        self._active_coverage_tab = ""
+        self._coverage_tab_user_selected = False
         self._config_overview_mode = "config_type"
+        self._config_mode_user_selected = False
         if hasattr(self, "config_mode_buttons"):
             for key, btn in self.config_mode_buttons.items():
                 btn.blockSignals(True)
                 btn.setChecked(key == "config_type")
                 btn.blockSignals(False)
+        if hasattr(self, "config_sort_error_button"):
+            self.config_sort_error_button.blockSignals(True)
+            self.config_sort_error_button.setChecked(False)
+            self.config_sort_error_button.blockSignals(False)
         if hasattr(self, "config_filter_edit"):
             self.config_filter_edit.blockSignals(True)
             self.config_filter_edit.clear()
@@ -1744,6 +1425,7 @@ class TrainingSetAuditWidget(QWidget):
 
         stage_started = perf_counter()
         self._update_label_availability()
+        self._invalidate_evidence_caches()
         self._update_summary()
         self.slice_table.clearSelection()
         self.slice_table.setCurrentCell(-1, -1)
@@ -1805,9 +1487,14 @@ class TrainingSetAuditWidget(QWidget):
                 self.dimension_list.addItem(item)
         self._sync_distribution_dimension_item()
         self._sort_dimension_rail_items()
-        self.dimension_list.blockSignals(False)
         if self.dimension_list.count() > 0:
             self.dimension_list.setCurrentRow(0)
+        self.dimension_list.blockSignals(False)
+        sync_coverage_pills(self)
+        if self.dimension_list.count() > 0 and self._active_coverage_tab in {"profile", "comp", "pair"}:
+            dim0 = self._selected_dimension_id()
+            if dim0 != "distribution_explorer":
+                self._update_analysis(dim0)
         render_timings_ms["dimension_list"] = (
             perf_counter() - stage_started
         ) * 1000.0
@@ -2085,7 +1772,29 @@ class TrainingSetAuditWidget(QWidget):
 
     def _apply_dimension_filter(self, row: int) -> None:
         del row
-        self._update_analysis(self._selected_dimension_id())
+        dim_id = self._selected_dimension_id()
+        dim_to_pill = {
+            "phase_evidence": "phase",
+            "magnetic_evidence": "magnetic",
+            "chemical_sro_evidence": "sro",
+            "local_chemistry": "local",
+            "pair_contacts": "local",
+            "ward_residual": "ward",
+            "distribution_explorer": "distribution",
+        }
+        pill = dim_to_pill.get(dim_id)
+        if pill and hasattr(self, "coverage_pill_buttons"):
+            self._active_coverage_tab = pill
+            for k, btn in self.coverage_pill_buttons.items():
+                btn.blockSignals(True)
+                btn.setChecked(k == pill)
+                btn.blockSignals(False)
+        if hasattr(self, "coverage_stage_stack"):
+            if dim_id == "distribution_explorer" and hasattr(self, "distribution_tab"):
+                self.coverage_stage_stack.setCurrentWidget(self.distribution_tab)
+            elif hasattr(self, "analysis_panel"):
+                self.coverage_stage_stack.setCurrentWidget(self.analysis_panel)
+        self._update_analysis(dim_id)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -2093,18 +1802,44 @@ class TrainingSetAuditWidget(QWidget):
             self._update_responsive_columns(event.size().width())
         if hasattr(self, "cooccurrence_table"):
             QTimer.singleShot(0, self._resize_overview_matrix)
+        if hasattr(self, "pair_rmin_table"):
+            QTimer.singleShot(0, lambda: resize_pair_rmin_table(self))
 
     def _update_responsive_columns(self, width: int) -> None:
         self.slice_table.setColumnHidden(3, True)
         self.slice_table.setColumnHidden(2, width < 520)
+        if hasattr(self, "audit_header_layout"):
+            hdr_dir = (
+                QBoxLayout.Direction.LeftToRight
+                if width >= 760
+                else QBoxLayout.Direction.TopToBottom
+            )
+            if self.audit_header_layout.direction() != hdr_dir:
+                self.audit_header_layout.setDirection(hdr_dir)
+        if hasattr(self, "coverage_header_layout"):
+            cov_dir = (
+                QBoxLayout.Direction.LeftToRight
+                if width >= 920
+                else QBoxLayout.Direction.TopToBottom
+            )
+            if self.coverage_header_layout.direction() != cov_dir:
+                self.coverage_header_layout.setDirection(cov_dir)
         if hasattr(self, "overview_columns"):
             direction = (
                 QBoxLayout.Direction.LeftToRight
-                if width >= 960
+                if width >= 920
                 else QBoxLayout.Direction.TopToBottom
             )
             if self.overview_columns.direction() != direction:
                 self.overview_columns.setDirection(direction)
+        if hasattr(self, "pair_rmin_columns"):
+            pair_dir = (
+                QBoxLayout.Direction.LeftToRight
+                if width >= 880
+                else QBoxLayout.Direction.TopToBottom
+            )
+            if self.pair_rmin_columns.direction() != pair_dir:
+                self.pair_rmin_columns.setDirection(pair_dir)
 
     def _resize_overview_matrix(self) -> None:
         resize_overview_matrix(self)
@@ -2219,7 +1954,13 @@ class TrainingSetAuditWidget(QWidget):
         self._selected_chart_indices = []
         self.chart_selection_label.clear()
         self.chart_send_button.setEnabled(False)
-        show_ward = plot.get("id") == WARD_PLOT_ID and self._result is not None
+        show_ward = (
+            plot.get("id") in {WARD_PLOT_ID, "label_ranges:ward_r_vs_p"}
+            and self._result is not None
+            and "rows" in plot
+        )
+        if hasattr(self, "ward_kpi_strip"):
+            self.ward_kpi_strip.setVisible(show_ward)
         self.ward_summary_label.setVisible(show_ward)
         self.ward_table.setVisible(show_ward)
         if show_ward:
@@ -2229,7 +1970,11 @@ class TrainingSetAuditWidget(QWidget):
                 show_ward
                 or (
                     hasattr(self, "sro_evidence_panel")
-                    and self.sro_evidence_panel.isVisible()
+                    and not self.sro_evidence_panel.isHidden()
+                )
+                or (
+                    hasattr(self, "evidence_detail_panel")
+                    and not self.evidence_detail_panel.isHidden()
                 )
             )
 
@@ -2281,6 +2026,7 @@ class TrainingSetAuditWidget(QWidget):
         if hasattr(self, "review_chart"):
             self.review_chart.clear()
             self.review_chart.hide()
+        clear_review_evidence_details(self)
         if hasattr(self, "review_spacer"):
             self.review_spacer.show()
         if hasattr(self, "ignore_topic_button"):
@@ -2335,28 +2081,27 @@ class TrainingSetAuditWidget(QWidget):
         self.limit_label.setPlainText(topic.limit)
         self._selected_review_indices = list(topic.structure_indices)
         count = len(self._selected_review_indices)
-        self._set_fitted_button_text(
-            self.send_button,
-            self.tr("Inspect {count} frames in Dataset Display").format(count=count),
-        )
+        apply_review_topic_cta_hierarchy(self, topic, count)
         self.send_button.setEnabled(bool(topic.structure_indices))
         if hasattr(self, "send_to_make_dataset_button"):
             self.send_to_make_dataset_button.setEnabled(bool(topic.structure_indices))
         has_plot = bool(topic.plot_id)
         self.view_distribution_button.setVisible(has_plot)
         self.view_distribution_button.setEnabled(has_plot)
+        has_chart = False
         if hasattr(self, "review_chart"):
             inline_plot = self._build_inline_review_plot(topic)
             if inline_plot is not None and inline_plot.get("kind"):
                 self.review_chart.set_plot(inline_plot)
                 self.review_chart.show()
-                if hasattr(self, "review_spacer"):
-                    self.review_spacer.hide()
+                has_chart = True
             else:
                 self.review_chart.clear()
                 self.review_chart.hide()
-                if hasattr(self, "review_spacer"):
-                    self.review_spacer.show()
+        has_details = populate_review_evidence_details(self, topic)
+        self._sync_review_reset_button(topic)
+        if hasattr(self, "review_spacer"):
+            self.review_spacer.setVisible(not has_chart and not has_details)
         if hasattr(self, "ignore_topic_button"):
             state = self._review_states.get(self._review_state_key(topic), "pending")
             self.ignore_topic_button.setEnabled(True)
@@ -2386,20 +2131,46 @@ class TrainingSetAuditWidget(QWidget):
         topic = self._selected_topic()
         if topic is None or not topic.plot_id:
             return
+        self._select_main_view("overview")
         if topic.dimension_id == "composition" and ":" in topic.plot_id:
             element = topic.plot_id.split(":", 1)[1]
             el_idx = self.composition_element_selector.findData(element)
             if el_idx >= 0:
                 self.composition_element_selector.setCurrentIndex(el_idx)
-            self._select_main_view("overview")
+            self._select_coverage_tab("comp", user_triggered=True)
             return
-        target_row = 0
-        for row in range(self.dimension_list.count()):
-            item = self.dimension_list.item(row)
-            if item.data(Qt.ItemDataRole.UserRole) == topic.dimension_id:
-                target_row = row
-                break
-        self.dimension_list.setCurrentRow(target_row)
+        if topic.plot_id == "data_quality:pair_r_min_hist":
+            self._select_coverage_tab("pair", user_triggered=True)
+            return
+        pill_for_dim = {
+            "phase_evidence": "phase",
+            "magnetic_evidence": "magnetic",
+            "chemical_sro_evidence": "sro",
+            "local_chemistry": "local",
+            "pair_contacts": "local",
+        }
+        if topic.plot_id == WARD_PLOT_ID:
+            self._select_coverage_tab("ward", user_triggered=True)
+            return
+        if topic.dimension_id in pill_for_dim:
+            self._select_coverage_tab(pill_for_dim[topic.dimension_id], user_triggered=True)
+        else:
+            # Show directly in full-width analysis_panel inside Coverage Stage
+            if hasattr(self, "coverage_stage_stack") and hasattr(self, "analysis_panel"):
+                self.coverage_stage_stack.setCurrentWidget(self.analysis_panel)
+            target_row = next(
+                (
+                    row
+                    for row in range(self.dimension_list.count())
+                    if self.dimension_list.item(row).data(Qt.ItemDataRole.UserRole)
+                    == topic.dimension_id
+                ),
+                -1,
+            )
+            if target_row >= 0:
+                self.dimension_list.setCurrentRow(target_row)
+            else:
+                self._update_analysis(topic.dimension_id)
 
         if topic.dimension_id == "local_chemistry":
             plot = self._plot_by_id(topic.plot_id) or {}
@@ -2423,7 +2194,6 @@ class TrainingSetAuditWidget(QWidget):
         if target_plot >= 0:
             self.plot_selector.setCurrentIndex(target_plot)
             self._show_selected_plot(target_plot)
-        self._select_main_view("evidence")
 
     def _dimension_title(self, dimension_id: str) -> str:
         return dimension_title(self, dimension_id)
@@ -2469,6 +2239,12 @@ class TrainingSetAuditWidget(QWidget):
 
     def _on_magnetic_sro_row_selected(self) -> None:
         on_magnetic_sro_row_selected(self)
+
+    def _update_evidence_detail_panel(self, dimension_id: str) -> None:
+        update_evidence_detail_panel(self, dimension_id)
+
+    def _on_evidence_detail_row_selected(self) -> None:
+        on_evidence_detail_row_selected(self)
 
     def _sync_phase_dimension_item(self) -> None:
         sync_phase_dimension_item(self)

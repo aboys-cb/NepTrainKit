@@ -99,12 +99,14 @@ def _nice_float_ticks(
     return axis_min, axis_max, ticks
 
 
-def _format_float_tick(value: float) -> str:
+def _format_float_tick(value: float, *, span: float | None = None) -> str:
     if abs(value) < 1.0e-12:
         return "0"
     if abs(value) >= 1000 or abs(value) < 0.01:
         return f"{value:.3g}"
-    return f"{value:.4g}"
+    if span is not None and isfinite(span) and 0.5 <= span <= 20.0:
+        return f"{value:.1f}".rstrip("0").rstrip(".")
+    return f"{value:.3g}"
 _PHASE_COLORS = {
     "fcc": QColor("#159A9C"),
     "bcc": QColor("#3B6FB6"),
@@ -161,12 +163,15 @@ class AuditChartWidget(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._plot: dict[str, Any] | None = None
+        self._raw_plot: Mapping[str, Any] | None = None
+        self._normalized_plot_cache: dict[int, tuple[Mapping[str, Any], dict[str, Any]]] = {}
         self._bar_rects: list[tuple[QRectF, list[int] | None]] = []
         self._bar_tooltips: list[str] = []
         self._focused_bar_index = 0
         self._selected_bar_index: int | None = None
         self._hovered_bar_index: int | None = None
         self._export_rendering = False
+        self._hide_inline_title = False
         self._highlight_group_id = ""
         self._scatter_plot_rect = QRectF()
         self._scatter_bounds: tuple[float, float, float, float, bool] = (0.0, 1.0, 0.0, 1.0, False)
@@ -228,6 +233,13 @@ class AuditChartWidget(QWidget):
     def empty_state_text(self) -> str:
         return self.tr("No numeric distribution available")
 
+    def set_hide_inline_title(self, hidden: bool) -> None:
+        """Hide on-screen chart title when parent card already shows it (PNG export still draws it)."""
+        flag = bool(hidden)
+        if flag != self._hide_inline_title:
+            self._hide_inline_title = flag
+            self.update()
+
     def sizeHint(self) -> QSize:
         return QSize(640, 260)
 
@@ -241,7 +253,16 @@ class AuditChartWidget(QWidget):
 
     def set_plot(self, plot: Mapping[str, Any] | None) -> None:
         """Normalize and render one plot payload emitted by an audit dimension."""
-        self._plot = self._normalize_plot(plot)
+        cached = self._normalized_plot_cache.get(id(plot)) if isinstance(plot, Mapping) else None
+        if cached is not None and cached[0] is plot:
+            self._plot = cached[1]
+        else:
+            self._plot = self._normalize_plot(plot)
+            if self._plot is not None and isinstance(plot, Mapping):
+                if len(self._normalized_plot_cache) >= 32:
+                    self._normalized_plot_cache.clear()
+                self._normalized_plot_cache[id(plot)] = (plot, self._plot)
+        self._raw_plot = plot
         self._bar_rects = []
         self._bar_tooltips = []
         self._focused_bar_index = 0
@@ -256,6 +277,8 @@ class AuditChartWidget(QWidget):
     def clear(self) -> None:
         """Discard the current plot and render the empty state."""
         self._plot = None
+        self._raw_plot = None
+        self._normalized_plot_cache.clear()
         self._bar_rects = []
         self._bar_tooltips = []
         self._focused_bar_index = 0
@@ -834,6 +857,9 @@ class AuditChartWidget(QWidget):
         for group in values:
             if not isinstance(group, Sequence) or isinstance(group, (str, bytes)):
                 return None
+            if all(type(index) is int for index in group):
+                groups.append(list(group))
+                continue
             if any(isinstance(index, bool) or not isinstance(index, Integral) for index in group):
                 return None
             groups.append([int(index) for index in group])
@@ -904,6 +930,7 @@ class AuditChartWidget(QWidget):
             )
 
     def _draw_title(self, painter: QPainter) -> None:
+        hide_text = bool(getattr(self, "_hide_inline_title", False)) and not self._export_rendering
         title_font = QFont(painter.font())
         title_font.setPointSize(max(9, title_font.pointSize()))
         title_font.setWeight(QFont.Weight.DemiBold)
@@ -931,6 +958,8 @@ class AuditChartWidget(QWidget):
             right_reserved = int(width + 76)
             painter.setFont(title_font)
             painter.setPen(_TEXT)
+        if hide_text:
+            return
         title_text = str(self._plot["title"] or "")
         if title_text:
             fm = QFontMetrics(title_font)
@@ -942,7 +971,8 @@ class AuditChartWidget(QWidget):
             )
 
     def _draw_histogram(self, painter: QPainter) -> None:
-        chart = QRectF(56, 52, max(1, self.width() - 80), max(1, self.height() - 94))
+        top_pad = 34 if (getattr(self, "_hide_inline_title", False) and not self._export_rendering) else 52
+        chart = QRectF(56, top_pad, max(1, self.width() - 80), max(1, self.height() - top_pad - 42))
         counts = self._plot["counts"]
         raw_max = max(counts) if counts and max(counts) > 0 else 1.0
         axis_max, ticks = _nice_int_ticks(raw_max)
@@ -1007,29 +1037,45 @@ class AuditChartWidget(QWidget):
                 )
         else:
             edges = self._plot["bin_edges"]
-            step = max(1, ceil((len(edges) - 1) / max(1, self.width() // 98)))
-            for index, edge in enumerate(edges):
-                if index % step and index != len(edges) - 1:
-                    continue
-                x = chart.left() + chart.width() * index / (len(edges) - 1)
-                label = f"{edge:g}"
-                width = metrics.horizontalAdvance(label) + 6
+            n_edges = len(edges)
+            span = float(edges[-1]) - float(edges[0]) if n_edges >= 2 else None
+            step = max(1, ceil((n_edges - 1) / max(1, self.width() // 104)))
+            candidate_indices = [
+                idx for idx in range(n_edges) if idx % step == 0 or idx == n_edges - 1
+            ]
+            # Reserve space for the final right-edge tick so the penultimate tick never collides with it
+            placed: list[tuple[float, float, str]] = []
+            for idx in candidate_indices:
+                x = chart.left() + chart.width() * idx / max(1, n_edges - 1)
+                label = _format_float_tick(float(edges[idx]), span=span)
+                width = metrics.horizontalAdvance(label) + 8
                 left = min(max(chart.left() - 4, x - width / 2), self.width() - width - 8)
+                right = left + width
+                if placed and left < placed[-1][1] + 6:
+                    if idx == n_edges - 1:
+                        placed.pop()
+                    else:
+                        continue
+                placed.append((left, right, label))
+            for left, right, label in placed:
                 painter.drawText(
-                    QRectF(left, chart.bottom() + 4, width, 16),
+                    QRectF(left, chart.bottom() + 4, right - left, 16),
                     Qt.AlignmentFlag.AlignCenter,
                     label,
                 )
 
     def _draw_categorical_bars(self, painter: QPainter) -> None:
         left_margin = min(180.0, max(96.0, self.width() * 0.28))
-        chart = QRectF(left_margin, 48, max(1, self.width() - left_margin - 72), max(1, self.height() - 88))
+        top_pad = 30.0 if (getattr(self, "_hide_inline_title", False) and not self._export_rendering) else 48.0
         counts = self._plot["counts"]
+        avail_h = max(1.0, self.height() - top_pad - 40.0)
+        chart_h = min(avail_h, max(120.0, len(counts) * 42.0 + 12.0))
+        chart = QRectF(left_margin, top_pad, max(1, self.width() - left_margin - 72), chart_h)
         raw_max = max(counts) if counts and max(counts) > 0 else 1.0
         axis_max, ticks = _nice_int_ticks(raw_max)
         self._draw_grid(painter, chart, horizontal=False, axis_max=axis_max, ticks=ticks)
-        row_height = chart.height() / max(1, len(counts))
-        bar_height = max(10.0, min(28.0, row_height * 0.62))
+        row_height = min(40.0, chart.height() / max(1, len(counts)))
+        bar_height = max(10.0, min(22.0, row_height * 0.58))
         metrics = QFontMetrics(painter.font())
         for index, (label, count) in enumerate(zip(self._plot["labels"], counts)):
             y = chart.top() + index * row_height + (row_height - bar_height) / 2
@@ -1341,7 +1387,7 @@ class AuditChartWidget(QWidget):
         self._draw_axis_labels(painter, chart, y_label_above=True)
 
     def _draw_category_share_stacks(self, painter: QPainter) -> None:
-        legend_y = 30.0
+        legend_y = 10.0 if (getattr(self, "_hide_inline_title", False) and not self._export_rendering) else 30.0
         metrics = QFontMetrics(painter.font())
         legend_x = 10.0
         for series in self._plot["series"]:
@@ -1363,15 +1409,17 @@ class AuditChartWidget(QWidget):
 
         left_margin = min(190.0, max(110.0, self.width() * 0.24))
         chart_top = legend_y + 42.0
+        row_count = max(1, len(self._plot["row_labels"]))
+        avail_h = max(1.0, self.height() - chart_top - 44.0)
+        chart_h = min(avail_h, max(110.0, row_count * 44.0 + 12.0))
         chart = QRectF(
             left_margin,
             chart_top,
             max(1.0, self.width() - left_margin - 78.0),
-            max(1.0, self.height() - chart_top - 44.0),
+            chart_h,
         )
-        row_count = max(1, len(self._plot["row_labels"]))
         row_height = chart.height() / row_count
-        bar_height = max(14.0, min(26.0, row_height * 0.6))
+        bar_height = max(14.0, min(24.0, row_height * 0.58))
         for tick in range(5):
             fraction = tick / 4
             x = chart.left() + chart.width() * fraction
@@ -1826,8 +1874,9 @@ class AuditChartWidget(QWidget):
         axis_font.setPointSize(max(7, axis_font.pointSize() - 1))
         painter.setFont(axis_font)
         painter.setPen(_MUTED)
+        x_label_y = min(float(self.height() - 17), float(chart.bottom() + 21.0))
         painter.drawText(
-            QRectF(chart.left(), self.height() - 19, chart.width(), 15),
+            QRectF(chart.left(), x_label_y, chart.width(), 15),
             Qt.AlignmentFlag.AlignCenter,
             self._plot["x_label"],
         )

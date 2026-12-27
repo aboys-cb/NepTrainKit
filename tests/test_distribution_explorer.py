@@ -164,7 +164,8 @@ def test_audit_page_embeds_the_same_distribution_explorer():
     )
     widget.show_distribution_explorer()
 
-    assert widget.page_tabs.currentIndex() == 2
+    assert widget.page_tabs.currentIndex() == 0
+    assert widget.coverage_stage_stack.currentWidget() is widget.distribution_tab
     assert widget.evidence_stack.currentWidget() is widget.distribution_tab
     assert widget.distribution_explorer.fieldCombo.count() == 1
     assert widget.distribution_explorer._data is data

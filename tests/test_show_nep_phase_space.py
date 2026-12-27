@@ -612,3 +612,37 @@ def test_p1_non_clobbering_prefs_constant_colorbar_and_audit_jump_guard(app):
         assert calls[1][0] == "switch"
     finally:
         save_phase_space_prefs(original)
+
+
+def test_phase_space_control_bar_stays_compact_on_desktop_width(app):
+    """Control bar stays unwrapped (single control row + chip strip) at 740px desktop width."""
+    frames = [
+        _make_structure(2.85, -8.30, 0.4, "bcc"),
+        _make_structure(2.90, -7.80, 1.2, "fcc"),
+    ]
+    res = _DummyResultData(frames, with_predictions=True)
+    tel = PhaseSpaceTelemetry(res)
+    ds = PhaseSpacePlotDataset(tel.count)
+    ds.update_from_telemetry(
+        tel, res, x_key="volume_per_atom", y_key="energy_per_atom", color_key="config_type"
+    )
+    bar = PhaseSpaceControlBar()
+    try:
+        bar.populate_options(
+            presets=tel.available_presets(),
+            axes=tel.available_axes(),
+            colors=tel.available_colors(),
+            x_key=ds.active_x_key,
+            y_key=ds.active_y_key,
+            color_key=ds.active_color_key,
+            y_log=False,
+            clip_p99=True,
+        )
+        bar.update_legend(entries=ds.legend_entries, colorbar=ds.colorbar_info, highlight_group_id="")
+        bar.resize(740, bar.sizeHint().height())
+        bar.show()
+        app.processEvents()
+        assert bar._wrapped_controls is False
+        assert bar.sizeHint().height() <= 68
+    finally:
+        bar.close()

@@ -284,6 +284,7 @@ def test_platform_font_families_prefer_native_macos_fonts(monkeypatch):
     app = QApplication.instance() or QApplication([])
     old_font, old_families = app.font(), fontFamilies()
     monkeypatch.setattr(main_module.sys, "platform", "darwin")
+    monkeypatch.setattr(main_module, "setThemeColor", lambda color, save: None)
     monkeypatch.setattr(main_module, "set_light_theme", lambda _app: None)
     monkeypatch.setattr(main_module, "install_translator", lambda _app: None)
     monkeypatch.setattr(main_module, "_set_macos_dock_icon", lambda *_args: None)

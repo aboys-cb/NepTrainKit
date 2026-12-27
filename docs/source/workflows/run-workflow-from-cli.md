@@ -1,15 +1,14 @@
 # 命令行与脚本自动化
 
 如果不方便开图形界面（例如在 Linux 计算节点、Slurm 作业或批处理脚本里），可以直接用
-`nepkit` 的子命令运行工作流、检查训练集、评测模型和查询卡片参数；直接输入不带子命令的
-`nepkit` 仍然照常打开桌面软件。
+`nepkit` 的子命令运行工作流、检查训练集和查询卡片参数；直接输入不带子命令的 `nepkit`
+（或带一个已存在的路径参数）仍然照常打开桌面软件，运行 `nepkit --help` 可查看全部命令。
 
 | 子命令 | 用来做什么 |
 | --- | --- |
-| `nepkit workflow` | 预览、校验并执行「构建数据集」导出的 JSON 工作流 |
-| `nepkit audit` | 在终端运行训练集评估，输出文本摘要或脱敏 JSON |
-| `nepkit validate`（或 `nepkit-validate`） | 登记模型、导入验证集、在验证套件上批量跑分 |
-| `nepkit cards` | 查看全部可用卡片及其参数清单 |
+| `nepkit workflow` | 预览、校验、内存试跑并执行「构建数据集」导出的 JSON 工作流 |
+| `nepkit audit` | 在终端运行训练集评估，输出面向人工阅读的摘要或脱敏 JSON，并支持门禁退出码 |
+| `nepkit cards` | 按类别查看全部可用卡片，或查看指定卡片的参数默认值与约束 |
 | `nepkit mcp` | 启动本地只读 MCP 服务（6 个只读工具），供 AI 客户端调用（详见 [用 Agent Skills 和本地 MCP 协作](ai-and-mcp.md)） |
 
 ## 校验和运行工作流（`nepkit workflow`）
@@ -25,45 +24,27 @@
 
 ## 先看会做什么
 
-执行前建议先 `preview`。它只解析 JSON，不产生任何结构：
+执行前建议先 `preview`。它只解析 JSON，不产生任何结构，并以树形层级显示各阶段、预计产出规模
+以及组合爆炸风险预警：
 
 ```bash
 nepkit workflow preview flow.json
-```
-
-输出示例：
-
-```
-workflow: flow.json
-saved by: 3.0.1 (schema 2)
-cards: 5
-
-   1. SuperCellCard    structure
-   2. CardGroup        group
-   3. CellStrainCard   structure
-   4. CellScalingCard  structure
-   5. PerturbCard      structure
-
-input: required
-no structures were produced; use 'run' to execute
-```
-
-加上 `-i` 可以看到输入结构数量：
-
-```bash
 nepkit workflow preview flow.json -i input.xyz
+nepkit workflow preview flow.json -i input.xyz --json
 ```
 
 如果工作流是生成型的（例如原型构建卡），`input` 会显示 `not required`，此时 `run` 不需要 `-i`。
 
-### 先做严格校验
+### 先做严格校验与内存试跑
 
 如果是自己手改过 JSON，或者拿到了别人（包括 AI）生成的工作流，可以先跑一次 `validate`
-检查 schema 版本、卡片类名和所有参数是否合法，不会真正生成结构：
+检查 schema 版本、卡片类名、所有参数以及预估规模是否合理，再用 `--dry-run` 在首帧种子结构上
+做有界内存试跑（不写磁盘，并检查最短原子间距）：
 
 ```bash
 nepkit workflow validate flow.json
 nepkit workflow validate flow.json --json
+nepkit workflow run flow.json -i input.xyz --dry-run
 ```
 
 校验通过返回 `0`，参数缺失或格式不对会逐项指出并按非零状态退出。
@@ -72,12 +53,13 @@ nepkit workflow validate flow.json --json
 
 ```bash
 nepkit workflow run flow.json -i input.xyz -o output.xyz
+nepkit workflow run flow.json -i input.xyz -o output.xyz --json
 ```
 
-默认导出**全部卡片**的输出，也就是每一级的结果都会写进同一个文件。这和在界面里用
-「查看全部输出」导出的范围一致。
+默认导出最终结果（`--scope final`）；需要导出所有中间阶段时传 `--scope all`，需要按分支分别
+写出文件时对未合并的 `WorkflowFork` 使用 `--output-dir DIR`。
 
-按需只导出某张卡片的结果，用 `--card` 指定卡片类名，可以重复多次：
+按需只导出某张卡片或某个阶段的结果，用 `--card` 或 `--stage` 指定，可以重复多次：
 
 ```bash
 nepkit workflow run flow.json -i input.xyz -o only_supercell.xyz --card SuperCellCard
@@ -87,52 +69,37 @@ nepkit workflow run flow.json -i input.xyz -o two_stages.xyz \
 
 卡片类名就是 JSON 里的 `class` 字段，和界面中卡片对应的类一致。
 
-输出格式为 extxyz，与界面导出保持一致。`-q` 只打印错误，适合放进脚本。
+输出格式为 extxyz，与界面导出保持一致。`-q` 只打印错误，`--json` 输出机器可读的执行摘要，
+适合放进脚本。
 
 ## 输出分两路
 
-结果摘要走标准输出，错误走标准错误，脚本可以直接分开读：
+结果摘要走标准输出，阶段进度和错误走标准错误，脚本可以直接分开读：
 
-```
-$ nepkit workflow run flow.json -i input.xyz -o out.xyz
-SuperCellCard        1 in       1 out
-CellStrainCard       1 in      23 out
-total: 1 in, 24 out
-written: out.xyz
-```
+```text
+Workflow Complete (0.09s)
 
-每张卡一行，按执行顺序排列，`in` 是这张卡收到多少结构，`out` 是它产出多少。这样能直接看出
-哪一步在扩增、哪一步在过滤：
+  #  Card             In  Out   Time
+  -  ---------------  --  ---  -----
+  1  SuperCellCard     1    1  0.01s
+  2  CellStrainCard    1   23  0.08s
 
-```
-SuperCellCard         1 in       1 out
-CellStrainCard        1 in    1331 out
-CardGroup             1 in    1381 out
-PerturbCard        1381 in   69050 out
+Summary
+  input   : 1 structure
+  output  : 23 structures (scope: final)
+  written : out.xyz (14.2 KB)
 ```
 
-最后一行的 `total` 里，输入数是整条流程的输入，输出数是全部卡片输出之和，通常大于最后一级；
-只想看某一级时用 `--card`。
+终端纯文本输出始终保持 ASCII 安全，在 Windows 中文终端（cp936）里不会乱码；需要脚本解析时
+优先使用 `--json`。
 
-输出只用 ASCII 字符，所以在 Windows 中文终端（cp936）里不会乱码，也可以直接按空白列拆开：
-
-```bash
-nepkit workflow run flow.json -i input.xyz -o out.xyz | awk '$3=="in" {print $1, $5}'
-```
-
-默认情况下标准错误只会出现错误信息，不会混入库内部的计时和调试日志——即使界面里把日志级别
+默认情况下标准错误只打印阶段进度与错误信息，不会混入库内部的调试日志——即使界面里把日志级别
 设成了「调试」也一样，因为命令行不以界面设置为准。
 
-需要看库内部的诊断信息（例如某张卡的耗时）时加 `-v`：
+需要看库内部的诊断信息（例如某张卡的内部耗时）时加 `-v`：
 
 ```bash
 nepkit workflow run flow.json -i input.xyz -o out.xyz -v
-```
-
-此时标准错误会出现类似这样的内容：
-
-```
-2026-11-05 16:05:01 | DEBUG | NepTrainKit.utils:wrapper:35 - Function 'descriptors' executed in 0.0017 seconds
 ```
 
 ## 退出码
@@ -315,41 +282,25 @@ python -c "from NepTrainKit.paths import get_bundled_nep89_path; print(get_bundl
 ```bash
 nepkit audit train.xyz
 nepkit audit train.xyz --model nep.txt --json -o audit_summary.json
+nepkit audit train.xyz --fail-on blocker
 ```
+
+默认文本输出优先展示总体结论（`READY` / `REVIEW RECOMMENDED` / `ACTION REQUIRED`）、标签覆盖率
+以及各问题对应的样例帧编号；加 `-v` 可展开完整维度状态与详细说明。
 
 默认输出会自动去掉本机文件路径，方便直接发给合作者或放进工单；如果需要保留原始路径，加上
 `--include-paths`。只关心基础体检、不想跑相或磁分类时，可加 `--no-phase` 或
-`--no-magnetism`。
-
-## 命令行模型验证（`nepkit validate`）
-
-在集群训练完一版新势函数后，可以直接在作业脚本末尾跑一遍套件验证（`nepkit validate` 和
-`nepkit-validate` 完全等价）：
-
-```bash
-nepkit validate capture train_dir/nep.txt --name v14 --star
-nepkit validate import eos_bcc.xyz --name "Fe bcc EOS" --source DFT --note "PBE, 520 eV"
-nepkit validate import resp.xyz --name "exchange" --source DFT --analysis recipe.json
-nepkit validate suite create FeNi <set-id-1> <set-id-2>
-nepkit validate run train_dir/nep.txt --suite FeNi --json
-nepkit validate library --gc
-```
-
-可通过 `--library` 或环境变量 `NEPTRAINKIT_LIBRARY` 指定共享的库目录，也可通过
-`--backend auto|cpu|cuda` 指定计算后端。`run` 在文本和 `--json` 模式下的退出码含义固定：
-
-| 退出码 | 含义 |
-| --- | --- |
-| `0` | 全部验证项运行完成，且已配置的基准比较没有退化 |
-| `1` | 相比基准出现指标退化，或无参考诊断报告检查失败 |
-| `2` | 套件为空、任务运行失败／不支持，或基准比较缺少所需指标（优先于 `1`） |
+`--no-magnetism`。需要在脚本里按质量门禁中断流程时，传入 `--fail-on blocker` 或
+`--fail-on review`（命中时返回退出码 `1`，输入/IO 错误返回 `2`）。
 
 ## 查询卡片与参数目录（`nepkit cards`）
 
-写自动化脚本或手改工作流 JSON 时，可以用 `nepkit cards` 直接查卡片类名和参数字段：
+写自动化脚本或手改工作流 JSON 时，可以用 `nepkit cards` 按类别浏览卡片，或查看指定卡片的参数
+默认值与约束：
 
 ```bash
 nepkit cards
 nepkit cards --kind generator
+nepkit cards --card SuperCellCard PerturbCard
 nepkit cards --card SuperCellCard PerturbCard --json
 ```

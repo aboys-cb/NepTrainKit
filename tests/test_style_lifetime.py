@@ -181,6 +181,7 @@ def test_completer_menu_paints_with_its_style_retained(qapp):
 
 def test_configure_app_keeps_created_styles_alive(qapp, monkeypatch):
     """The desktop entry point installs the workaround before the first menu."""
+    monkeypatch.setattr(main_module, "setThemeColor", lambda color, save: None)
     monkeypatch.setattr(main_module, "set_light_theme", lambda app: None)
     monkeypatch.setattr(main_module, "install_translator", lambda app, language=None: "en")
     monkeypatch.setattr(main_module, "_set_macos_dock_icon", lambda app, icon: None)

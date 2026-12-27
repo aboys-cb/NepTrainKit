@@ -293,17 +293,27 @@ class TestAuditCli:
         shutil.copy2(TRAIN_XYZ, ds_copy)
         shutil.copy2(NEP_TXT, model_copy)
 
-        # Text output: ASCII-safe and redacted by default.
+        # Text output: ASCII-safe, human-first, and redacted by default.
         code = run_cli(["audit", str(ds_copy), "--model", str(model_copy), "--no-phase", "--no-magnetism"])
         assert code == 0
         text_out = capsys.readouterr().out
         assert text_out.isascii()
         text_out.encode("cp936")
-        assert "elements: Pb, Te" in text_out
-        assert "dimensions:" in text_out
-        assert "disclaimer:" in text_out
+        assert "Training Set Audit:" in text_out
+        assert "Overview" in text_out
+        assert "Pb, Te" in text_out
+        assert "indices:" in text_out
+        assert "Dimensions" not in text_out
+        assert "Note:" in text_out
         assert "hidden_dir_cli_8821" not in text_out
         assert "dataset_cli_8821.xyz" not in text_out
+
+        # Verbose text mode exposes the Dimensions breakdown.
+        code = run_cli(["audit", str(ds_copy), "--no-phase", "--no-magnetism", "-v"])
+        assert code == 0
+        verbose_out = capsys.readouterr().out
+        assert "Dimensions" in verbose_out
+        assert "data_quality" in verbose_out
 
         # JSON output + atomic file write (-o) with default privacy redaction.
         out_json = tmp_path / "exports" / "audit_summary.json"
@@ -357,6 +367,38 @@ class TestAuditCli:
         assert with_paths["privacy"]["include_paths"] is True
         assert with_paths["source"]["source_path"] == str(ds_copy)
         assert with_paths["source"]["model_path"] == str(model_copy)
+
+    def test_audit_cli_fail_on_gate_exit_codes(self, tmp_path, capsys):
+        collision_xyz = tmp_path / "blocker.xyz"
+        collision_xyz.write_text(
+            "\n".join(
+                [
+                    "2",
+                    'Lattice="10.0 0.0 0.0 0.0 10.0 0.0 0.0 0.0 10.0" '
+                    'Properties=species:S:1:pos:R:3 energy=-1.0 pbc="T T T"',
+                    "Fe 0.0 0.0 0.0",
+                    "Fe 0.01 0.0 0.0",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        assert run_cli(["audit", str(collision_xyz), "--no-phase", "--no-magnetism"]) == 0
+        out = capsys.readouterr().out
+        assert "ACTION REQUIRED" in out
+        assert "[BLOCKER / high]" in out
+        assert "indices: 0" in out
+
+        assert run_cli(["audit", str(collision_xyz), "--no-phase", "--no-magnetism", "--fail-on", "blocker"]) == 1
+        capsys.readouterr()
+        assert run_cli(["audit", str(collision_xyz), "--no-phase", "--no-magnetism", "--fail-on", "review"]) == 1
+        capsys.readouterr()
+
+        # Review-only dataset passes --fail-on blocker but fails --fail-on review.
+        assert run_cli(["audit", str(TRAIN_XYZ), "--no-phase", "--no-magnetism", "--fail-on", "blocker"]) == 0
+        capsys.readouterr()
+        assert run_cli(["audit", str(TRAIN_XYZ), "--no-phase", "--no-magnetism", "--fail-on", "review"]) == 1
+        capsys.readouterr()
 
     def test_audit_cli_errors_return_exit_code_2(self, tmp_path, capsys):
         assert run_cli(["audit", str(tmp_path / "does_not_exist.xyz")]) == 2
@@ -647,13 +689,27 @@ class TestCardCatalogAndCli:
         assert run_cli(["cards", "--card", "StackingFaultCard"]) == 0
         detail_text = capsys.readouterr().out
         assert detail_text.isascii()
-        assert "discoverable=false" in detail_text
+        assert "legacy/hidden" in detail_text
         assert "StrictGSFEPathCard" in detail_text
+        assert "bounds=" not in detail_text
+        assert "legacy_migration=" not in detail_text
+
+        assert run_cli(["cards", "--card", "SuperCellCard"]) == 0
+        sc_text = capsys.readouterr().out
+        assert "3 ints, each >= 1" in sc_text
+        assert "options: scale | cell | max_atoms" in sc_text
+
+        assert run_cli(["cards"]) == 0
+        overview_text = capsys.readouterr().out
+        assert overview_text.isascii()
+        assert "Generators (" in overview_text
+        assert "Structure Transforms (" in overview_text
+        assert "StackingFaultCard [legacy]" in overview_text
 
     def test_main_entry_dispatches_audit_and_cards_and_keeps_gui_default(self, monkeypatch):
         import NepTrainKit.__main__ as entry
 
-        assert {"workflow", "validate", "audit", "cards"} <= entry.CLI_SUBCOMMANDS
+        assert entry.CLI_SUBCOMMANDS == frozenset({"workflow", "audit", "cards", "mcp"})
 
         seen: list[list[str]] = []
         monkeypatch.setattr(

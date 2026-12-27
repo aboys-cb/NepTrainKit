@@ -189,6 +189,34 @@ def test_shutdown_does_not_launch_deferred_audits_or_update_checks():
     AutoUpdateNotifier.start_if_due(SimpleNamespace(_parent=owner))
 
 
+def test_messages_follow_window_lifetime(monkeypatch):
+    from PySide6.QtWidgets import QWidget
+    from shiboken6 import delete
+    from NepTrainKit.core.message import MessageManager as CoreMessages
+    from NepTrainKit.ui import messages
+
+    manager = messages.MessageManager
+    monkeypatch.setattr(manager, "_instance", None)
+    monkeypatch.setattr(CoreMessages, "_sink", CoreMessages.get_instance())
+    shown, logged = [], []
+    monkeypatch.setattr(messages.InfoBar, "new", lambda *args, **kwargs: shown.append(kwargs["parent"]))
+    monkeypatch.setattr(messages.logger, "info", logged.append)
+
+    first = QWidget()
+    manager._createInstance(first)
+    CoreMessages.send_info_message("first")
+    delete(first)
+    assert manager.get_instance() is None
+    CoreMessages.send_info_message("late")
+    assert logged == ["late"]
+
+    second = QWidget()
+    manager._createInstance(second)
+    CoreMessages.send_info_message("second")
+    assert shown == [first, second]
+    delete(second)
+
+
 def test_application_and_fluent_widgets_use_installed_font_families(monkeypatch):
     from PySide6.QtGui import QFontDatabase
     from PySide6.QtWidgets import QApplication
@@ -198,6 +226,7 @@ def test_application_and_fluent_widgets_use_installed_font_families(monkeypatch)
 
     app = QApplication.instance()
     old_font, old_families = app.font(), fontFamilies()
+    monkeypatch.setattr(main_module, 'setThemeColor', lambda color, save: None)
     monkeypatch.setattr(main_module, 'set_light_theme', lambda app: None)
     monkeypatch.setattr(main_module, 'install_translator', lambda app: None)
     monkeypatch.setattr(main_module, '_set_macos_dock_icon', lambda *args: None)

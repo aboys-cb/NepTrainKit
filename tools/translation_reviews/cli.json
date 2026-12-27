@@ -7,6 +7,14 @@
       "rendered": "使用 --output-dir 时，工作流必须以含启用分支的 WorkflowFork 结束。",
       "review": "technical",
       "reason": "WorkflowFork 是工作流节点类型，branches 和 --output-dir 为命令行参数或取值。"
+    },
+    {
+      "path": "src/NepTrainKit/cli.py",
+      "source": "scope 'branches' requires a workflow ending in a WorkflowFork with enabled branches",
+      "context": null,
+      "rendered": "选择 branches 输出范围时，工作流必须以含启用分支的 WorkflowFork 结束。",
+      "review": "technical",
+      "reason": "branches 是 --scope 的取值，WorkflowFork 是工作流节点类型。"
     }
   ]
 }

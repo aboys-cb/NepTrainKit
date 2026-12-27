@@ -959,16 +959,46 @@ def _ascii_safe(text: str) -> str:
     )
 
 
-def format_audit_summary_text(payload: Mapping[str, Any]) -> str:
-    """Render an ASCII-safe human-readable summary from ``build_audit_summary_payload``."""
-    lines: list[str] = []
-    source = payload.get("source")
-    if isinstance(source, Mapping):
-        if source.get("source_path"):
-            lines.append(f"dataset: {_ascii_safe(source['source_path'])}")
-        if source.get("model_path"):
-            lines.append(f"model: {_ascii_safe(source['model_path'])}")
+def _style_text(text: str, code: str, *, color: bool) -> str:
+    if not color or not code:
+        return text
+    return f"\033[{code}m{text}\033[0m"
 
+
+def _format_label_coverage(count: int, total: int) -> str:
+    if total <= 0:
+        return f"{count}/{total}"
+    pct = int(round((count / total) * 100.0))
+    return f"{count}/{total} ({pct}%)"
+
+
+def _format_indices_preview(
+    indices: Sequence[int],
+    *,
+    affected_total: int,
+    truncated: bool,
+    limit: int,
+) -> str:
+    if not indices:
+        return ""
+    shown = list(indices[:limit])
+    text = ", ".join(str(idx) for idx in shown)
+    hidden = max(0, int(affected_total) - len(shown))
+    if hidden > 0 or truncated:
+        if hidden > 0:
+            text += f" (+{hidden} more)"
+        else:
+            text += " (+more)"
+    return text
+
+
+def format_audit_summary_text(
+    payload: Mapping[str, Any],
+    *,
+    verbose: bool = False,
+    color: bool = False,
+) -> str:
+    """Render an ASCII-safe human-readable summary from ``build_audit_summary_payload``."""
     scope = payload.get("scope", {})
     overview = payload.get("overview", {})
     elements = overview.get("elements", [])
@@ -978,67 +1008,204 @@ def format_audit_summary_text(payload: Mapping[str, Any]) -> str:
     labels = overview.get("label_counts", {})
     phase = overview.get("phase_distribution", {})
     magnetic = overview.get("magnetic_distribution", {})
+    chem_sro = overview.get("chemical_sro", {})
+    atom_range = overview.get("atom_count_range")
 
-    lines.append(
-        f"scope: {scope.get('kind', 'active')} "
-        f"({overview.get('structure_count', 0)}/{overview.get('source_structure_count', 0)} structures)"
+    n_struct = int(overview.get("structure_count", 0) or 0)
+    n_source = int(overview.get("source_structure_count", n_struct) or 0)
+    n_blockers = int(by_kind.get("blocker", 0) or 0)
+    n_reviews = int(by_kind.get("review", 0) or 0)
+    n_evidence = int(by_kind.get("evidence", 0) or 0)
+    readiness = str(finding_counts.get("readiness", "clear") or "clear")
+
+    readiness_map = {
+        "clear": ("READY", "1;32"),
+        "review_recommended": ("REVIEW RECOMMENDED", "1;33"),
+        "action_required": ("ACTION REQUIRED", "1;31"),
+    }
+    badge_label, badge_code = readiness_map.get(readiness, (readiness.upper(), "1"))
+    badge = _style_text(badge_label, badge_code, color=color)
+
+    if n_blockers == 0 and n_reviews == 0:
+        counts_note = "no blockers, no reviews"
+    else:
+        b_word = "blocker" if n_blockers == 1 else "blockers"
+        r_word = "review" if n_reviews == 1 else "reviews"
+        counts_note = f"{n_blockers} {b_word}, {n_reviews} {r_word}"
+
+    lines: list[str] = [f"Training Set Audit: {badge} ({counts_note})", ""]
+
+    # Overview block
+    overview_rows: list[tuple[str, str]] = []
+    source = payload.get("source")
+    if isinstance(source, Mapping):
+        if source.get("source_path"):
+            overview_rows.append(("dataset", _ascii_safe(source["source_path"])))
+        if source.get("model_path"):
+            overview_rows.append(("model", _ascii_safe(source["model_path"])))
+
+    struct_text = f"{n_struct:,}"
+    if n_struct != n_source:
+        struct_text += f" / {n_source:,} (scope: {scope.get('kind', 'active')})"
+    if isinstance(atom_range, Mapping) and atom_range.get("min") is not None:
+        a_min = int(atom_range["min"])
+        a_max = int(atom_range.get("max", a_min))
+        if a_min == a_max:
+            struct_text += f" ({a_min} atoms each)"
+        else:
+            struct_text += f" ({a_min}..{a_max} atoms)"
+    overview_rows.append(("structures", struct_text))
+
+    comp_n = int(overview.get("composition_point_count", 0) or 0)
+    comp_word = "exact composition" if comp_n == 1 else "exact compositions"
+    el_text = (", ".join(elements) if elements else "(none)") + f" ({comp_n} {comp_word})"
+    overview_rows.append(("elements", el_text))
+
+    lbl_text = (
+        f"energy {_format_label_coverage(int(labels.get('energy', 0) or 0), n_struct)}, "
+        f"force {_format_label_coverage(int(labels.get('force', 0) or 0), n_struct)}, "
+        f"virial {_format_label_coverage(int(labels.get('virial', 0) or 0), n_struct)}"
     )
-    lines.append(
-        "elements: " + (", ".join(elements) if elements else "(none)")
-        + f" ({overview.get('composition_point_count', 0)} exact composition point(s))"
-    )
-    lines.append(
-        f"labels: energy={labels.get('energy', 0)}, "
-        f"force={labels.get('force', 0)}, virial={labels.get('virial', 0)}"
-    )
-    lines.append(
-        f"data_quality: blockers={dq.get('blocker_count', 0)}, "
-        f"reviews={dq.get('review_count', 0)}, "
-        f"duplicates={dq.get('duplicate_structure_count', 0)}"
+    overview_rows.append(("labels", lbl_text))
+
+    overview_rows.append(
+        (
+            "quality",
+            f"blockers={dq.get('blocker_count', 0)}, "
+            f"reviews={dq.get('review_count', 0)}, "
+            f"duplicates={dq.get('duplicate_structure_count', 0)}",
+        )
     )
 
+    phase_status = str(phase.get("status", "unavailable"))
     phase_parts = [
-        f"{label}={count}" for label, count in phase.get("structure_phases", {}).items()
+        f"{_ascii_safe(str(label))}={count}"
+        for label, count in phase.get("structure_phases", {}).items()
     ]
-    phase_detail = ", ".join(phase_parts) if phase_parts else "none"
-    lines.append(
-        f"phase: {phase.get('status', 'unavailable')} "
-        f"({phase.get('analyzed_structure_count', 0)}/{phase.get('source_structure_count', 0)}; {phase_detail})"
-    )
+    if phase_status == "pending":
+        overview_rows.append(("phases", "skipped"))
+    elif phase_parts:
+        overview_rows.append(
+            (
+                "phases",
+                f"{', '.join(phase_parts)} "
+                f"({phase.get('analyzed_structure_count', 0)}/{phase.get('source_structure_count', 0)} analyzed)",
+            )
+        )
+    else:
+        overview_rows.append(
+            (
+                "phases",
+                f"{phase_status} ({phase.get('analyzed_structure_count', 0)}/{phase.get('source_structure_count', 0)})",
+            )
+        )
 
+    mag_status = str(magnetic.get("status", "unavailable"))
     mag_parts = [
-        f"{label}={count}" for label, count in magnetic.get("orders", {}).items()
+        f"{_ascii_safe(str(label))}={count}"
+        for label, count in magnetic.get("orders", {}).items()
     ]
-    mag_detail = ", ".join(mag_parts) if mag_parts else "none"
-    lines.append(
-        f"magnetism: {magnetic.get('status', 'unavailable')} "
-        f"({magnetic.get('analyzed_structure_count', 0)}/{magnetic.get('source_structure_count', 0)}; {mag_detail})"
-    )
+    if mag_status == "pending":
+        overview_rows.append(("magnetism", "skipped"))
+    elif mag_status == "no-spin":
+        overview_rows.append(("magnetism", f"no-spin (0/{magnetic.get('source_structure_count', n_struct)} magnetic)"))
+    elif mag_parts:
+        overview_rows.append(
+            (
+                "magnetism",
+                f"{', '.join(mag_parts)} "
+                f"({magnetic.get('analyzed_structure_count', 0)}/{magnetic.get('source_structure_count', 0)} analyzed)",
+            )
+        )
+    else:
+        mag_analyzed = magnetic.get("analyzed_structure_count", 0)
+        mag_total = magnetic.get("source_structure_count", 0)
+        overview_rows.append(("magnetism", f"{mag_status} ({mag_analyzed}/{mag_total})"))
 
-    lines.append("dimensions:")
-    for dim in payload.get("dimensions", ()):
-        reason = f" - {_ascii_safe(dim['reason'])}" if dim.get("reason") else ""
-        lines.append(f"  - {dim['id']}: {dim['status']}{reason}")
+    if isinstance(chem_sro, Mapping) and chem_sro.get("status") == "complete":
+        sro_parts = [
+            f"{_ascii_safe(str(label))}={count}"
+            for label, count in (chem_sro.get("regimes") or {}).items()
+        ]
+        if sro_parts:
+            sro_analyzed = chem_sro.get("analyzed_structure_count", 0)
+            sro_total = chem_sro.get("source_structure_count", 0)
+            overview_rows.append(
+                ("chem sro", f"{', '.join(sro_parts)} ({sro_analyzed}/{sro_total} analyzed)")
+            )
 
     local_chem = payload.get("local_chemistry", {})
     pair_contacts = local_chem.get("pair_contacts", {})
     if local_chem.get("status") == "available":
-        lines.append(
-            f"local_chemistry: scopes={','.join(local_chem.get('available_scopes', ())) or 'none'}, "
-            f"sparse_bins={local_chem.get('sparse_bin_count', 0)}, "
-            f"zero_contact_pairs={pair_contacts.get('zero_contact_pair_count', 0)}"
+        scopes_str = ", ".join(local_chem.get("available_scopes", ())) or "none"
+        overview_rows.append(
+            (
+                "local chem",
+                f"scopes={scopes_str} | "
+                f"sparse_bins={local_chem.get('sparse_bin_count', 0)} | "
+                f"zero_contact_pairs={pair_contacts.get('zero_contact_pair_count', 0)}",
+            )
         )
 
-    lines.append(
-        f"findings: {finding_counts.get('total', 0)} "
-        f"(blocker={by_kind.get('blocker', 0)}, review={by_kind.get('review', 0)}, "
-        f"evidence={by_kind.get('evidence', 0)}, readiness={finding_counts.get('readiness', 'clear')})"
-    )
-    for item in payload.get("findings", ()):
-        lines.append(
-            f"  - [{item['kind']}/{item['severity']}] {item['id']} "
-            f"({item['affected_structure_count']} structures): {_ascii_safe(item['title'])}"
-        )
+    lines.append(_style_text("Overview", "1", color=color))
+    key_w = max(len(k) for k, _ in overview_rows)
+    for key, val in overview_rows:
+        lines.append(f"  {key:<{key_w}} : {val}")
 
-    lines.append(f"disclaimer: {_ascii_safe(payload.get('disclaimer', DISCLAIMER))}")
+    # Findings block
+    findings_list = list(payload.get("findings", ()))
+    lines.append("")
+    if not findings_list:
+        lines.append(_style_text("Findings (0)", "1", color=color))
+        lines.append("  none - dataset passed all enabled checks")
+    else:
+        summary_suffix = f", {n_evidence} evidence" if n_evidence else ""
+        lines.append(_style_text(f"Findings ({len(findings_list)}{summary_suffix})", "1", color=color))
+        kind_styles = {
+            "blocker": "1;31",
+            "review": "33",
+            "evidence": "36",
+            "unavailable": "2",
+        }
+        idx_limit = 20 if verbose else 8
+        for item in findings_list:
+            kind = str(item.get("kind", "review"))
+            sev = str(item.get("severity", "info"))
+            tag_raw = f"[{kind.upper()} / {sev}]"
+            tag = _style_text(tag_raw, kind_styles.get(kind, ""), color=color)
+            title = _ascii_safe(str(item.get("title", item.get("id", ""))))
+            lines.append(f"  {tag} {title}")
+
+            affected = int(item.get("affected_structure_count", 0) or 0)
+            s_word = "structure" if affected == 1 else "structures"
+            meta_parts = [f"{affected:,} {s_word}", f"id: {item.get('id', '')}"]
+            sample_indices = item.get("sample_structure_indices")
+            if isinstance(sample_indices, Sequence) and sample_indices:
+                idx_str = _format_indices_preview(
+                    sample_indices,
+                    affected_total=affected,
+                    truncated=bool(item.get("structure_indices_truncated")),
+                    limit=idx_limit,
+                )
+                if idx_str:
+                    meta_parts.append(f"indices: {idx_str}")
+            lines.append("    " + _style_text(" | ".join(meta_parts), "2", color=color))
+
+            summary_text = _ascii_safe(str(item.get("summary", "") or "")).strip()
+            if summary_text and summary_text.lower() != title.lower() and (kind == "blocker" or verbose):
+                lines.append(f"    {summary_text}")
+
+    # Verbose-only dimension availability table
+    if verbose:
+        dims = list(payload.get("dimensions", ()))
+        if dims:
+            lines.append("")
+            lines.append(_style_text("Dimensions", "1", color=color))
+            dim_w = max(len(str(dim["id"])) for dim in dims)
+            for dim in dims:
+                reason = f" - {_ascii_safe(dim['reason'])}" if dim.get("reason") else ""
+                lines.append(f"  {dim['id']:<{dim_w}} : {dim['status']}{reason}")
+
+    lines.append("")
+    lines.append(f"Note: {_ascii_safe(payload.get('disclaimer', DISCLAIMER))}")
     return "\n".join(lines)

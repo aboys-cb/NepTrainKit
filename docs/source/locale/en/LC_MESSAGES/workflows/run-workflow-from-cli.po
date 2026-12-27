@@ -29,13 +29,14 @@ msgstr "Command-Line & Script Automation"
 #: 3dfd802234d54a6d8f73e02fb112ce4c
 msgid ""
 "如果不方便开图形界面（例如在 Linux 计算节点、Slurm 作业或批处理脚本里），可以直接用 `nepkit` "
-"的子命令运行工作流、检查训练集、评测模型和查询卡片参数；直接输入不带子命令的 `nepkit` 仍然照常打开桌面软件。"
+"的子命令运行工作流、检查训练集和查询卡片参数；直接输入不带子命令的 `nepkit` （或带一个已存在的路径参数）仍然照常打开桌面软件，运行 "
+"`nepkit --help` 可查看全部命令。"
 msgstr ""
-"When you are on a Linux compute node, inside a Slurm job, or writing a "
-"batch script, you can run workflows, audit training sets, evaluate "
-"models, and inspect card parameters directly through `nepkit` "
-"subcommands. Running `nepkit` with no subcommand still opens the desktop "
-"app as usual."
+"On a Linux compute node, in a Slurm job, or in a batch script, use "
+"`nepkit` subcommands to run workflows, audit training sets, and inspect "
+"card parameters. Running `nepkit` with no arguments or with a single "
+"existing path opens the desktop app. Run `nepkit --help` to list all "
+"commands."
 
 #: ../../source/workflows/run-workflow-from-cli.md
 #: e2b7bfc14f1245f3b4a6543a6daaf181
@@ -54,8 +55,10 @@ msgstr "`nepkit workflow`"
 
 #: ../../source/workflows/run-workflow-from-cli.md
 #: 87ad9f6698c5400eb9c8850603f17643
-msgid "预览、校验并执行「构建数据集」导出的 JSON 工作流"
-msgstr "Preview, validate, and run JSON workflows exported from Make Dataset"
+msgid "预览、校验、内存试跑并执行「构建数据集」导出的 JSON 工作流"
+msgstr ""
+"Preview, validate, test in memory, and run JSON workflows exported from "
+"Make Dataset"
 
 #: ../../source/workflows/run-workflow-from-cli.md
 #: eb143a795bd841e4b2193b5c6d1962a0
@@ -64,10 +67,10 @@ msgstr ""
 
 #: ../../source/workflows/run-workflow-from-cli.md
 #: b3e444fd6307433bb7e8752ad5aa5738
-msgid "在终端运行训练集评估，输出文本摘要或脱敏 JSON"
+msgid "在终端运行训练集评估，输出面向人工阅读的摘要或脱敏 JSON，并支持门禁退出码"
 msgstr ""
-"Run Training Set Audit from the terminal and output a text summary or "
-"redacted JSON"
+"Audit a training set, print a human-readable summary or redacted JSON, "
+"and use exit codes to enforce quality checks"
 
 #: ../../source/workflows/run-workflow-from-cli.md
 #: 98c865a7a63e47318d8bb9ca4a930586
@@ -86,8 +89,10 @@ msgstr ""
 
 #: ../../source/workflows/run-workflow-from-cli.md
 #: 1c872368130b40a0821380aba1be6176
-msgid "查看全部可用卡片及其参数清单"
-msgstr "List all available cards and their parameter definitions"
+msgid "按类别查看全部可用卡片，或查看指定卡片的参数默认值与约束"
+msgstr ""
+"Browse cards by category or inspect a card’s parameter defaults and "
+"constraints"
 
 #: ../../source/workflows/run-workflow-from-cli.md
 #: 7ed1eb85fcc8499c98dbdc732dce49c1
@@ -139,12 +144,13 @@ msgstr ""
 msgid "先看会做什么"
 msgstr "Preview What Will Happen"
 
-#: ../../source/workflows/run-workflow-from-cli.md:28
+#: ../../source/workflows/run-workflow-from-cli.md:27
 #: 22e2cb7cfa8844af9e4192c5a7b8b961
-msgid "执行前建议先 `preview`。它只解析 JSON，不产生任何结构："
+msgid "执行前建议先 `preview`。它只解析 JSON，不产生任何结构，并以树形层级显示各阶段、预计产出规模 以及组合爆炸风险预警："
 msgstr ""
-"Before running, use `preview`. It only parses the JSON and produces no "
-"structures:"
+"Start with `preview`. It parses the JSON without generating structures "
+"and displays a tree of stages, estimated output counts, and warnings "
+"about combinatorial growth."
 
 #: ../../source/workflows/run-workflow-from-cli.md:30
 #: 2cfa4014d2194c3cb3ea9fcc6d396a8a
@@ -202,20 +208,22 @@ msgstr ""
 "If the workflow generates its own structures (for example a prototype "
 "builder card), `input` shows `not required` and `run` does not need `-i`."
 
-#: ../../source/workflows/run-workflow-from-cli.md:59
+#: ../../source/workflows/run-workflow-from-cli.md:38
 #: 1d8be79dfb2b4c46baafae88c5a86e10
-msgid "先做严格校验"
-msgstr "Validate the JSON first"
+msgid "先做严格校验与内存试跑"
+msgstr "Validate the workflow and run an in-memory test"
 
-#: ../../source/workflows/run-workflow-from-cli.md:61
+#: ../../source/workflows/run-workflow-from-cli.md:40
 #: 576a36056dff479289d2b9519108c5a5
 msgid ""
 "如果是自己手改过 JSON，或者拿到了别人（包括 AI）生成的工作流，可以先跑一次 `validate` 检查 schema "
-"版本、卡片类名和所有参数是否合法，不会真正生成结构："
+"版本、卡片类名、所有参数以及预估规模是否合理，再用 `--dry-run` 在首帧种子结构上 做有界内存试跑（不写磁盘，并检查最短原子间距）："
 msgstr ""
-"If you edited a workflow JSON by hand—or got one from a colleague or an "
-"AI assistant—run `validate` first to check the schema version, card "
-"names, and every parameter without generating structures:"
+"If you edited the JSON by hand or received a workflow from a colleague or"
+" an AI assistant, run `validate` to check the schema version, card class "
+"names, parameters, and estimated output size. Then use `--dry-run` for a "
+"bounded in-memory trial on the first seed frame. It checks the minimum "
+"interatomic distance without writing files."
 
 #: ../../source/workflows/run-workflow-from-cli.md:64
 #: 279f05e7533c4977b936d06b7e546587
@@ -241,20 +249,23 @@ msgstr "Run and Export"
 msgid "nepkit workflow run flow.json -i input.xyz -o output.xyz\n"
 msgstr "nepkit workflow run flow.json -i input.xyz -o output.xyz\n"
 
-#: ../../source/workflows/run-workflow-from-cli.md:77
+#: ../../source/workflows/run-workflow-from-cli.md:59
 #: 8ec6a8a5a2814c648e273c95d29c4f88
-msgid "默认导出**全部卡片**的输出，也就是每一级的结果都会写进同一个文件。这和在界面里用 「查看全部输出」导出的范围一致。"
+msgid ""
+"默认导出最终结果（`--scope final`）；需要导出所有中间阶段时传 `--scope all`，需要按分支分别 写出文件时对未合并的 "
+"`WorkflowFork` 使用 `--output-dir DIR`。"
 msgstr ""
-"By default every **card** output is exported, so each stage's result "
-"lands in the same file. This matches the \"View all outputs\" scope in "
-"the interface."
+"By default, the command exports the final results (`--scope final`). Use "
+"`--scope all` to include all intermediate stages. For an unmerged "
+"`WorkflowFork`, use `--output-dir DIR` to write a separate file for each "
+"branch."
 
-#: ../../source/workflows/run-workflow-from-cli.md:80
+#: ../../source/workflows/run-workflow-from-cli.md:62
 #: 6c417528559d46d59b9a65117e1718a6
-msgid "按需只导出某张卡片的结果，用 `--card` 指定卡片类名，可以重复多次："
+msgid "按需只导出某张卡片或某个阶段的结果，用 `--card` 或 `--stage` 指定，可以重复多次："
 msgstr ""
-"To export only one card's result, pass its class name with `--card`; "
-"repeat it for several cards:"
+"Use `--card` or `--stage` to export results from a specific card or "
+"stage. Repeat either option to select more than one."
 
 #: ../../source/workflows/run-workflow-from-cli.md:82
 #: aaee0fe7cc96476684e616444a8f2935
@@ -276,24 +287,26 @@ msgstr ""
 "The card class name is the `class` field in the JSON, the same class the "
 "card uses in the interface."
 
-#: ../../source/workflows/run-workflow-from-cli.md:90
+#: ../../source/workflows/run-workflow-from-cli.md:72
 #: ff63a08f07f0470ead34b372b9d95b1a
-msgid "输出格式为 extxyz，与界面导出保持一致。`-q` 只打印错误，适合放进脚本。"
+msgid "输出格式为 extxyz，与界面导出保持一致。`-q` 只打印错误，`--json` 输出机器可读的执行摘要， 适合放进脚本。"
 msgstr ""
-"The output format is extxyz, consistent with the interface. `-q` prints "
-"errors only, which suits scripts."
+"The CLI exports extxyz files just like the desktop app. Use `-q` to show "
+"only errors or `--json` to get a machine-readable run summary for "
+"scripts."
 
 #: ../../source/workflows/run-workflow-from-cli.md:92
 #: 409f53b51bf24d1ca6dc769b67e6d073
 msgid "输出分两路"
 msgstr "Two Separate Streams"
 
-#: ../../source/workflows/run-workflow-from-cli.md:94
+#: ../../source/workflows/run-workflow-from-cli.md:77
 #: 3e979cf4de914999bc7e3b553c0ce76c
-msgid "结果摘要走标准输出，错误走标准错误，脚本可以直接分开读："
+msgid "结果摘要走标准输出，阶段进度和错误走标准错误，脚本可以直接分开读："
 msgstr ""
-"The result summary goes to standard output and errors go to standard "
-"error, so a script can read each separately:"
+"The CLI writes the result summary to standard output and sends stage "
+"progress and errors to standard error. Scripts can read the two streams "
+"separately."
 
 #: ../../source/workflows/run-workflow-from-cli.md:96
 #: 69ee82ba501348828e02e92877ad3cba
@@ -339,12 +352,12 @@ msgstr ""
 " is the sum of every card output, usually larger than the final stage; "
 "use `--card` to see a single stage."
 
-#: ../../source/workflows/run-workflow-from-cli.md:117
+#: ../../source/workflows/run-workflow-from-cli.md:93
 #: 8e5ad326523f42d5b34b0cff987b0c1b
-msgid "输出只用 ASCII 字符，所以在 Windows 中文终端（cp936）里不会乱码，也可以直接按空白列拆开："
+msgid "终端纯文本输出始终保持 ASCII 安全，在 Windows 中文终端（cp936）里不会乱码；需要脚本解析时 优先使用 `--json`。"
 msgstr ""
-"The output uses ASCII only, so it is not garbled in a Windows Chinese "
-"console (cp936) and can be split on whitespace:"
+"Plain text output uses ASCII to display correctly in Chinese Windows "
+"consoles (cp936). For scripts, use `--json` to simplify parsing."
 
 #: ../../source/workflows/run-workflow-from-cli.md:119
 #: b6473259ce1e431b85d007e53f851f45
@@ -356,18 +369,18 @@ msgstr ""
 "nepkit workflow run flow.json -i input.xyz -o out.xyz | awk '$3==\"in\" "
 "{print $1, $5}'\n"
 
-#: ../../source/workflows/run-workflow-from-cli.md:123
+#: ../../source/workflows/run-workflow-from-cli.md:96
 #: e48618f3a7d5429e9b38b3ce5091bb0d
-msgid "默认情况下标准错误只会出现错误信息，不会混入库内部的计时和调试日志——即使界面里把日志级别 设成了「调试」也一样，因为命令行不以界面设置为准。"
+msgid "默认情况下标准错误只打印阶段进度与错误信息，不会混入库内部的调试日志——即使界面里把日志级别 设成了「调试」也一样，因为命令行不以界面设置为准。"
 msgstr ""
-"By default standard error carries only errors and never the library's "
-"timing or debug logs, even when the interface log level is set to "
-"\"Debug\": the command line does not follow the interface setting."
+"By default, standard error shows only stage progress and errors. The CLI "
+"omits internal debug logs even when the desktop app’s log level is set to"
+" Debug."
 
-#: ../../source/workflows/run-workflow-from-cli.md:126
+#: ../../source/workflows/run-workflow-from-cli.md:99
 #: ce646b1f97ee4e8c835caf667ea1a882
-msgid "需要看库内部的诊断信息（例如某张卡的耗时）时加 `-v`："
-msgstr "Add `-v` to see library diagnostics such as per-card timings:"
+msgid "需要看库内部的诊断信息（例如某张卡的内部耗时）时加 `-v`："
+msgstr "Add `-v` to see internal diagnostics such as per-card timings."
 
 #: ../../source/workflows/run-workflow-from-cli.md:128
 #: 0bd0e11417fe44678e5adde59da02c8a
@@ -883,16 +896,31 @@ msgid ""
 "nepkit audit train.xyz --model nep.txt --json -o audit_summary.json\n"
 msgstr ""
 
-#: ../../source/workflows/run-workflow-from-cli.md:320
+#: ../../source/workflows/run-workflow-from-cli.md:288
+msgid ""
+"默认文本输出优先展示总体结论（`READY` / `REVIEW RECOMMENDED` / `ACTION REQUIRED`）、标签覆盖率 "
+"以及各问题对应的样例帧编号；加 `-v` 可展开完整维度状态与详细说明。"
+msgstr ""
+"The default text summary shows the overall verdict (`READY` / `REVIEW "
+"RECOMMENDED` / `ACTION REQUIRED`), label coverage, and example frame "
+"numbers for each issue. Add `-v` to see the status and details of each "
+"check."
+
+#: ../../source/workflows/run-workflow-from-cli.md:291
 #: 176992272b3d4f07a77d23cce4d07748
 msgid ""
 "默认输出会自动去掉本机文件路径，方便直接发给合作者或放进工单；如果需要保留原始路径，加上 `--include-"
-"paths`。只关心基础体检、不想跑相或磁分类时，可加 `--no-phase` 或 `--no-magnetism`。"
+"paths`。只关心基础体检、不想跑相或磁分类时，可加 `--no-phase` 或 `--no-"
+"magnetism`。需要在脚本里按质量门禁中断流程时，传入 `--fail-on blocker` 或 `--fail-on "
+"review`（命中时返回退出码 `1`，输入/IO 错误返回 `2`）。"
 msgstr ""
-"Local file paths are stripped by default so the summary is safe to share "
-"with collaborators or attach to tickets; pass `--include-paths` if you "
-"want them kept. Add `--no-phase` or `--no-magnetism` when you only want "
-"basic checks."
+"By default, the report omits local file paths so you can share it with "
+"collaborators or attach it to a ticket. Use `--include-paths` to keep the"
+" paths. For basic checks, skip phase or magnetic classification with "
+"`--no-phase` or `--no-magnetism`. To stop a script on a quality issue, "
+"use `--fail-on blocker` or `--fail-on review`. The command exits with "
+"code `1` when the selected condition is met and `2` for input or I/O "
+"errors."
 
 #: ../../source/workflows/run-workflow-from-cli.md:324
 #: 51c1a802f8194d8bb2a15f59f2a37ec8
@@ -963,12 +991,13 @@ msgstr ""
 msgid "查询卡片与参数目录（`nepkit cards`）"
 msgstr "Inspect the card catalog (`nepkit cards`)"
 
-#: ../../source/workflows/run-workflow-from-cli.md:349
+#: ../../source/workflows/run-workflow-from-cli.md:298
 #: 3e8f6b3be9624ca382e6ebe8a99ef773
-msgid "写自动化脚本或手改工作流 JSON 时，可以用 `nepkit cards` 直接查卡片类名和参数字段："
+msgid "写自动化脚本或手改工作流 JSON 时，可以用 `nepkit cards` 按类别浏览卡片，或查看指定卡片的参数 默认值与约束："
 msgstr ""
-"Look up card class names and parameter schemas directly when writing "
-"scripts or hand-editing workflow JSON:"
+"When writing scripts or editing workflow JSON by hand, use `nepkit cards`"
+" to browse cards by category or check the parameter defaults and "
+"constraints for a specific card."
 
 #: ../../source/workflows/run-workflow-from-cli.md:351
 #: 8dd6cd311aff4332836bd8fe70cd2dbe

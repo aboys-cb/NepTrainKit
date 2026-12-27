@@ -409,8 +409,8 @@ msgstr ""
 "reference data."
 
 #: ../../source/module/model-validation.md:75 691e1a1e9c85469fb8bfd3a1c70b5d9f
-msgid "预测缓存、分享包与命令行"
-msgstr "Prediction cache, share packages, and CLI"
+msgid "预测缓存与分享包"
+msgstr "Prediction cache and share packages"
 
 #: ../../source/module/model-validation.md:77 b8edd70d1ff2497f94a5d929236450fb
 msgid ""

@@ -968,12 +968,65 @@ def test_dynamic_card_validation_errors_use_complete_templates(language):
 
 
 def test_distribution_plot_labels_use_chinese_catalog():
-    from NepTrainKit.ui.canvas.pyqtgraph.distribution import _tr as pg_tr
-    from NepTrainKit.ui.canvas.vispy.distribution import _tr as vispy_tr
+    from NepTrainKit.ui.canvas.qpainter.distribution import _tr as qpainter_tr
 
     app = QApplication.instance() or QApplication([])
     i18n.install_translator(app, "zh_CN")
-    for translate in (pg_tr, vispy_tr):
-        assert translate("Count") == "数量"
-        assert translate("value") == "数值"
-        assert translate("Groups: {count}").format(count=3) == "组数：3"
+    assert qpainter_tr("Count") == "数量"
+    assert qpainter_tr("value") == "数值"
+    assert qpainter_tr("Groups: {count}").format(count=3) == "组数：3"
+
+
+@pytest.mark.parametrize("language", ["en_US", "zh_CN"])
+def test_validation_core_errors_translate_cleanly_without_qt_in_core(language):
+    import re
+
+    app = QApplication.instance() or QApplication([])
+    i18n.install_translator(app, language)
+
+    root = Path(__file__).resolve().parents[1]
+    han = re.compile(r"[\u4e00-\u9fff]")
+    for rel in (
+        "src/NepTrainKit/core/validation/protocols/diagnostic.py",
+        "src/NepTrainKit/core/validation/package.py",
+        "src/NepTrainKit/core/validation/service.py",
+    ):
+        source = (root / rel).read_text(encoding="utf-8")
+        assert "PySide6" not in source, f"Headless module {rel} must not import PySide6"
+        assert not han.search(source), f"Core validation module {rel} still contains hardcoded Chinese"
+
+    cases = (
+        (
+            "Validation currently supports NEP models only.",
+            "验证目前仅支持 NEP 模型。",
+        ),
+        (
+            "Provide a local NEP file or a directory containing nep.txt.",
+            "请提供本地 NEP 文件或包含 nep.txt 的目录。",
+        ),
+        (
+            "v1 sharing packages do not support the reference-free diagnostic protocol.",
+            "v1 分享包不支持无参考诊断协议。",
+        ),
+        (
+            "Magnetic diagnostics require explicit 3D magnetic moments, and the target atom moment cannot be zero.",
+            "磁性诊断需要明确的三维磁矩；目标原子磁矩不能为零。",
+        ),
+        (
+            "A plan with this name already exists; choose a different name.",
+            "已有同名方案，请使用新名称。",
+        ),
+    )
+    for english, chinese in cases:
+        assert translate_runtime_message(english) == (chinese if language == "zh_CN" else english)
+
+    # ValidationWorkspace localized labels
+    assert QCoreApplication.translate("ValidationWorkspace", "{value} ↓ Improved").format(value="0.1") == (
+        "0.1 ↓改善" if language == "zh_CN" else "0.1 ↓ Improved"
+    )
+    assert QCoreApplication.translate("ValidationWorkspace", "{value} ↑ Regressed").format(value="0.2") == (
+        "0.2 ↑退化" if language == "zh_CN" else "0.2 ↑ Regressed"
+    )
+    assert QCoreApplication.translate("ValidationWorkspace", "{name} (Baseline)").format(name="v1") == (
+        "v1 (基准)" if language == "zh_CN" else "v1 (Baseline)"
+    )

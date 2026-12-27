@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from qfluentwidgets import CaptionLabel, StrongBodyLabel
+from qfluentwidgets import CaptionLabel, MessageBox, StrongBodyLabel
 from shiboken6 import isValid
 
 from NepTrainKit.core import CardManager, MessageManager
@@ -667,6 +667,25 @@ class CardGroup(MakeDataCardWidget):
             self._reflow_cards()
         super().resizeEvent(event)
 
+    def _confirm_user_close(self) -> bool:
+        """Ask confirmation before closing a visible group with nested child cards."""
+        child_count = len(self._cards) + (
+            1 if self.filter_card is not None and isValid(self.filter_card) else 0
+        )
+        if child_count <= 0 or not self.isVisible():
+            return True
+        box = MessageBox(
+            self.tr("Remove Branch Merge?"),
+            self.tr(
+                "This Branch Merge contains {count} nested card(s). "
+                "Removing it will also delete all child cards inside it."
+            ).format(count=child_count),
+            self.window(),
+        )
+        box.yesButton.setText(self.tr("Remove"))
+        box.cancelButton.setText(self.tr("Cancel"))
+        return bool(box.exec())
+
     def closeEvent(self, event):
         """Close nested cards before destroying the group widget.
         
@@ -677,6 +696,8 @@ class CardGroup(MakeDataCardWidget):
         """
         for card in self.card_list:
             card.close()
+        if self.filter_card is not None and isValid(self.filter_card):
+            self.filter_card.close()
         self.deleteLater()
         super().closeEvent(event)
 

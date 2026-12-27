@@ -1,7 +1,5 @@
 """Card for generating vacancy configurations according to rules."""
 
-import json
-
 from PySide6.QtCore import Qt
 from qfluentwidgets import (
     CaptionLabel,
@@ -278,33 +276,4 @@ class RandomVacancyCard(MakeDataCard):
             Serialized configuration previously produced by ``to_dict``.
         """
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        if raw_params:
-            params = RandomVacancyParams(
-                rules=raw_params.get("rules", []),
-                max_structures=raw_params.get("max_structures", 1),
-                use_seed=raw_params.get("use_seed", False),
-                seed=raw_params.get("seed", 0),
-            )
-        else:
-            rules = data_dict.get("rules", "")
-            if isinstance(rules, str):
-                try:
-                    rules = json.loads(rules)
-                except Exception:
-                    rules = []
-            params = RandomVacancyParams(
-                rules=rules,
-                max_structures=int(
-                    self._legacy_scalar(data_dict.get("max_atoms_condition", 1), 1)
-                ),
-                use_seed=data_dict.get("use_seed", False),
-                seed=int(self._legacy_scalar(data_dict.get("seed", 0), 0)),
-            )
-        self.set_params(params)
-
-    @staticmethod
-    def _legacy_scalar(value, default):
-        if isinstance(value, (list, tuple)):
-            return value[0] if value else default
-        return value if value is not None else default
+        self.restore_params_from_dict(RandomVacancyParams, data_dict)

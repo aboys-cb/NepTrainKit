@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QApplication, QDialog
 from qfluentwidgets import CaptionLabel, TableWidget
 
 from NepTrainKit.core.validation.protocols.response import ReferenceResponseProtocol, ResponseSpec
+from NepTrainKit.ui.canvas.qpainter.curve import QPainterCurvePlot
 from NepTrainKit.ui.views.model_library import RunDetailPanel
 from test_accuracy_comparison_plot import curve_mode as curve_mode
 from test_reference_response import exchange_frames
@@ -27,6 +28,7 @@ def test_eos_fit_annotations_follow_models_and_stay_out_of_values(scored, curve_
     panel.show_runs(benchmark, entries)
     panel.show(); QApplication.processEvents()
     plot, = panel.eos_plots
+    assert isinstance(plot, QPainterCurvePlot)
     assert len(plot.listDataItems()) == 3
     annotations = [c for c in panel._curves[scored.new['id']] if c.property('auxiliary')]
     assert len(annotations) == 3
@@ -81,12 +83,12 @@ def test_discrete_offsets_and_exchange_views_keep_category_identity(curve_mode, 
     assert '#2266aa' in plot.point_hover.text() and '#ff6600' in plot.point_hover.text()
     panel.exchange_picker.items['d_projection'].click()
     plot, = panel.eos_plots
+    assert isinstance(plot, QPainterCurvePlot)
     assert 'Chiral D projection' in plot.axis_titles[1]
     ref, predicted = plot.listDataItems()
     np.testing.assert_allclose(ref.yData, [.3])
     np.testing.assert_allclose(predicted.yData, [.33])
-    low, high = ((plot.view.camera.rect.bottom, plot.view.camera.rect.top) if hasattr(plot, 'view') else
-                 plot.getViewBox().viewRange()[1])
+    low, high = plot.getViewBox().viewRange()[1]
     assert low <= 0 <= high
     assert any('Projection unavailable: old' == label.text() for label in panel.eos_cards[0].findChildren(CaptionLabel))
     assert 'exchange' not in old and model['predicted'] != [.33]

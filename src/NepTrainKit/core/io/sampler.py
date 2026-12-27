@@ -11,9 +11,16 @@ import numpy as np
 import numpy.typing as npt
 
 try:
+    from scipy.spatial.distance import cdist as _scipy_cdist
+except ImportError:  # pragma: no cover - optional fallback when scipy is absent
+    _scipy_cdist = None
+
+try:
     from NepTrainKit._native import _sampling as _native_sampling
 except ImportError:  # Source trees may not have built native helpers yet.
     _native_sampling = None
+
+_MAX_CDIST_CHUNK_BYTES = 32 * 1024 * 1024
 
 from NepTrainKit.core import MessageManager
 from NepTrainKit.core.io.importers import import_structures
@@ -85,8 +92,53 @@ def pca(
     X_pca = np.dot(X_centered, eigenvectors[:, :n_components])
     return X_pca.astype(np.float32)
 
+def _cdist_output_dtype(X: npt.NDArray[np.generic], Y: npt.NDArray[np.generic]) -> np.dtype:
+    result_dtype = np.result_type(X.dtype, Y.dtype)
+    if np.issubdtype(result_dtype, np.floating):
+        return result_dtype
+    return np.dtype(np.float64)
+
+
+def _compute_cdist_block_sizes(
+    n_rows: int,
+    n_cols: int,
+    n_dims: int,
+    max_rows: int = 2048,
+) -> tuple[int, int]:
+    """Choose ``(row_block, col_block)`` so temporary chunk buffers stay under 64 MB."""
+    row_cap = max(1, min(int(n_rows), int(max_rows)))
+    if n_dims > 0:
+        max_vec_rows = max(1, (_MAX_CDIST_CHUNK_BYTES // 4) // (n_dims * 8))
+        row_cap = min(row_cap, max_vec_rows)
+    max_elems = max(1, _MAX_CDIST_CHUNK_BYTES // 8)
+    col_cap = max(1, min(int(n_cols), max_elems // row_cap))
+    if n_dims > 0:
+        max_vec_cols = max(1, (_MAX_CDIST_CHUNK_BYTES // 4) // (n_dims * 8))
+        col_cap = min(col_cap, max_vec_cols)
+    return row_cap, col_cap
+
+
+def _cdist_block(
+    x_block: npt.NDArray[np.generic],
+    y_block: npt.NDArray[np.generic],
+    metric: str = "euclidean",
+) -> npt.NDArray[np.float64]:
+    if _scipy_cdist is not None:
+        return _scipy_cdist(x_block, y_block, metric=metric)
+    x64 = np.asarray(x_block, dtype=np.float64)
+    y64 = np.asarray(y_block, dtype=np.float64)
+    x_sq = np.einsum("ij,ij->i", x64, x64)[:, np.newaxis]
+    y_sq = np.einsum("ij,ij->i", y64, y64)[np.newaxis, :]
+    sq = np.maximum(x_sq + y_sq - 2.0 * (x64 @ y64.T), 0.0)
+    if metric == "sqeuclidean":
+        return sq
+    if metric == "euclidean":
+        return np.sqrt(sq)
+    raise ValueError(f"Unsupported metric without scipy: {metric}")
+
+
 def numpy_cdist(X: npt.NDArray[np.float32], Y: npt.NDArray[np.float32]) -> npt.NDArray[np.float32]:
-    """Compute pairwise Euclidean distances using broadcasting.
+    """Compute pairwise Euclidean distances using bounded-memory chunking.
 
     Parameters
     ----------
@@ -109,9 +161,97 @@ def numpy_cdist(X: npt.NDArray[np.float32], Y: npt.NDArray[np.float32]) -> npt.N
     >>> numpy_cdist(X, Y).shape
     (2, 3)
     """
-    diff = X[:, np.newaxis, :] - Y[np.newaxis, :, :]
-    squared_dist = np.sum(np.square(diff), axis=2)
-    return np.sqrt(squared_dist)
+    X_arr = np.asarray(X)
+    Y_arr = np.asarray(Y)
+    if X_arr.ndim != 2 or Y_arr.ndim != 2:
+        raise ValueError("numpy_cdist expects two-dimensional arrays")
+    if X_arr.shape[1] != Y_arr.shape[1]:
+        raise ValueError("X and Y must have the same number of columns")
+    n_rows, n_dims = X_arr.shape
+    n_cols = Y_arr.shape[0]
+    out_dtype = _cdist_output_dtype(X_arr, Y_arr)
+    if n_rows == 0 or n_cols == 0:
+        return np.empty((n_rows, n_cols), dtype=out_dtype)
+
+    out = np.empty((n_rows, n_cols), dtype=out_dtype)
+    row_block, col_block = _compute_cdist_block_sizes(n_rows, n_cols, n_dims)
+    for row_start in range(0, n_rows, row_block):
+        row_end = min(row_start + row_block, n_rows)
+        x_chunk = X_arr[row_start:row_end]
+        for col_start in range(0, n_cols, col_block):
+            col_end = min(col_start + col_block, n_cols)
+            y_chunk = Y_arr[col_start:col_end]
+            out[row_start:row_end, col_start:col_end] = _cdist_block(
+                x_chunk, y_chunk, metric="euclidean"
+            )
+    return out
+
+
+def min_cdist_rows(
+    X: npt.NDArray[np.generic],
+    Y: npt.NDArray[np.generic],
+    metric: str = "sqeuclidean",
+    chunk_rows: int = 2048,
+) -> npt.NDArray[np.generic]:
+    """Compute ``min_j dist(X[i], Y[j])`` in streaming row/column chunks.
+
+    Avoids allocating either the ``O(N * M * D)`` broadcast tensor or the
+    ``O(N * M)`` full pairwise distance matrix.
+
+    Parameters
+    ----------
+    X : numpy.ndarray
+        Query matrix of shape ``(N, D)``.
+    Y : numpy.ndarray
+        Reference matrix of shape ``(M, D)``.
+    metric : str, default="sqeuclidean"
+        Distance metric forwarded to ``cdist`` (e.g. ``"sqeuclidean"`` or
+        ``"euclidean"``).
+    chunk_rows : int, default=2048
+        Maximum number of ``X`` rows processed per block.
+
+    Returns
+    -------
+    numpy.ndarray
+        One-dimensional array of length ``N`` holding each row's minimum
+        distance to ``Y``.
+    """
+    X_arr = np.asarray(X)
+    Y_arr = np.asarray(Y)
+    if X_arr.ndim != 2 or Y_arr.ndim != 2:
+        raise ValueError("min_cdist_rows expects two-dimensional arrays")
+    if X_arr.shape[1] != Y_arr.shape[1]:
+        raise ValueError("X and Y must have the same number of columns")
+    n_rows, n_dims = X_arr.shape
+    n_cols = Y_arr.shape[0]
+    out_dtype = _cdist_output_dtype(X_arr, Y_arr)
+    if n_rows == 0:
+        return np.empty((0,), dtype=out_dtype)
+    if n_cols == 0:
+        return np.full((n_rows,), np.inf, dtype=out_dtype)
+
+    use_sqrt_after = metric == "euclidean"
+    block_metric = "sqeuclidean" if use_sqrt_after else metric
+    row_block, col_block = _compute_cdist_block_sizes(
+        n_rows,
+        n_cols,
+        n_dims,
+        max_rows=max(1, int(chunk_rows)),
+    )
+    min_values = np.empty((n_rows,), dtype=out_dtype)
+    for row_start in range(0, n_rows, row_block):
+        row_end = min(row_start + row_block, n_rows)
+        x_chunk = X_arr[row_start:row_end]
+        row_min = np.full((row_end - row_start,), np.inf, dtype=np.float64)
+        for col_start in range(0, n_cols, col_block):
+            col_end = min(col_start + col_block, n_cols)
+            y_chunk = Y_arr[col_start:col_end]
+            block_dist = _cdist_block(x_chunk, y_chunk, metric=block_metric)
+            np.minimum(row_min, np.min(block_dist, axis=1), out=row_min)
+        if use_sqrt_after:
+            np.sqrt(np.maximum(row_min, 0.0), out=row_min)
+        min_values[row_start:row_end] = row_min
+    return min_values
 
 
 def _farthest_point_sampling_numpy(
@@ -133,8 +273,7 @@ def _farthest_point_sampling_numpy(
     selected_mask = np.zeros(n_points, dtype=bool)
 
     if selected_data is not None:
-        distances_to_samples = numpy_cdist(points, selected_data)
-        min_distances = np.min(distances_to_samples, axis=1)
+        min_distances = min_cdist_rows(points, selected_data, metric="euclidean")
 
     else:
         first_index = 0
@@ -332,22 +471,55 @@ def incremental_fps_with_r2(
     (list[int], float)
         Selected indices and the final R² value.
     """
+    points = np.asarray(points, dtype=np.float32)
     n_points = int(points.shape[0])
     if n_points == 0:
         return [], 0.0
     if n_samples is None or n_samples <= 0 or n_samples > n_points:
         n_samples = n_points
+    else:
+        n_samples = int(n_samples)
 
-    points = np.asarray(points, dtype=np.float32)
+    selected_array: npt.NDArray[np.float32] | None = None
+    if selected_data is not None:
+        candidate_selected = np.asarray(selected_data, dtype=np.float32)
+        if candidate_selected.size != 0:
+            selected_array = candidate_selected
+
+    target_r2 = float(r2_threshold)
+    min_distance = float(min_dist)
+    if (
+        _native_sampling is not None
+        and hasattr(_native_sampling, "farthest_point_sampling_trace")
+        and points.ndim == 2
+        and (
+            selected_array is None
+            or (selected_array.ndim == 2 and selected_array.shape[1] == points.shape[1])
+        )
+        and min_distance <= 0.0
+        and 0.0 < target_r2 <= 1.0
+    ):
+        sampled_indices, coverage, _radii, initial_coverage = (
+            _native_sampling.farthest_point_sampling_trace(
+                points,
+                n_samples,
+                target_r2,
+                selected_array,
+            )
+        )
+        final_r2 = float(coverage[-1]) if len(coverage) else float(initial_coverage)
+        return [int(idx) for idx in sampled_indices], final_r2
+
     overall_mean = np.mean(points, axis=0)
-    total_variance = float(np.sum((points - overall_mean) ** 2))
+    total_variance = float(
+        np.sum(np.square(points.astype(np.float64) - overall_mean.astype(np.float64)))
+    )
 
     # Initialise distance field, optionally warm-started
-    sampled_indices: list[int] = []
+    sampled_indices = []
     selected_mask = np.zeros(n_points, dtype=bool)
-    if isinstance(selected_data, np.ndarray) and selected_data.size != 0:
-        distances_to_samples = numpy_cdist(points, selected_data)
-        min_distances = np.min(distances_to_samples, axis=1)
+    if selected_array is not None:
+        min_distances = min_cdist_rows(points, selected_array, metric="euclidean")
     else:
         first_index = 0
         sampled_indices.append(first_index)
@@ -363,7 +535,9 @@ def incremental_fps_with_r2(
             np.maximum(min_distances, 0.0),
             0.0,
         )
-        residual_variance = float(np.sum(np.square(residual_distances)))
+        residual_variance = float(
+            np.sum(np.square(residual_distances, dtype=np.float64))
+        )
         return float(np.clip(1.0 - residual_variance / total_variance, 0.0, 1.0))
 
     # Degenerate candidates need one representative only when no warm start exists.

@@ -54,7 +54,7 @@ INFO_BORDER = "#A5D8FF"
 
 # --- Plots ------------------------------------------------------------------
 # Defaults for the ``plot`` config section.  Users can still override every
-# value from Settings; see ``migrate_plot_palette`` in ``core.types``.
+# value from Settings; see ``migrate_plot_palette`` in ``ui.plot_style``.
 PLOT_BACKGROUND = "#FFFFFF"
 PLOT_MARKER_EDGE = "#2F6FA8"
 PLOT_MARKER_FACE = "#FFFFFF"
@@ -70,3 +70,10 @@ PLOT_LOADED_OVERLAY = "#1E78D7"
 PLOT_LOADED_OVERLAY_EDGE = "#1450B4"
 PLOT_AXIS = "#5F6B73"
 PLOT_TITLE = "#1B1F23"
+# Publication-grade 2D scatter canvas tokens.
+PLOT_CARD_BG = SURFACE
+PLOT_BORDER = BORDER_STRONG
+PLOT_GRID = "#EDF2F7"
+PLOT_DIAGONAL = "#64748B"
+PLOT_CURRENT_HALO = "#FFFFFF"
+PLOT_DEFAULT_FACE_ALPHA = 0.22

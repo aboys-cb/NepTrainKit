@@ -2,13 +2,13 @@
 # -*- coding: utf-8 -*-
 """Core NEP result data loaders and helpers."""
 import traceback
+from hashlib import sha256
 import json
 from loguru import logger
 from pathlib import Path
 from typing import Any
 import numpy.typing as npt
 import numpy as np
-from PySide6.QtCore import QCoreApplication
 from NepTrainKit import module_path
 from NepTrainKit.core.adapter_api import (
     ChargePrediction,
@@ -238,6 +238,29 @@ class NepTrainResultData(ResultData):
         self._validated_energy_array: npt.NDArray[Any] | None = None
         self._validated_force_array: npt.NDArray[Any] | None = None
         self._legacy_prediction_outputs: set[str] = set()
+        self._verified_prediction_hash: str | None = None
+        self._aligned_output_digests: dict[Path, tuple[tuple[int, ...], bytes]] = {}
+        self._external_predictions = False
+
+    @property
+    def uses_imported_predictions(self) -> bool:
+        return self._external_predictions
+
+    @property
+    def prediction_source(self) -> str:
+        return "nep_external" if self._external_predictions else super().prediction_source
+
+    @property
+    def descriptor_model_path(self) -> Path | None:
+        return None if self._external_predictions else self.nep_txt_path
+
+    def _descriptor_model_identity(self) -> str:
+        # PCA is cached before _load_dataset publishes the prediction source.
+        # A neighbouring nep.txt cannot identify an external descriptor.out.
+        if getattr(self, "nep_calc", None) is None and not self._verified_prediction_hash:
+            return "none"
+        return super()._descriptor_model_identity()
+
     @property
     def datasets(self):
         """Return datasets exposed to the UI in display order."""
@@ -325,7 +348,9 @@ class NepTrainResultData(ResultData):
             selected = get_bundled_nep89_path()
             MessageManager.send_warning_message("No NEP model file found; the program will use nep89 instead.")
 
-        paths, has_charge, has_spin = cls._output_paths(dataset_path, selected or standard, outputs_only)
+        paths, has_charge, has_spin = cls._output_paths(
+            dataset_path, selected or standard, outputs_only, read_cache=cache_outputs is not False
+        )
         if not check_default and not outputs_only and cache_outputs is not False:
             paths["energy_out_path"].parent.mkdir(exist_ok=True)
         inst = cls(selected, dataset_path, **paths, charge_model=has_charge, spin_model=has_spin)
@@ -337,7 +362,7 @@ class NepTrainResultData(ResultData):
         return inst
 
     @staticmethod
-    def _output_paths(dataset_path: Path, nep_file: Path, outputs_only: bool = False):
+    def _output_paths(dataset_path: Path, nep_file: Path, outputs_only: bool = False, *, read_cache: bool = True):
         stem = dataset_path.stem
         directory = dataset_path.parent
         if nep_file.stem != "nep":
@@ -353,7 +378,7 @@ class NepTrainResultData(ResultData):
         charge = paths["charge_out_path"].is_file() and paths["bec_out_path"].is_file()
         if outputs_only:
             charge = paths["bec_out_path"].is_file()
-        elif not (base_outputs and (spin or charge or paths["stress_out_path"].is_file())):
+        elif not read_cache or not (base_outputs and (spin or charge or paths["stress_out_path"].is_file())):
             model_type = inspect_model(nep_file).model_type
             spin, charge = model_type == "spin", model_type == "charge"
         if not spin:
@@ -368,7 +393,9 @@ class NepTrainResultData(ResultData):
             return True
         selected = compatible_default_nep_model(self.nep_txt_path, self.structure.all_data)
         if selected != self.nep_txt_path:
-            paths, self.is_charge_model, self.is_spin_model = self._output_paths(self.data_xyz_path, selected)
+            paths, self.is_charge_model, self.is_spin_model = self._output_paths(
+                self.data_xyz_path, selected, read_cache=self.cache_outputs_enabled()
+            )
             for name, path in paths.items():
                 setattr(self, name, path)
             self.nep_txt_path = selected
@@ -441,6 +468,7 @@ class NepTrainResultData(ResultData):
     def _prediction_manifest_alignment_error(self) -> str | None:
         """Validate available NepTrainKit provenance without requiring a calculator."""
         self._legacy_prediction_outputs.clear()
+        self._verified_prediction_hash = None
         if not self.prediction_meta_path.exists():
             return None
         try:
@@ -471,14 +499,23 @@ class NepTrainResultData(ResultData):
             and recorded_model_hash != self._sha256(self.nep_txt_path)
         ):
             return "prediction.meta.json records a different NEP model"
+        # Reference alignment alone cannot identify the weights that generated an output.
+        verified_names = {item["name"] for item in record.get("outputs", []) if item.get("sha256")}
+        if (
+            recorded_model_hash
+            and self.nep_txt_path.is_file()
+            and record.get("dataset", {}).get("sha256")
+            and record["dataset"].get("structures") == len(self.atoms_num_list)
+            and record["dataset"].get("atoms") == int(np.sum(self.atoms_num_list))
+            and all(path.name in verified_names for path in self._prediction_output_paths() if path is not None)
+        ):
+            self._verified_prediction_hash = recorded_model_hash
         if (
             metadata.get("producer") == "NepTrainKit"
             and record.get("dataset", {}).get("sha256")
             and not record.get("preserves_missing_references")
         ):
-            self._legacy_prediction_outputs.update(
-                output["name"] for output in record.get("outputs", []) if output.get("sha256")
-            )
+            self._legacy_prediction_outputs.update(verified_names)
         return None
 
     def _restore_missing_cached_references(self, outputs) -> None:
@@ -537,10 +574,7 @@ class NepTrainResultData(ResultData):
 
         self._force_recalculate_outputs = True
         MessageManager.send_warning_message(
-            self.tr(
-                "Existing NEP outputs do not match the loaded structure order "
-                "({reason}). NepTrainKit will recalculate them."
-            ).format(reason=alignment_error)
+            self._format_output_order_mismatch_warning(alignment_error)
         )
         self.nep_calc = NepCalculator(
             model_file=self.nep_txt_path.as_posix(),
@@ -548,9 +582,17 @@ class NepTrainResultData(ResultData):
             chunk_max_atoms=Config.getint("nep", "chunk_max_atoms", 100000),
         )
 
+    @classmethod
+    def _format_output_order_mismatch_warning(cls, reason: str) -> str:
+        """Format the cached output order mismatch warning in NepTrainResultData context."""
+        return cls.tr(
+            "Existing NEP outputs do not match the loaded structure order "
+            "({reason}). NepTrainKit will recalculate them."
+        ).format(reason=reason)
+
     def _cached_descriptors_are_usable(self) -> bool:
         """Reject descriptors whenever the paired official outputs are stale."""
-        return not (self._force_recalculate_outputs or self._preserve_prediction_outputs)
+        return self.outputs_only or (self.cache_outputs_enabled() and not self._force_recalculate_outputs)
 
     def _load_descriptors(self) -> None:
         """Validate cached output alignment before loading paired descriptors."""
@@ -574,8 +616,39 @@ class NepTrainResultData(ResultData):
         )
         return np.array([])
 
+    def _aligned_external_output(self, path: Path | None, values: np.ndarray) -> np.ndarray:
+        """Reject a reordered file before its rows are attached to structure IDs."""
+        if path is None or not values.size:
+            return values
+        # On model reload, edited labels are reapplied after loading the original outputs.
+        digest = (values.shape, sha256(np.ascontiguousarray(values)).digest())
+        if self._prefetched_structures is not None and self._aligned_output_digests.get(path) == digest:
+            return values
+        structures = self.structure.now_data
+        if path == self.energy_out_path:
+            expected = np.array([s.per_atom_energy if s.has_energy else np.nan for s in structures])[:, None]
+        elif path == self.force_out_path:
+            expected = np.vstack([s.forces if s.has_forces else np.full((len(s), 3), np.nan) for s in structures])
+        elif path == self.spin_force_out_path:
+            expected = self._reference_spin_forces()
+        else:
+            expected = np.vstack([s.nep_virial if s.has_virial else np.full(6, np.nan) for s in structures])
+            if path == self.stress_out_path:
+                volumes = np.array([s.volume for s in structures])
+                scale = np.divide(self.atoms_num_list, volumes, out=np.full(len(volumes), np.nan), where=volumes != 0)
+                expected = expected * scale[:, None] * 160.21766208
+        error = self._cached_single_output_alignment_error(values, expected, path)
+        if error:
+            MessageManager.send_warning_message(
+                self.tr("Skipped invalid NEP output {file}.").format(file=path.name) + " " + error
+            )
+            return np.array([])
+        self._aligned_output_digests[path] = digest
+        return values
+
     def _load_dataset(self) -> None:
         """Populate plot datasets from cached outputs or by recalculating with NEP."""
+        self._external_predictions = False
         nep_in = {} if self.outputs_only else read_nep_in(self.data_xyz_path.with_name("nep.in"))
         bec_array = np.array([])
         charge_array = np.array([])
@@ -598,6 +671,8 @@ class NepTrainResultData(ResultData):
             else:
                 energy_array, force_array, virial_array, stress_array = results
         else:
+            self._external_predictions = self._verified_prediction_hash is None
+            self._loaded_model_hash = self._verified_prediction_hash
             storage_dtype = get_storage_float_dtype()
             energy_array = self._validated_energy_array
             if energy_array is None:
@@ -611,7 +686,8 @@ class NepTrainResultData(ResultData):
             stress_array = read_nep_out_file(self.stress_out_path, dtype=storage_dtype, ndmin=2)
             if self.spin_force_out_path:
                 spin_force_array = read_nep_out_file(self.spin_force_out_path, dtype=storage_dtype, ndmin=2)
-                spin_force_array = self._restore_cached_spin_force_reference(spin_force_array)
+                if not self._external_predictions or self.spin_force_out_path.name in self._legacy_prediction_outputs:
+                    spin_force_array = self._restore_cached_spin_force_reference(spin_force_array)
             if getattr(self, "is_charge_model", False):
                 if self.charge_out_path:
                     charge_array = read_nep_out_file(self.charge_out_path, dtype=storage_dtype, ndmin=2)
@@ -631,6 +707,13 @@ class NepTrainResultData(ResultData):
                 (self.spin_force_out_path, spin_force_array, "mforce", None, True),
                 (self.bec_out_path, bec_array, "bec", "has_bec", True),
             ))
+        if self.outputs_only:
+            energy_array = self._aligned_external_output(self.energy_out_path, energy_array)
+            force_array = self._aligned_external_output(self.force_out_path, force_array)
+        if self.outputs_only or self._external_predictions:
+            virial_array = self._aligned_external_output(self.virial_out_path, virial_array)
+            stress_array = self._aligned_external_output(self.stress_out_path, stress_array)
+            spin_force_array = self._aligned_external_output(self.spin_force_out_path, spin_force_array)
         self._energy_dataset = NepPlotData(energy_array, title="energy")
         default_forces = parse_forces_mode(Config.get("widget", "forces_data", ForcesMode.Raw))
         self._force_vector_dataset = (
@@ -639,15 +722,25 @@ class NepTrainResultData(ResultData):
             else None
         )
         if force_array.size != 0 and default_forces == ForcesMode.Norm:
-            force_array = aggregate_per_atom_to_structure(force_array, self.atoms_num_list, map_func=np.linalg.norm, axis=0)
-            self._force_dataset = NepPlotData(force_array, title="force")
+            norm_force_array = aggregate_per_atom_to_structure(
+                force_array,
+                self.atoms_num_list,
+                map_func=np.linalg.norm,
+                axis=0,
+            )
+            self._force_dataset = NepPlotData(norm_force_array, title="force")
+        elif self._force_vector_dataset is not None:
+            self._force_dataset = self._force_vector_dataset
         else:
-            groups = self.atoms_num_list if force_array.size else 1
-            self._force_dataset = NepPlotData(force_array, group_list=groups, title="force")
+            self._force_dataset = NepPlotData(force_array, group_list=1, title="force")
         # Spin force (magnetic force) dataset, display only
         if spin_force_array.size != 0:
-            self._spin_force_vector_dataset = NepPlotData(spin_force_array, group_list=self.atoms_num_list, title="mforce")
-            self._spin_force_dataset = NepPlotData(spin_force_array, group_list=self.atoms_num_list, title="mforce")
+            self._spin_force_vector_dataset = NepPlotData(
+                spin_force_array,
+                group_list=self.atoms_num_list,
+                title="mforce",
+            )
+            self._spin_force_dataset = self._spin_force_vector_dataset
         else:
             self._spin_force_vector_dataset = None
             self._spin_force_dataset = None
@@ -750,7 +843,8 @@ class NepTrainResultData(ResultData):
         ref_energies = np.array([s.energy if s.has_energy else np.nan for s in self.structure.now_data], dtype=np.float64)
         energy_array = concat_nep_dft_array(np.asarray(potentials, dtype=np.float64), ref_energies)
 
-        energy_array=energy_array/ self.atoms_num_list.reshape(-1, 1)
+        active_atoms_num = self.atoms_num_list[self.structure.now_indices]
+        energy_array = energy_array / active_atoms_num.reshape(-1, 1)
         energy_array = np.asarray(energy_array, dtype=get_storage_float_dtype())
         if energy_array.size != 0 and self.cache_outputs_enabled():
             np.savetxt(self.energy_out_path, energy_array, fmt='%.17g')
@@ -792,7 +886,8 @@ class NepTrainResultData(ResultData):
         tuple[numpy.ndarray, numpy.ndarray]
             Tuple of (virial_array, stress_array) stored for later plotting.
         """
-        coefficient = (self.atoms_num_list / np.array([s.volume for s in self.structure.now_data ]))[:, np.newaxis]
+        active_atoms_num = self.atoms_num_list[self.structure.now_indices]
+        coefficient = (active_atoms_num / np.array([s.volume for s in self.structure.now_data]))[:, np.newaxis]
 
         ref_virials = np.vstack([
             s.nep_virial if s.has_virial else np.full(6, np.nan, dtype=np.float64)
@@ -1026,7 +1121,8 @@ class _NepResponseResultData(ResultData):
         return result
 
     def _response_references(self) -> np.ndarray:
-        references = np.full((len(self.atoms_num_list), self._width), np.nan)
+        active_atoms_num = self.atoms_num_list[self.structure.now_indices]
+        references = np.full((len(active_atoms_num), self._width), np.nan)
         for row, structure in zip(references, self.structure.now_data):
             try:
                 values = getattr(structure, f"nep_{self._quantity}")
@@ -1057,11 +1153,7 @@ class _NepResponseResultData(ResultData):
             return array
         self._force_recalculate_outputs = True
         MessageManager.send_warning_message(
-            QCoreApplication.translate(
-                "NepTrainResultData",
-                "Existing NEP outputs do not match the loaded structure order "
-                "({reason}). NepTrainKit will recalculate them.",
-            ).format(reason=error)
+            NepTrainResultData._format_output_order_mismatch_warning(error)
         )
         return None
 
@@ -1086,10 +1178,11 @@ class _NepResponseResultData(ResultData):
             return np.column_stack([missing, references]).astype(get_storage_float_dtype())
 
         if predictions.shape != references.shape:
-            raise ValueError(QCoreApplication.translate(
-                "RuntimeMessage", "{filename} has shape {actual}; expected {expected}."
-            ).format(filename=self._response_path.name, actual=predictions.shape, expected=references.shape))
-        predictions = predictions / self.atoms_num_list[:, None]
+            raise ValueError(
+                f"{self._response_path.name} has shape {predictions.shape}; expected {references.shape}."
+            )
+        active_atoms_num = self.atoms_num_list[self.structure.now_indices]
+        predictions = predictions / active_atoms_num[:, None]
         response = np.column_stack([predictions, references]).astype(get_storage_float_dtype())
         if self.cache_outputs_enabled():
             with atomic_text_output(self._response_path) as file:

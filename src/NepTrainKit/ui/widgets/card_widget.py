@@ -11,10 +11,12 @@ from PySide6.QtCore import Property, QCoreApplication, QEvent, QMimeData, QPoint
 from PySide6.QtGui import QDesktopServices, QDrag, QFont, QIcon
 from PySide6.QtWidgets import QApplication, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import (
+    Action,
     CaptionLabel,
     CheckBox,
     FluentIcon,
     FluentStyleSheet,
+    RoundMenu,
     ToolTipFilter,
     ToolTipPosition,
     TransparentToolButton,
@@ -25,6 +27,12 @@ from qfluentwidgets.components.widgets.card_widget import CardSeparator, SimpleC
 from NepTrainKit.core import CardManager, MessageManager
 from NepTrainKit.core.card_manager import build_card_metadata
 from NepTrainKit.core.cards.operation import DatasetOperation, GeneratorOperation, StructureOperation
+from NepTrainKit.core.cards.params import (
+    CARD_ENVELOPE_KEYS,
+    has_legacy_migration,
+    migrate_card_params,
+    params_from_dict,
+)
 from NepTrainKit.core.io.atomic import atomic_text_output
 from NepTrainKit.core.magnetism import prepare_magnetic_extxyz_export
 from NepTrainKit.core.workflow import CARD_REGISTRY, card_operation_type
@@ -41,7 +49,14 @@ from .label import ProcessLabel
 
 def snapshot_card_dataset(dataset):
     """Copy arrays and nested info without retaining a live ASE calculator."""
-    return deepcopy([atoms.copy() for atoms in dataset])
+    snapshots = []
+    for atoms in dataset:
+        atoms_copy = atoms.copy()
+        info = getattr(atoms, "info", None)
+        if info is not None:
+            atoms_copy.info = deepcopy(info) if info else {}
+        snapshots.append(atoms_copy)
+    return snapshots
 
 
 def write_card_dataset(file, dataset, **kwargs):
@@ -251,7 +266,7 @@ class ShareCheckableHeaderCardWidget(CheckableHeaderCardWidget):
 
         self.close_button = TransparentToolButton(FluentIcon.CLOSE, self)
         self._compact_header_action(self.close_button, 11)
-        self.close_button.clicked.connect(self.close)
+        self.close_button.clicked.connect(self._on_close_button_clicked)
         self.close_button.setToolTip(self.tr("Close card"))
         self.close_button.setAccessibleName(self.tr("Close card"))
         self.close_button.installEventFilter(ToolTipFilter(self.close_button, 300, ToolTipPosition.TOP))
@@ -271,6 +286,15 @@ class ShareCheckableHeaderCardWidget(CheckableHeaderCardWidget):
         self.headerLayout.addWidget(self.export_button, 0, Qt.AlignmentFlag.AlignRight)
         self.headerLayout.addWidget(self.close_button, 0, Qt.AlignmentFlag.AlignRight)
         self.refresh_doc_button()
+
+    def _confirm_user_close(self) -> bool:
+        """Return True when closing this card via its close button should proceed."""
+        return True
+
+    def _on_close_button_clicked(self) -> None:
+        """Handle clicking the card header close button."""
+        if self._confirm_user_close():
+            self.close()
 
     def set_category_tag(self, text: str) -> None:
         """Update the small category pill shown next to the card title."""
@@ -417,6 +441,7 @@ class MakeDataCardWidget(ShareCheckableHeaderCardWidget):
 
     windowStateChangedSignal = Signal()
     viewOutputSignal = Signal(object)
+    runFromHereSignal = Signal(object)
     dragStartedSignal = Signal(object)
     dragFinishedSignal = Signal(object, bool)
     presentationChanged = Signal()
@@ -642,6 +667,26 @@ class MakeDataCardWidget(ShareCheckableHeaderCardWidget):
     def request_view_output(self) -> None:
         """Request opening this card's current result dataset."""
         self.viewOutputSignal.emit(self)
+
+    def request_run_from_here(self) -> None:
+        """Request running the workflow starting from this card."""
+        self.runFromHereSignal.emit(self)
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802 - Qt override
+        """Offer quick per-card actions such as Run from this card."""
+        if not self.headerView.geometry().contains(event.pos()):
+            super().contextMenuEvent(event)
+            return
+        menu = RoundMenu(parent=self)
+        run_action = Action(
+            FluentIcon.PLAY,
+            self.tr("Run from this card"),
+            self,
+        )
+        run_action.triggered.connect(self.request_run_from_here)
+        menu.addAction(run_action)
+        menu.exec(event.globalPos())
+        event.accept()
 
     def set_output_available(self, available: bool) -> None:
         """Keep the card-level output action aligned with its result state."""
@@ -1052,6 +1097,40 @@ class MakeDataCard(MakeDataCardWidget):
 
     def set_params(self, params) -> None:
         """Apply UI-independent operation parameters to the card widgets."""
+
+    def _deserialize_params(
+        self,
+        params_cls: type,
+        data_dict: dict[str, Any],
+    ) -> tuple[Any, tuple[str, ...], bool]:
+        """Deserialize current or legacy card parameters via ``core.cards.params``."""
+        if (
+            isinstance(data_dict, dict)
+            and data_dict.get("params") is None
+            and not has_legacy_migration(params_cls)
+            and not any(
+                key not in CARD_ENVELOPE_KEYS and key != "params"
+                for key in data_dict
+            )
+        ):
+            return params_from_dict(params_cls, {}), (), False
+        migrated_params, warnings, was_migrated = migrate_card_params(
+            params_cls,
+            data_dict,
+            card_name=type(self).__name__,
+            allow_flat_empty=True,
+        )
+        return params_from_dict(params_cls, migrated_params), warnings, was_migrated
+
+    def restore_params_from_dict(
+        self,
+        params_cls: type,
+        data_dict: dict[str, Any],
+    ) -> Any:
+        """Deserialize parameters from ``data_dict`` and apply them via ``set_params``."""
+        params, _warnings, _migrated = self._deserialize_params(params_cls, data_dict)
+        self.set_params(params)
+        return params
 
     def create_operation(self):
         """Build the registered operation for a built-in card."""

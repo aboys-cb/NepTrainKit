@@ -277,6 +277,14 @@ def _fallback_finding(evidence: AuditSlice) -> AuditFinding:
         else AuditFindingKind.EVIDENCE
     )
     indices = tuple(evidence.structure_indices)
+    plot_id = ""
+    if evidence.id in {
+        "data_quality:energy_baseline_split",
+        "data_quality:net_force_imbalance",
+    }:
+        plot_id = evidence.id
+    elif evidence.id == "data_quality:short_distance":
+        plot_id = "data_quality:pair_r_min_hist"
     return AuditFinding(
         id=evidence.id,
         title=evidence.title,
@@ -290,6 +298,7 @@ def _fallback_finding(evidence: AuditSlice) -> AuditFinding:
         limit=evidence.limit,
         actions=_actions(indices),
         evidence_ids=(evidence.id,),
+        plot_id=plot_id,
         confidence=evidence.confidence,
     )
 

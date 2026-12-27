@@ -51,6 +51,12 @@ python -c "import nep_adapters as n; print(n.backend_status('cpu')); print(n.bac
 重命名。确认映射后仍失败时，检查坐标是否完整使用了 `xs/ys/zs`、
 `x/y/z`、`xu/yu/zu` 或 `xsu/ysu/zsu` 中的一组。
 
+### 散点图或三维结构区黑屏，或提示 OpenGL 初始化失败
+
+在远程桌面、虚拟机或老旧显卡驱动环境下，VisPy 需要的 OpenGL 上下文可能无法正常创建，
+界面会退回到只读占位视图。打开 `设置` → `绘图设置`，开启 `软件 OpenGL 渲染` 后重启
+NepTrainKit 即可。本机独立显卡工作正常时保持关闭即可，避免多余的 CPU 渲染开销。
+
 ### 打开结构后没有能量、力或 virial 图
 
 结构坐标可以正常显示，不代表文件中一定有标签。检查是否同时提供了：

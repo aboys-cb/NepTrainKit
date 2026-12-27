@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: NepTrainKit \n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-05 16:34+0800\n"
+"POT-Creation-Date: 2026-12-25 12:48+0800\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -32,14 +32,18 @@ msgid "组织多轮数据和模型版本"
 msgstr "Manage data and model versions across iterations"
 
 #: ../../source/workflows/index.rst:53
-msgid "命令行与脚本运行工作流"
-msgstr "Run Workflows from the Command Line or a Script"
+msgid "命令行与脚本自动化"
+msgstr "Command-Line & Script Automation"
 
-#: ../../source/workflows/index.rst:2 ef14e3ca8a3c4811b2df93edb4cd9fee
+#: ../../source/workflows/index.rst:53
+msgid "用 Agent Skills 和本地 MCP 协作"
+msgstr "Working with Agent Skills and Local MCP"
+
+#: ../../source/workflows/index.rst:2 0fface5495d54cc88e39689848168f28
 msgid "工作流"
 msgstr "Workflows"
 
-#: ../../source/workflows/index.rst:4 c3e1509f024d41b88f7d330fc32505e3
+#: ../../source/workflows/index.rst:4 e8518a4186274422b38608908892361d
 msgid "这里的页面按真实任务组织，而不是按按钮组织。按钮细节可以查模块参考；工作流页只回答： 数据从哪里来，在哪一步该判断什么，最后输出给谁。"
 msgstr ""
 "These pages are organized by real tasks rather than toolbar buttons. Use "
@@ -47,17 +51,17 @@ msgstr ""
 "understand where data comes from, what to decide at each stage, and where"
 " the result goes next."
 
-#: ../../source/workflows/index.rst:7 cb354189294d4a2a842be8d237e5e85a
+#: ../../source/workflows/index.rst:7 5284149e2a544f98be649532bea0ec10
 msgid "三条工作流分别对应“训练前、训练后和跨轮次管理”："
 msgstr ""
 "The three workflows cover work before training, work after training, and "
 "management across iterations:"
 
-#: ../../source/workflows/index.rst:12 5b1ad878153a4ed9b9d7edd410430e8b
+#: ../../source/workflows/index.rst:12 43656eb00fd440da8b4d4b167b6cfb1b
 msgid "训练前：清洗候选结构"
 msgstr "Before training: clean candidate structures"
 
-#: ../../source/workflows/index.rst:16 1bb24c020e89422690364d40edd69176
+#: ../../source/workflows/index.rst:16 3034ad21176b49a28b02c42fce3ef3f2
 msgid ""
 "已经生成候选池，但还没有送 DFT。先排除明显坏结构，再选择代表样本。 输出通常是 ``candidate_pool_clean.xyz`` "
 "或待标注子集。"
@@ -67,11 +71,11 @@ msgstr ""
 "output is usually ``candidate_pool_clean.xyz`` or a subset ready for "
 "labeling."
 
-#: ../../source/workflows/index.rst:19 80c431c0792d4da7ad2779444281a106
+#: ../../source/workflows/index.rst:19 78275f6cb6a54ba9983e7b23df10ea1f
 msgid "训练后：从误差找缺口"
 msgstr "After training: find gaps from errors"
 
-#: ../../source/workflows/index.rst:23 9a3dec3bb6fc4a1691b15257194f74fa
+#: ../../source/workflows/index.rst:23 88db109f1d4645bf93916909f5956df4
 msgid "已经有训练／测试结果。把最大误差和异常点映射回结构，判断下一轮该补什么数据。 输出通常是复核结构集和下一轮生成目标。"
 msgstr ""
 "You already have training or test results. Map the largest errors and "
@@ -79,22 +83,22 @@ msgstr ""
 "output is usually a review set and a target list for the next generation "
 "round."
 
-#: ../../source/workflows/index.rst:26 ccf3edaebefd455186d3a578ffa77af2
+#: ../../source/workflows/index.rst:26 27c0d67c84bd46d5aca0a178527982de
 msgid "多轮迭代：管理版本"
 msgstr "Across iterations: manage versions"
 
-#: ../../source/workflows/index.rst:30 6fcc30e7e9924213b540a46427e48f79
+#: ../../source/workflows/index.rst:30 9cd1c7822eed4ae39c08ba64509f3de6
 msgid "已经开始第二轮及以后。固定数据、模型和报告的对应关系，避免覆盖上一轮结果。 输出是可追溯的轮次目录和记录。"
 msgstr ""
 "You are starting the second iteration or later. Keep the relationships "
 "between data, models, and reports fixed so that earlier results are not "
 "overwritten. The output is a traceable iteration directory and record."
 
-#: ../../source/workflows/index.rst:33 5c2796b763b94a08bc19ef05bce2da04
+#: ../../source/workflows/index.rst:33 c351f930c1ed4dada568c035535435b4
 msgid "它们在完整流程中的关系是："
 msgstr "Their relationship in the complete workflow is:"
 
-#: ../../source/workflows/index.rst:35 105ae3f58f0a4d9d8928fe63c37a6aff
+#: ../../source/workflows/index.rst:35 cebe566042fe4877ae3279c0be2ba255
 msgid ""
 "生成候选结构\n"
 "     │\n"
@@ -121,7 +125,7 @@ msgstr ""
 "“Manage data and model versions across iterations” applies to every round"
 " and records the relationships between inputs, outputs, and models."
 
-#: ../../source/workflows/index.rst:49 2d4d257cf105484c80dd1472cc3b0d45
+#: ../../source/workflows/index.rst:49 f767cc43fc6f466a8f26113ff0c9b4f5
 msgid ""
 "如果你只是看不懂某个按钮或参数，不必从工作流开始，直接进入 :doc:`../module/index`。 "
 "如果你要完成一次具体的单步操作，例如能量平移或按索引选结构，进入 :doc:`../example/index`。"

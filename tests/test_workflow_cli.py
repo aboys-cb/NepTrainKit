@@ -231,14 +231,39 @@ class TestWorkflowLoading:
         assert [s.card_class for s in bare.preview()] == [s.card_class for s in record.preview()]
 
     def test_legacy_flat_layout_reports_the_remedy(self):
-        legacy = {"workflow_schema": 1, "cards": [
-            {"class": "PerturbCard", "check_state": True, "scaling_condition": [0.25]},
+        unsupported_card = {"workflow_schema": 1, "cards": [
+            {"class": "GeometryFilterCard", "check_state": True, "old_threshold": 0.5},
         ]}
         with pytest.raises(UnsupportedCardFormatError) as excinfo:
-            load_workflow(legacy)
+            load_workflow(unsupported_card)
         message = str(excinfo.value)
         assert "params" in message
         assert "save it again" in message
+
+        unknown_legacy_key = {"workflow_schema": 1, "cards": [
+            {"class": "PerturbCard", "check_state": True, "scaling_condition": [0.25], "bogus_legacy": 1},
+        ]}
+        with pytest.raises(UnsupportedCardFormatError) as excinfo:
+            load_workflow(unknown_legacy_key)
+        assert "bogus_legacy" in str(excinfo.value)
+        assert "save it again" in str(excinfo.value)
+
+    def test_legacy_flat_perturb_card_migrates_and_runs_headlessly(self):
+        legacy = {"workflow_schema": 1, "cards": [
+            {
+                "class": "PerturbCard",
+                "check_state": True,
+                "scaling_condition": [0.2],
+                "num_condition": [3],
+                "use_seed": True,
+                "seed": [7],
+            },
+        ]}
+        run = load_workflow(legacy)
+        assert run.plan.schema == 1
+        result = run.run([_si2()])
+        assert result.card_names() == ["PerturbCard"]
+        assert len(result.final()) == 3
 
     def test_unknown_card_class_is_rejected(self):
         with pytest.raises(WorkflowError):
@@ -584,10 +609,242 @@ class TestCli:
                 "identify_organic": False,
             }},
         ))
-        out_path = tmp_path / "out.xyz"
-        assert run_cli(["run", str(path), "-i", str(SI2), "-o", str(out_path)]) == 0
-        frames = read(str(out_path), index=":")
-        assert len(frames) == 24
+        final_path = tmp_path / "final.xyz"
+        assert run_cli(["run", str(path), "-i", str(SI2), "-o", str(final_path)]) == 0
+        assert len(read(str(final_path), index=":")) == 23
+
+        all_path = tmp_path / "all.xyz"
+        assert run_cli(["run", str(path), "-i", str(SI2), "-o", str(all_path), "--scope", "all"]) == 0
+        assert len(read(str(all_path), index=":")) == 24
+
+    def test_run_default_final_scope_filters_rejected_frames_without_leaking(self, tmp_path):
+        from ase import Atoms
+        from NepTrainKit.cli import run_cli
+
+        clean = bulk("Si")
+        colliding = Atoms(
+            "Si2",
+            positions=[[0.0, 0.0, 0.0], [0.2, 0.0, 0.0]],
+            cell=[5.4, 5.4, 5.4],
+            pbc=True,
+        )
+        in_path = tmp_path / "mixed.xyz"
+        write(in_path, [clean, colliding], format="extxyz")
+
+        path = self._write(tmp_path, _workflow(
+            {"class": "SuperCellCard", "check_state": True, "params": _supercell_params(super_scale=[1, 1, 1])},
+            {"class": "PerturbCard", "check_state": True, "params": {
+                "max_distance": 0.05,
+                "max_num": 2,
+                "use_seed": True,
+                "seed": 7,
+            }},
+            {"class": "GeometryFilterCard", "check_state": True, "params": {
+                "min_pair_distance": 1.0,
+            }},
+        ))
+        final_out = tmp_path / "filtered.xyz"
+        assert run_cli(["run", str(path), "-i", str(in_path), "-o", str(final_out)]) == 0
+        kept = read(str(final_out), index=":")
+        # Only the 2 perturbed frames derived from `clean` survive; the 2 colliding frames
+        # and all pre-filter stage frames must not leak into default output.
+        assert len(kept) == 2
+        for frame in kept:
+            dists = frame.get_all_distances(mic=True)
+            off_diag = dists[dists > 0]
+            assert float(off_diag.min()) >= 1.0
+
+        all_out = tmp_path / "all_stages.xyz"
+        assert run_cli(["run", str(path), "-i", str(in_path), "-o", str(all_out), "--scope", "all"]) == 0
+        # 2 (SuperCell) + 4 (Perturb) + 2 (GeometryFilter) = 8
+        assert len(read(str(all_out), index=":")) == 8
+
+    def test_run_default_final_scope_does_not_duplicate_group_or_merged_fork(self, tmp_path):
+        from NepTrainKit.cli import run_cli
+
+        group_doc = _workflow({
+            "class": "CardGroup",
+            "check_state": True,
+            "card_list": [
+                {"class": "SuperCellCard", "check_state": True, "params": _supercell_params(super_scale=[2, 1, 1])},
+                {"class": "SuperCellCard", "check_state": True, "params": _supercell_params(super_scale=[3, 1, 1])},
+            ],
+            "filter_card": {
+                "class": "GeometryFilterCard",
+                "check_state": True,
+                "params": {"min_pair_distance": 0.5},
+            },
+        })
+        group_path = self._write(tmp_path, group_doc, name="group.json")
+        group_out = tmp_path / "group_final.xyz"
+        assert run_cli(["run", str(group_path), "-i", str(SI2), "-o", str(group_out)]) == 0
+        group_frames = read(str(group_out), index=":")
+        assert sorted(len(f) for f in group_frames) == [4, 6]
+
+        fork_doc = _workflow({
+            "class": "WorkflowFork",
+            "check_state": True,
+            "merge": True,
+            "branches": [
+                {"id": "A", "name": "Chain A", "enabled": True, "cards": [
+                    {"class": "SuperCellCard", "check_state": True, "params": _supercell_params(super_scale=[2, 1, 1])},
+                    {"class": "SuperCellCard", "check_state": True, "params": _supercell_params(super_scale=[2, 1, 1])},
+                ]},
+                {"id": "B", "name": "Chain B", "enabled": True, "cards": [
+                    {"class": "SuperCellCard", "check_state": True, "params": _supercell_params(super_scale=[3, 1, 1])},
+                ]},
+            ],
+        })
+        fork_path = self._write(tmp_path, fork_doc, name="merged_fork.json")
+        fork_out = tmp_path / "fork_final.xyz"
+        assert run_cli(["run", str(fork_path), "-i", str(SI2), "-o", str(fork_out)]) == 0
+        fork_frames = read(str(fork_out), index=":")
+        # Branch A terminal: 2*2*2 = 8 atoms; Branch B terminal: 2*3 = 6 atoms (no intermediates or duplicates).
+        assert [len(f) for f in fork_frames] == [8, 6]
+
+    def test_run_unmerged_fork_scopes_and_output_dir(self, tmp_path, capsys):
+        from NepTrainKit.cli import run_cli
+
+        fork_doc = _workflow({
+            "class": "WorkflowFork",
+            "check_state": True,
+            "merge": False,
+            "branches": [
+                {"id": "A", "name": "Surface path", "enabled": True, "cards": [
+                    {"class": "SuperCellCard", "check_state": True, "params": _supercell_params(super_scale=[2, 1, 1])},
+                    {"class": "SuperCellCard", "check_state": True, "params": _supercell_params(super_scale=[3, 1, 1])},
+                ]},
+                {"id": "B", "name": "Bulk", "enabled": True, "cards": [
+                    {"class": "SuperCellCard", "check_state": True, "params": _supercell_params(super_scale=[4, 1, 1])},
+                ]},
+                {"id": "C", "name": "Disabled", "enabled": False, "cards": [
+                    {"class": "SuperCellCard", "check_state": True, "params": _supercell_params(super_scale=[5, 1, 1])},
+                ]},
+            ],
+        })
+        # Core API: result.final() remains [] while result.select("final") and branch_outputs expose terminal branches.
+        core_result = load_workflow(fork_doc).run([_si2()])
+        assert core_result.final() == []
+        assert core_result.terminal_unmerged_fork is True
+        assert [b.name for b in core_result.branches()] == ["Surface path", "Bulk"]
+        assert [len(s) for s in core_result.select("final")] == [12, 8]
+        assert [len(s) for s in core_result.select("branches")] == [12, 8]
+        assert {k: [len(s) for s in v] for k, v in core_result.branch_map().items()} == {
+            "A": [12],
+            "B": [8],
+        }
+
+        path = self._write(tmp_path, fork_doc, name="unmerged_fork.json")
+        combined_out = tmp_path / "combined.xyz"
+        assert run_cli(["run", str(path), "-i", str(SI2), "-o", str(combined_out)]) == 0
+        assert [len(f) for f in read(str(combined_out), index=":")] == [12, 8]
+
+        branch_dir = tmp_path / "branches_out"
+        assert run_cli([
+            "run", str(path), "-i", str(SI2),
+            "--scope", "branches", "--output-dir", str(branch_dir),
+        ]) == 0
+        out_text = capsys.readouterr().out
+        assert out_text.isascii()
+        assert sorted(p.name for p in branch_dir.iterdir()) == ["Bulk.xyz", "Surface_path.xyz"]
+        assert [len(f) for f in read(str(branch_dir / "Surface_path.xyz"), index=":")] == [12]
+        assert [len(f) for f in read(str(branch_dir / "Bulk.xyz"), index=":")] == [8]
+
+        # --output-dir also works under default scope when the workflow ends in an unmerged fork.
+        default_dir = tmp_path / "default_branch_dir"
+        assert run_cli(["run", str(path), "-i", str(SI2), "--output-dir", str(default_dir)]) == 0
+        assert sorted(p.name for p in default_dir.iterdir()) == ["Bulk.xyz", "Surface_path.xyz"]
+
+    def test_stage_selector_and_option_validation(self, tmp_path, capsys):
+        from NepTrainKit.cli import run_cli
+
+        path = self._write(tmp_path, _workflow(
+            {"class": "SuperCellCard", "check_state": True, "params": _supercell_params(super_scale=[2, 1, 1])},
+            {"class": "SuperCellCard", "check_state": True, "params": _supercell_params(super_scale=[3, 1, 1])},
+        ))
+        stage1_out = tmp_path / "stage1.xyz"
+        assert run_cli(["run", str(path), "-i", str(SI2), "--stage", "1", "-o", str(stage1_out)]) == 0
+        assert [len(f) for f in read(str(stage1_out), index=":")] == [4]
+
+        both_out = tmp_path / "stage12.xyz"
+        assert run_cli([
+            "run", str(path), "-i", str(SI2),
+            "--stage", "1", "--stage", "2", "-o", str(both_out),
+        ]) == 0
+        assert [len(f) for f in read(str(both_out), index=":")] == [4, 12]
+
+        # Conflicting / invalid options exit cleanly with code 2.
+        assert run_cli(["run", str(path), "-i", str(SI2), "--scope", "branches"]) == 2
+        assert "WorkflowFork" in capsys.readouterr().err
+
+        assert run_cli(["run", str(path), "-i", str(SI2), "--output-dir", str(tmp_path / "d")]) == 2
+        assert "WorkflowFork" in capsys.readouterr().err
+
+        assert run_cli(["run", str(path), "-i", str(SI2), "--scope", "all", "--stage", "1"]) == 2
+        assert "--scope" in capsys.readouterr().err
+
+        assert run_cli(["run", str(path), "-i", str(SI2), "--stage", "0"]) == 2
+        assert ">= 1" in capsys.readouterr().err
+
+    def test_stage_progress_writes_to_stderr_and_keeps_stdout_ascii(self, tmp_path, capsys):
+        from NepTrainKit.cli import run_cli
+
+        path = self._write(tmp_path, _workflow(
+            {"class": "SuperCellCard", "check_state": True, "params": _supercell_params(super_scale=[2, 1, 1])},
+            {"class": "SuperCellCard", "check_state": True, "params": _supercell_params(super_scale=[2, 1, 1])},
+        ))
+        assert run_cli(["run", str(path), "-i", str(SI2)]) == 0
+        captured = capsys.readouterr()
+        assert captured.out.isascii()
+        assert "[1/2] SuperCellCard:" in captured.err
+        assert "[2/2] SuperCellCard:" in captured.err
+
+        assert run_cli(["run", str(path), "-i", str(SI2), "-q"]) == 0
+        quiet = capsys.readouterr()
+        assert quiet.out == ""
+        assert quiet.err == ""
+
+    def test_cli_cif_input_sanitization_roundtrip_matches_gui(self, tmp_path):
+        from ase.spacegroup import Spacegroup
+        from NepTrainKit.cli import _read_structures, run_cli
+
+        cif_path = tmp_path / "bcc_fe.cif"
+        seed = bulk("Fe", "bcc", a=2.87, cubic=True)
+        write(cif_path, seed, format="cif")
+
+        raw_cif = read(str(cif_path), index=":")[0]
+        assert isinstance(raw_cif.info.get("spacegroup"), Spacegroup)
+
+        loaded = _read_structures(str(cif_path))
+        assert len(loaded) == 1
+        assert isinstance(loaded[0].info["spacegroup"], str)
+        assert "\n" not in loaded[0].info["spacegroup"]
+        assert loaded[0].info["spacegroup"] == raw_cif.info["spacegroup"].symbol.strip()
+        assert loaded[0].info.get("Config_type")
+
+        workflow_path = self._write(tmp_path, _workflow(
+            {"class": "SuperCellCard", "check_state": True, "params": _supercell_params(super_scale=[2, 1, 1])},
+        ))
+        out_xyz = tmp_path / "from_cif.xyz"
+        assert run_cli(["run", str(workflow_path), "-i", str(cif_path), "-o", str(out_xyz)]) == 0
+
+        lines = out_xyz.read_text(encoding="utf-8").splitlines()
+        assert len(lines) == 4 + 2
+        assert "\r" not in lines[1]
+        roundtripped = read(str(out_xyz), index=":", format="extxyz")
+        assert len(roundtripped) == 1
+        assert len(roundtripped[0]) == 4
+        assert roundtripped[0].info["spacegroup"] == raw_cif.info["spacegroup"].symbol.strip()
+        assert "SC(2x1x1)" in roundtripped[0].info["Config_type"]
+
+        # Lowercase config_type on XYZ input is normalized to Config_type.
+        xyz_in = tmp_path / "lower_tag.xyz"
+        tagged = bulk("Si")
+        tagged.info["config_type"] = "custom_seed extra_tag"
+        write(xyz_in, tagged, format="extxyz")
+        normalized = _read_structures(str(xyz_in))[0]
+        assert "config_type" not in normalized.info
+        assert normalized.info["Config_type"] == "custom_seed|extra_tag"
 
     def test_card_selects_one_stage(self, tmp_path):
         from NepTrainKit.cli import run_cli
@@ -609,13 +866,176 @@ class TestCli:
         from NepTrainKit.cli import run_cli
 
         path = self._write(tmp_path, {"workflow_schema": 1, "cards": [
-            {"class": "PerturbCard", "check_state": True, "scaling_condition": [0.25]},
+            {"class": "GeometryFilterCard", "check_state": True, "legacy_cutoff": 0.5},
         ]}, name="legacy.json")
         assert run_cli(["run", str(path), "-i", str(SI2)]) == 2
         captured = capsys.readouterr()
         assert captured.err.startswith("error:")
         assert "save it again" in captured.err
         assert "Traceback" not in captured.err
+
+    def test_legacy_migrated_file_runs_via_cli(self, tmp_path, capsys):
+        from NepTrainKit.cli import run_cli
+
+        path = self._write(tmp_path, {"workflow_schema": 1, "cards": [
+            {
+                "class": "PerturbCard",
+                "check_state": True,
+                "scaling_condition": [0.15],
+                "num_condition": [2],
+                "use_seed": True,
+                "seed": [11],
+            },
+        ]}, name="legacy_perturb.json")
+        out_path = tmp_path / "legacy_out.xyz"
+        assert run_cli(["run", str(path), "-i", str(SI2), "-o", str(out_path)]) == 0
+        assert len(read(str(out_path), index=":")) == 2
+
+    def test_generator_workflow_runs_without_input_flag(self, tmp_path, capsys):
+        from NepTrainKit.cli import run_cli
+
+        path = self._write(tmp_path, _workflow(
+            {
+                "class": "CrystalPrototypeBuilderCard",
+                "check_state": True,
+                "params": {
+                    "lattice": "fcc",
+                    "element": "Cu",
+                    "a_range": [3.6, 3.6, 0.1],
+                    "covera": 1.633,
+                    "max_outputs": 2,
+                },
+            },
+            {
+                "class": "SuperCellCard",
+                "check_state": True,
+                "params": _supercell_params(super_scale=[2, 1, 1]),
+            },
+        ), name="generator.json")
+        out_path = tmp_path / "gen.xyz"
+        assert run_cli(["workflow", "run", str(path), "-o", str(out_path)]) == 0
+        out = capsys.readouterr().out
+        assert "CrystalPrototypeBuilderCard" in out
+        assert "total: 0 in," in out
+        frames = read(str(out_path), index=":")
+        assert len(frames) == 1
+        assert len(frames[0]) == 8
+
+    def test_ordered_alloy_generator_runs_without_input_flag(self, tmp_path):
+        from NepTrainKit.cli import run_cli
+
+        path = self._write(tmp_path, _workflow({
+            "class": "OrderedAlloyPrototypeCard",
+            "check_state": True,
+            "params": {
+                "prototype": "L12/A3B",
+                "a_range": [3.75, 3.75, 0.1],
+                "covera": 1.0,
+                "sublattice_elements": "A:Cu,B:Au",
+                "max_outputs": 2,
+            },
+        }), name="ordered.json")
+        out_path = tmp_path / "ordered.xyz"
+        assert run_cli(["run", str(path), "-o", str(out_path)]) == 0
+        assert len(read(str(out_path), index=":")) >= 1
+
+    def test_transform_workflow_requires_input_flag(self, tmp_path, capsys):
+        from NepTrainKit.cli import run_cli
+
+        path = self._write(tmp_path, _workflow(
+            {"class": "SuperCellCard", "check_state": True, "params": _supercell_params()},
+        ))
+        assert run_cli(["run", str(path)]) == 2
+        err = capsys.readouterr().err
+        assert err.startswith("error:")
+        assert "-i/--input" in err
+
+    def test_workflow_validate_subcommand_text_and_json(self, tmp_path, capsys):
+        from NepTrainKit.cli import run_cli
+
+        valid_path = self._write(tmp_path, _workflow({
+            "class": "CrystalPrototypeBuilderCard",
+            "check_state": True,
+            "params": {"lattice": "fcc", "element": "Cu"},
+        }), name="valid.json")
+        assert run_cli(["workflow", "validate", str(valid_path)]) == 0
+        text_out = capsys.readouterr().out
+        assert "status: valid" in text_out
+        assert "CrystalPrototypeBuilderCard" in text_out
+        assert "not required" in text_out
+        assert text_out.isascii()
+
+        assert run_cli(["workflow", "validate", str(valid_path), "--json"]) == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["valid"] is True
+        assert payload["schema"] == 2
+        assert payload["requires_input"] is False
+        assert payload["errors"] == []
+        assert [s["card_class"] for s in payload["stages"]] == ["CrystalPrototypeBuilderCard"]
+
+        invalid_path = self._write(tmp_path, {
+            "workflow_schema": 999,
+            "cards": [{"class": "SuperCellCard", "check_state": "false", "params": {"bogus": 1}}],
+        }, name="invalid.json")
+        assert run_cli(["workflow", "validate", str(invalid_path), "--json"]) == 2
+        bad_payload = json.loads(capsys.readouterr().out)
+        assert bad_payload["valid"] is False
+        codes = {err["code"] for err in bad_payload["errors"]}
+        assert "unsupported-schema-version" in codes
+        assert "invalid-boolean" in codes
+        assert "unsupported-card-format" in codes
+
+        assert run_cli(["workflow", "validate", str(tmp_path / "missing.json"), "--json"]) == 2
+        missing_payload = json.loads(capsys.readouterr().out)
+        assert missing_payload["valid"] is False
+        assert missing_payload["errors"][0]["code"] == "file-not-found"
+
+    def test_validate_routing_preserves_exit_codes_and_gui_default(self, tmp_path, monkeypatch):
+        import NepTrainKit.__main__ as entry
+        from NepTrainKit.cli import run_cli
+
+        assert "validate" in entry.CLI_SUBCOMMANDS
+        assert "workflow" in entry.CLI_SUBCOMMANDS
+
+        seen_calls: list[list[str]] = []
+
+        for expected_code in (0, 1, 2):
+            def fake_validation_main(argv, code=expected_code):
+                seen_calls.append(list(argv))
+                return code
+
+            monkeypatch.setattr("NepTrainKit.core.validation.cli.main", fake_validation_main)
+            assert run_cli(["validate", "run", "nep.txt", "--suite", "FeNi"]) == expected_code
+            monkeypatch.setattr(sys, "argv", ["nepkit", "validate", "list", "models"])
+            with pytest.raises(SystemExit) as excinfo:
+                entry.main()
+            assert excinfo.value.code == expected_code
+
+        assert seen_calls[-1] == ["list", "models"]
+
+        gui_called = []
+        monkeypatch.setattr("NepTrainKit.main.main", lambda: gui_called.append(True))
+        monkeypatch.setattr(sys, "argv", ["nepkit"])
+        entry.main()
+        assert gui_called == [True]
+
+    def test_nepkit_validate_subprocess_does_not_import_qt(self, tmp_path):
+        proc = subprocess.run(
+            [sys.executable, "-c", """
+import sys
+sys.path.insert(0, sys.argv[1])
+from NepTrainKit.cli import run_cli
+
+code = run_cli(["validate", "--library", sys.argv[2], "--json", "list", "models"])
+assert code == 0
+assert "PySide6.QtWidgets" not in sys.modules
+assert "NepTrainKit.ui" not in sys.modules
+""", str(SRC_PATH), str(tmp_path / "val_lib")],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert json.loads(proc.stdout) == []
 
     def test_missing_input_file_is_reported(self, tmp_path, capsys):
         from NepTrainKit.cli import run_cli

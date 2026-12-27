@@ -15,17 +15,26 @@ from sqlalchemy.orm import aliased
 
 from .database import Database
 from .models import (
-
-    Tag,ModelVersionTag, BenchmarkRun,
+    Tag, ModelVersionTag, BenchmarkRun,
     Project,
     ModelVersion,
 )
-from NepTrainKit.core.utils import read_nep_in, read_nep_out_file, get_rmse, get_xyz_nframe
+from NepTrainKit.core.validation.library import FileRef
+from NepTrainKit.core.validation.model_registry import (
+    ModelDraft,
+    build_model_version,
+    resolve_local_model_path,
+    snapshot_model_draft,
+    try_snapshot_model_for_db,
+)
 
 
-def _descendant_ids(session, model, roots):
+_UNSET = object()
+
+
+def _descendant_ids(session, model, roots, *scope):
     descendants = select(model.id).where(model.id.in_(roots)).cte(recursive=True)
-    descendants = descendants.union(select(model.id).where(model.parent_id == descendants.c.id))
+    descendants = descendants.union(select(model.id).where(model.parent_id == descendants.c.id, *scope))
     return set(session.scalars(select(descendants.c.id)))
 
 
@@ -50,6 +59,42 @@ def preserve_shared_model_runs(session, removed_ids, *, dry_run=False):
             model_id=case(transfers, value=BenchmarkRun.model_id)
         ))
     return transfers
+
+
+@dataclass(frozen=True)
+class DeletionImpact:
+    project_ids: frozenset[int]
+    model_ids: frozenset[int]
+    run_count: int
+    target_created_at: datetime.datetime
+
+
+def _remove_registry_item(db, model, key, *, dry_run, reviewed):
+    with db.write_session() as session:
+        target = session.get(model, key)
+        if target is None:
+            raise ValueError("The selection has changed. Review the deletion again.")
+        if model is Project:
+            projects = _descendant_ids(session, Project, [key])
+            versions = set(session.scalars(select(ModelVersion.id).where(ModelVersion.project_id.in_(projects))))
+        else:
+            projects = set()
+            versions = _descendant_ids(session, ModelVersion, [key], ModelVersion.project_id == target.project_id)
+        transfers = preserve_shared_model_runs(session, versions, dry_run=dry_run)
+        lost_runs = session.scalar(select(func.count(BenchmarkRun.id)).where(
+            BenchmarkRun.model_id.in_(versions - transfers.keys())
+        ))
+        impact = DeletionImpact(frozenset(projects), frozenset(versions), lost_runs, target.created_at)
+        if dry_run:
+            return impact
+        if reviewed is not None and reviewed != impact:
+            raise ValueError("The selection has changed. Review the deletion again.")
+        # Lineage is not ownership. Detach surviving versions before the database cascade.
+        session.execute(update(ModelVersion).where(
+            ModelVersion.parent_id.in_(versions), ModelVersion.id.not_in(versions),
+        ).values(parent_id=None))
+        session.query(model).filter_by(id=key).delete(synchronize_session=False)
+        return impact
 
 
 @dataclass
@@ -93,6 +138,9 @@ class ModelItem:
     model_kind: str = ""
     accuracy_source: dict | None = None
     content_hash: str | None = None
+    elements: tuple[str, ...] = ()
+    source_path: str = ""
+    dataset_ref: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -145,31 +193,80 @@ class ProjectService:
     """Manage creation and traversal of project hierarchies."""
     db: Database
 
-    def _build_tree(self, node: Project) -> ProjectItem:
-        """Recursively convert ORM project records into ProjectItem dataclasses."""
-        item = ProjectItem(
+    @staticmethod
+    def _project_item(node: Project) -> ProjectItem:
+        return ProjectItem(
             project_id=node.id,
             name=node.name,
             notes=node.notes,
             parent_id=node.parent_id,
             model_num=node.model_num,
         )
+
+    @classmethod
+    def _assemble_project_tree(
+        cls,
+        rows: Iterable[Project],
+        matched_ids: set[int] | None = None,
+    ) -> list[ProjectItem]:
+        items = {row.id: cls._project_item(row) for row in rows}
+        roots: list[ProjectItem] = []
+        for item in items.values():
+            parent = items.get(item.parent_id)
+            if parent is not None:
+                parent.children.append(item)
+            elif matched_ids is None or item.project_id in matched_ids:
+                roots.append(item)
+
+        visited: set[int] = set()
+
+        def _rollup_model_num(node: ProjectItem) -> int:
+            if node.project_id in visited:
+                return 0
+            visited.add(node.project_id)
+            total = node.model_num
+            for child in node.children:
+                total += _rollup_model_num(child)
+            node.model_num = total
+            return total
+
+        for root in roots:
+            _rollup_model_num(root)
+        return roots
+
+    def _build_tree(self, node: Project) -> ProjectItem:
+        """Recursively convert ORM project records into ProjectItem dataclasses."""
+        item = self._project_item(node)
         for child in node.children:
             child_item = self._build_tree(child)
             item.model_num += child_item.model_num
             item.children.append(child_item)
         return item
 
-    def search_projects(self,**kwargs) -> list[ProjectItem]:
-        """Return ProjectItem nodes matching the provided ORM filters."""
+    def search_projects(self, **kwargs) -> list[ProjectItem]:
+        """Return ProjectItem trees matching the provided ORM filters without N+1 queries."""
         with self.db.session() as session:
-            projects= (session.query(Project)
-                        .filter_by(**kwargs)
-                        .order_by(Project.created_at)
-                        .all())
+            if not kwargs:
+                rows = (
+                    session.query(Project)
+                    .order_by(Project.created_at, Project.id)
+                    .all()
+                )
+                return self._assemble_project_tree(rows)
 
-
-            return [self._build_tree(p) for p in projects]
+            matched_ids = set(
+                session.scalars(select(Project.id).filter_by(**kwargs))
+            )
+            if not matched_ids:
+                return []
+            subtree_ids = _descendant_ids(session, Project, list(matched_ids))
+            rows = (
+                session.query(Project)
+                .filter(Project.id.in_(subtree_ids))
+                .order_by(Project.created_at, Project.id)
+                .all()
+            )
+            return self._assemble_project_tree(rows, matched_ids=matched_ids)
 
 
     def get_project_by_id(self, project_id: int) -> ProjectItem|None:
@@ -214,20 +311,9 @@ class ProjectService:
             )
 
 
-    def remove_project(self, project_id: int) -> Project|None:
-        """Delete a project by id."""
-        with self.db.write_session() as session:
-            project_ids = _descendant_ids(session, Project, [project_id])
-            removed_ids = set(session.scalars(select(ModelVersion.id).where(ModelVersion.project_id.in_(project_ids))))
-            # Lineage is not ownership: a different project's derived version survives.
-            session.execute(update(ModelVersion).where(
-                ModelVersion.parent_id.in_(removed_ids), ModelVersion.id.not_in(removed_ids),
-            ).values(parent_id=None))
-            preserve_shared_model_runs(session, removed_ids)
-            session.query(Project).filter_by(id=project_id).delete()
-
-
-            session.commit()
+    def remove_project(self, project_id: int, *, dry_run=False, reviewed=None) -> DeletionImpact:
+        """Preview or delete this project, its subprojects and their owned versions."""
+        return _remove_registry_item(self.db, Project, project_id, dry_run=dry_run, reviewed=reviewed)
 
 
 @dataclass
@@ -261,21 +347,25 @@ class ModelService:
             tags_all: Iterable[str] | None = None,
             tags_any: Iterable[str] | None = None,
             tags_none: Iterable[str] | None = None,
+            elements_all: Iterable[str] | None = None,
             order_by_created_asc: bool = True,
             limit: int | None = None,
             offset: int | None = None,
     ) -> list[ModelItem]:
-        """Advanced filtering interface for model listings."""
+        """Return the matching registered versions as a tree, excluding temporary snapshots."""
         names_all = self._normalize_names(tags_all) if tags_all else []
         names_any = self._normalize_names(tags_any) if tags_any else []
         names_none = self._normalize_names(tags_none) if tags_none else []
+        required_elements = {
+            token.casefold() for token in self._normalize_names(elements_all or ())
+        }
 
         with self.db.session() as session:
             mv = ModelVersion
             tg = Tag
             mvt = ModelVersionTag
 
-            q = session.query(mv)
+            q = session.query(mv).filter(mv.project_id.is_not(None))
 
             # Filter by project roots and optionally include descendants
             if project_id is not None:
@@ -326,12 +416,29 @@ class ModelService:
                 )
                 q = q.filter(~sub_exists)
 
-            q = q.order_by(mv.created_at.asc() if order_by_created_asc else mv.created_at.desc())
-            if offset: q = q.offset(offset)
-            if limit:  q = q.limit(limit)
+            q = q.order_by(
+                mv.created_at.asc() if order_by_created_asc else mv.created_at.desc(),
+                mv.id.asc(),
+            )
+            if not required_elements:
+                if offset: q = q.offset(offset)
+                if limit:  q = q.limit(limit)
 
             models = q.all()
-            return [self._build_tree(m) for m in models]
+            if required_elements:
+                models = [
+                    row for row in models
+                    if required_elements <= {str(el).casefold() for el in (row.elements or ())}
+                ]
+                start = offset or 0
+                end = (start + limit) if limit else None
+                models = models[start:end]
+            items = {row.id: self._model_item(row) for row in models}
+            roots: list[ModelItem] = []
+            for item in items.values():
+                parent = items.get(item.parent_id)
+                (parent.children if parent is not None else roots).append(item)
+            return roots
 
     # --- Tag helpers ---
     @staticmethod
@@ -373,6 +480,9 @@ class ModelService:
             model_id=node.id, name=node.name, notes=node.notes, parent_id=node.parent_id,
             project_id=node.project_id, model_type=node.model_type, model_kind=node.model_kind,
             accuracy_source=node.accuracy_source, content_hash=node.content_hash,
+            elements=tuple(str(e) for e in (node.elements or ())),
+            source_path=str(node.source_path or ""),
+            dataset_ref=dict(node.dataset_ref) if isinstance(node.dataset_ref, dict) else {},
             data_size=node.data_size, energy=node.energy, force=node.force, virial=node.virial,
             model_path=node.model_path, created_at=node.created_at,
             tags=[TagItem(name=t.name, tag_id=t.id, notes=t.notes, color=t.color) for t in node.tags],
@@ -399,71 +509,24 @@ class ModelService:
             (parent.children if parent is not None else roots).append(item)
         return roots
 
-    def add_version_from_path(self,
-                              model_type:str,
-                              name:str,
-                              path: Path,
-                              project_id: int,
-                              notes: str = "",
-                              tags: list[str] | None = None,
-
-                              parent_id: int | None = None,) -> ModelVersion:
-        if model_type.upper()=="NEP":
-            model_file=path.joinpath("nep.txt")
-            data_file=path.joinpath("train.xyz")
-            data_size=get_xyz_nframe(data_file)
-            train_params=read_nep_in(path.joinpath("nep.in"))
-            energy_array=read_nep_out_file(path.joinpath("energy_train.out"))
-            energy = get_rmse(energy_array[:,0],energy_array[:,1])*1000
-            force_array=read_nep_out_file(path.joinpath("force_train.out"))
-            force = get_rmse(force_array[:,:3],force_array[:,3:])*1000
-            virial_array=read_nep_out_file(path.joinpath("virial_train.out"))
-            virial = get_rmse(virial_array[:,:6],virial_array[:,6:])*1000
-            calc_params={}
-
-
-
-            return self.add_version(
-                project_id=project_id,
-                name=name,
-                model_type=model_type.upper(),
-                # model_file=model_file,
-                # data_file=data_file,
-                model_path=path,
-                data_size=data_size,
-                energy=energy,
-                force=force,
-                virial=virial,
-                # train_params=train_params,
-                # calc_params=calc_params,
-                notes=notes,
-                tags=tags,
-                parent_id=parent_id
-            )
-
-
     def add_version(self,
                     project_id: int,
-                    name:str,
+                    name: str,
                     model_type: str,
-                    # model_file: Path|str | None = None,
-                    # data_file: Path|str | None = None,
-                    model_path: Path|str | None = None,
+                    model_path: Path | str | None = None,
                     data_size: int | None = None,
-                    # train_params: dict | None = None,
-                    # calc_params: dict | None = None,
-                    energy:float|None = None,
-                    force:float|None = None,
-                    virial:float|None = None,
-                    tags:list[str] | None = None,
+                    energy: float | None = None,
+                    force: float | None = None,
+                    virial: float | None = None,
+                    tags: list[str] | None = None,
                     notes: str = "",
                     parent_id: int | None = None,
-                    id:int|None = None,
+                    id: int | None = None,
                     *, _session=None,
                     ) -> ModelVersion:
 
         with (self.db.session() if _session is None else nullcontext(_session)) as session:
-            tag_objs = self._get_or_create_tags(tags or [],session)
+            tag_objs = self._get_or_create_tags(tags or [], session)
 
             project = session.get(Project, project_id)
             if project is None:
@@ -474,45 +537,28 @@ class ModelService:
                 if session.get(ModelVersion, parent_id) is None:
                     raise ValueError(f"ModelVersion {parent_id} not found")
 
-            # if parent_id is None:
-            #     parent_id = project.active_model_version_id
-            if isinstance(model_path, Path):
-                model_path=model_path.as_posix()
-            version = ModelVersion(
+            snapshot = try_snapshot_model_for_db(self.db.path, model_path, model_type=model_type)
+            version = build_model_version(
                 id=id,
                 project_id=project_id,
                 name=name,
                 model_type=model_type,
                 model_path=model_path,
-                # model_storage_ref_id = (model_sr.id  if model_sr else None),
-
-                # data_storage_ref_id = (data_sr.id if data_sr else None),
+                snapshot=snapshot,
                 data_size=data_size,
-                # train_params=train_params,
-
-                # calc_params=calc_params,
                 energy=energy,
                 force=force,
                 virial=virial,
                 notes=notes,
                 parent_id=parent_id,
-                tags=set(tag_objs)
+                tags=tag_objs,
             )
             session.add(version)
             session.flush()
-
-
-            # project.active_model_version_id = version.id
-            # event = Event(
-            #     entity_type="data_version",
-            #     entity_id=version.id,
-            #     action="register",
-            #     payload_json=json.dumps({"path": path}),
-            # )
-            # session.add(event)
             if _session is None:
                 session.commit()
             return version
+
     def modify_model(self, model_id: int, **kwargs) -> ModelVersion:
         """Edit metadata; different model bytes create a new immutable version."""
         with self.db.write_session() as session:
@@ -523,25 +569,41 @@ class ModelService:
             path_value = str(kwargs.get("model_path", original.model_path))
             if original.content_hash:
                 if kwargs.get("model_type", original.model_type).upper() != original.model_type.upper():
-                    raise ValueError("已有快照的势版本不能修改模型类型，请新建模型。")
-                path = Path(path_value).expanduser()
-                if path.is_dir():
-                    path = path / "nep.txt"
+                    raise ValueError(
+                        "Cannot change the model type of a snapshotted model version; create a new model instead."
+                    )
+                resolved_path = None
+                if path_value != original.model_path:
+                    _, resolved_path = resolve_local_model_path(path_value, model_type=original.model_type)
+                else:
+                    try:
+                        _, candidate = resolve_local_model_path(path_value, model_type=original.model_type)
+                    except ValueError:
+                        candidate = None
+                    if candidate is not None and candidate.is_file():
+                        resolved_path = candidate
                 # Metadata edits still work when an unchanged source is offline.
-                if path_value != original.model_path or path.is_file():
-                    from NepTrainKit.core.validation.service import ModelDraft, parse_model_header
+                if resolved_path is not None:
                     from NepTrainKit.core.validation.library import Library
-                    draft = ModelDraft.from_file(path)
+
+                    draft = ModelDraft.from_file(
+                        resolved_path,
+                        model_type=original.model_type,
+                        elements=tuple(original.elements) if original.elements else None,
+                        model_kind=original.model_kind or "",
+                    )
                     if draft.content_hash != original.content_hash:
                         library = Library(self.db.path.parent, create=False)
-                        kind, elements = parse_model_header(draft.data)
-                        digest = library.put_bytes(draft.data)
-                        mv = ModelVersion(
-                            name=original.name, project_id=original.project_id,
-                            model_type=original.model_type, model_path=path_value,
-                            notes=original.notes, parent_id=original.id,
-                            content_hash=digest, model_kind=kind, elements=list(elements),
-                            source_path=draft.source_path, tags=set(original.tags),
+                        snapshot = snapshot_model_draft(library, draft)
+                        mv = build_model_version(
+                            name=original.name,
+                            project_id=original.project_id,
+                            model_type=original.model_type,
+                            model_path=path_value,
+                            snapshot=snapshot,
+                            notes=original.notes,
+                            parent_id=original.id,
+                            tags=original.tags,
                         )
                         session.add(mv)
                         # Never carry measurements from the old model to new bytes.
@@ -550,7 +612,7 @@ class ModelService:
                                 kwargs.pop(key, None)
                         kwargs.pop("parent_id", None)
                         if kwargs.get("name", original.name) == original.name:
-                            kwargs["name"] = original.name[:70] + " · 新版本"
+                            kwargs["name"] = original.name[:70] + " · new version"
                     else:
                         mv.source_path = draft.source_path
             if mv is original:
@@ -569,16 +631,118 @@ class ModelService:
                 # This helper flushes rather than committing a partial model edit.
                 tag_objs = self._get_or_create_tags(tags, session)
                 mv.tags = set(tag_objs)
+            dataset_path = kwargs.pop("dataset_path", _UNSET)
+            if dataset_path is not _UNSET:
+                cleaned = str(dataset_path or "").strip()
+                existing_ref = original.dataset_ref if isinstance(original.dataset_ref, dict) else {}
+                if not cleaned:
+                    mv.dataset_ref = {}
+                elif cleaned == str(existing_ref.get("path", "") or "").strip() and mv is original:
+                    mv.dataset_ref = dict(existing_ref)
+                else:
+                    candidate = Path(cleaned).expanduser()
+                    if candidate.is_file():
+                        mv.dataset_ref = FileRef.of(candidate).to_dict()
+                    else:
+                        mv.dataset_ref = {"path": cleaned}
             for key, value in kwargs.items():
                 if key in ("energy", "force", "virial") and value != getattr(mv, key):
                     mv.accuracy_source = None
                 setattr(mv, key, str(value) if key == "model_path" else value)
-            session.commit()
-            return mv
+        return mv
 
-    def remove_model(self, model_id: int) :
-        with self.db.session() as session:
-            removed_ids = _descendant_ids(session, ModelVersion, [model_id])
-            preserve_shared_model_runs(session, removed_ids)
-            session.query(ModelVersion).filter_by(id=model_id).delete()
-            session.commit()
+    def remove_model(self, model_id: int, *, dry_run=False, reviewed=None) -> DeletionImpact:
+        """Preview or delete this version and its descendants within the same project."""
+        return _remove_registry_item(self.db, ModelVersion, model_id, dry_run=dry_run, reviewed=reviewed)
+
+    def remove_models(
+        self, model_ids: Iterable[int], *, dry_run: bool = False, reviewed: DeletionImpact | None = None
+    ) -> DeletionImpact:
+        """Preview or delete multiple model versions and their same-project descendants atomically."""
+        roots = sorted({int(mid) for mid in model_ids})
+        if not roots:
+            raise ValueError("Select at least one potential to delete.")
+        with self.db.write_session() as session:
+            targets = list(
+                session.scalars(select(ModelVersion).where(ModelVersion.id.in_(roots)))
+            )
+            if len(targets) != len(roots):
+                raise ValueError("The selection has changed. Review the deletion again.")
+            versions: set[int] = set()
+            for target in targets:
+                versions |= _descendant_ids(
+                    session, ModelVersion, [target.id], ModelVersion.project_id == target.project_id
+                )
+            transfers = preserve_shared_model_runs(session, versions, dry_run=dry_run)
+            lost_runs = int(
+                session.scalar(
+                    select(func.count(BenchmarkRun.id)).where(
+                        BenchmarkRun.model_id.in_(versions - transfers.keys())
+                    )
+                )
+                or 0
+            )
+            marker_time = min(
+                (t.created_at for t in targets if t.created_at is not None),
+                default=datetime.datetime.min,
+            )
+            impact = DeletionImpact(frozenset(), frozenset(versions), lost_runs, marker_time)
+            if dry_run:
+                return impact
+            if reviewed is not None and reviewed != impact:
+                raise ValueError("The selection has changed. Review the deletion again.")
+            session.execute(
+                update(ModelVersion)
+                .where(ModelVersion.parent_id.in_(versions), ModelVersion.id.not_in(versions))
+                .values(parent_id=None)
+            )
+            session.query(ModelVersion).filter(ModelVersion.id.in_(versions)).delete(
+                synchronize_session=False
+            )
+            return impact
+
+    def move_models_to_project(self, model_ids: Iterable[int], project_id: int) -> int:
+        """Move selected potentials into ``project_id`` atomically."""
+        ids = sorted({int(mid) for mid in model_ids})
+        if not ids:
+            return 0
+        with self.db.write_session() as session:
+            project = session.get(Project, int(project_id))
+            if project is None:
+                raise ValueError(f"Project {project_id} not found")
+            models = list(
+                session.scalars(select(ModelVersion).where(ModelVersion.id.in_(ids)))
+            )
+            moved_ids = {m.id for m in models}
+            moved = 0
+            for mv in models:
+                if mv.project_id == project.id:
+                    continue
+                if mv.parent_id is not None and mv.parent_id not in moved_ids:
+                    parent = session.get(ModelVersion, mv.parent_id)
+                    if parent is None or parent.project_id != project.id:
+                        mv.parent_id = None
+                mv.project_id = project.id
+                moved += 1
+            return moved
+
+    def add_tag_to_models(self, model_ids: Iterable[int], tag_name: str) -> int:
+        """Attach ``tag_name`` to every selected model without dropping existing tags."""
+        ids = sorted({int(mid) for mid in model_ids})
+        cleaned = str(tag_name or "").strip()
+        if not ids or not cleaned:
+            return 0
+        with self.db.write_session() as session:
+            tag_objs = self._get_or_create_tags([cleaned], session)
+            if not tag_objs:
+                return 0
+            tag_obj = tag_objs[0]
+            models = list(
+                session.scalars(select(ModelVersion).where(ModelVersion.id.in_(ids)))
+            )
+            updated = 0
+            for mv in models:
+                if tag_obj not in mv.tags:
+                    mv.tags.add(tag_obj)
+                    updated += 1
+            return updated

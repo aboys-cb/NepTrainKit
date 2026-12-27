@@ -375,6 +375,13 @@ def test_result_writes_official_outputs_and_prediction_manifest(
     assert record["dataset"]["structures"] == len(result.atoms_num_list)
     for output in record["outputs"]:
         assert output["sha256"] == result._sha256(tmp_path / output["name"])
+    cached = NepTrainResultData.from_path(dataset, nep_txt_path=model, cache_outputs=True)
+    cached.load()
+    assert cached.load_flag
+    assert cached.nep_calc is None
+    assert cached.prediction_source == "nep_cached"
+    assert cached._loaded_model_hash == record["model"]["sha256"]
+    assert cached.prediction_model_path == model
     force_path = tmp_path / "force_train.out"
     content = force_path.read_bytes()
     force_path.write_bytes(content.replace(b"0", b"1", 1))
@@ -408,7 +415,7 @@ def test_transient_result_keeps_predictions_in_memory_without_cache_files(
 
     for plot in (result.energy, result.force):
         assert plot.y.size and np.isfinite(plot.y).all()
-        np.testing.assert_array_equal(plot.x, plot.y)
+        np.testing.assert_array_equal(plot.x, plot.structure_index)
         assert np.isnan(plot.all_data[:, plot.x_cols]).all()
         assert np.isnan(plot.get_rmse())
         assert plot.get_max_error_index(1) == []

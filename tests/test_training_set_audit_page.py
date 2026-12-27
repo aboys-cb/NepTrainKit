@@ -87,29 +87,42 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
                     "Available on labeled subsets only: force (2/3).",
                     plots=(self._histogram("label_ranges:max_force", "Maximum force"),),
                 ),
+                AuditDimension(
+                    "data_quality",
+                    "Data quality",
+                    AuditStatus.AVAILABLE,
+                    plots=(
+                        self._histogram(
+                            "data_quality:pair_r_min_hist",
+                            "Minimum pair distance",
+                        ),
+                    ),
+                ),
             ),
             slices=(
                 AuditSlice(
-                    id="composition:Fe:sparse",
-                    title="Sparse Fe composition bin",
-                    dimension_id="composition",
+                    id="data_quality:short_distance",
+                    title="Overlapping atoms",
+                    dimension_id="data_quality",
                     severity=AuditSeverity.HIGH,
-                    bias_type=AuditBiasType.SPARSITY,
+                    bias_type=AuditBiasType.RISK_CONCENTRATION,
+                    finding_kind=AuditFindingKind.BLOCKER,
                     structure_indices=(0,),
-                    observed="One structure is in this Fe bin.",
-                    interpretation="The composition region is thin.",
-                    limit="Review against the intended model scope.",
+                    observed="One structure contains an atom pair closer than 0.5 Å.",
+                    interpretation="This is a conservative collision signal.",
+                    limit="Specialized collision datasets may intentionally contain very short distances.",
                 ),
                 AuditSlice(
-                    id="label_ranges:force_high_tail",
-                    title="High force tail",
-                    dimension_id="label_ranges",
+                    id="data_quality:net_force_imbalance",
+                    title="Non-zero net force (momentum drift)",
+                    dimension_id="data_quality",
                     severity=AuditSeverity.MEDIUM,
                     bias_type=AuditBiasType.RISK_CONCENTRATION,
+                    finding_kind=AuditFindingKind.REVIEW,
                     structure_indices=(1, 2),
-                    observed="Two structures are in the force tail.",
-                    interpretation="Inspect these structures.",
-                    limit="High force is not automatically wrong.",
+                    observed="Two structures have a net force magnitude |ΣF| above 0.05 eV/Å.",
+                    interpretation="Inspect DFT force convergence.",
+                    limit="Verify SCF convergence before training.",
                 ),
             ),
             overview_metrics={
@@ -480,14 +493,24 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
             },
         )
 
+    @staticmethod
+    def _select_dimension(widget: TrainingSetAuditWidget, dim_id: str) -> int:
+        for row in range(widget.dimension_list.count()):
+            if widget.dimension_list.item(row).data(Qt.ItemDataRole.UserRole) == dim_id:
+                if widget.dimension_list.currentRow() == row:
+                    widget._apply_dimension_filter(row)
+                else:
+                    widget.dimension_list.setCurrentRow(row)
+                return row
+        raise AssertionError(f"Dimension {dim_id!r} not found in dimension_list")
+
     def test_local_chemistry_selectors_filter_scope_and_preserve_center_element(self):
         widget = TrainingSetAuditWidget()
         widget.resize(1100, 760)
         widget.show()
         widget.set_result(self._local_chemistry_result())
-        widget.dimension_list.setCurrentRow(2)
-        widget.page_tabs.setCurrentIndex(1)
-        widget.data_map_tabs.setCurrentIndex(1)
+        self._select_dimension(widget, "local_chemistry")
+        widget.page_tabs.setCurrentIndex(0)
         self._app.processEvents()
 
         self.assertTrue(widget.local_scope_selector.isVisible())
@@ -513,7 +536,7 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
         self.assertTrue(widget.chart_widget.plot_id.startswith("local_chemistry:radial:Ni:"))
         self.assertIn("Radial neighbors", widget.analysis_status_label.text())
 
-        widget.dimension_list.setCurrentRow(0)
+        self._select_dimension(widget, "phase_evidence")
         self.assertTrue(widget.local_scope_selector.isHidden())
         self.assertTrue(widget.local_center_selector.isHidden())
         widget.close()
@@ -523,9 +546,8 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
         widget.resize(1100, 760)
         widget.show()
         widget.set_result(self._local_chemistry_result())
-        widget.dimension_list.setCurrentRow(2)
-        widget.page_tabs.setCurrentIndex(1)
-        widget.data_map_tabs.setCurrentIndex(1)
+        self._select_dimension(widget, "local_chemistry")
+        widget.page_tabs.setCurrentIndex(0)
         self._app.processEvents()
 
         control_bottom = max(
@@ -549,17 +571,14 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
         widget.resize(760, 680)
         widget.show()
         widget.set_result(self._dashboard_result())
-        widget.page_tabs.setCurrentIndex(2)
+        widget._select_coverage_tab("quality", user_triggered=True)
         self._app.processEvents()
 
         self.assertGreater(
-            widget.review_state_selector.geometry().top(),
+            widget.send_button.geometry().top(),
             widget.review_summary_label.geometry().bottom(),
         )
-        self.assertLessEqual(
-            widget.review_state_selector.height(),
-            widget.review_state_selector.sizeHint().height(),
-        )
+        self.assertFalse(widget.review_chart.isHidden())
         widget.close()
 
     def test_model_panel_distinguishes_compute_filtering_from_absent_element_evidence(self):
@@ -581,10 +600,12 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
 
         widget.set_result(result)
 
-        self.assertIn("declares 4 elements", widget.model_empty_label.text())
-        self.assertIn("dataset contains 2: Fe · Ni", widget.model_empty_label.text())
-        self.assertIn("other 2 model elements are absent", widget.model_empty_label.text())
+        self.assertIn("2/4", widget.model_empty_label.text())
+        self.assertIn("Fe · Ni", widget.model_empty_label.text())
+        self.assertIn("2 model elements are not in this dataset", widget.model_empty_label.text())
         self.assertEqual(widget.model_empty_label.toolTip(), "Absent model elements: H, O")
+        self.assertFalse(widget.model_badge_label.isHidden())
+        self.assertIn("2/4", widget.model_badge_label.text())
         widget.close()
 
     def test_local_chemistry_unavailable_hides_selectors_and_shows_parser_reason(self):
@@ -606,7 +627,7 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
         )
 
         widget.set_result(result)
-        widget.dimension_list.setCurrentRow(2)
+        self._select_dimension(widget, "local_chemistry")
 
         self.assertTrue(widget.local_scope_selector.isHidden())
         self.assertTrue(widget.local_center_label.isHidden())
@@ -640,7 +661,7 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
         widget = TrainingSetAuditWidget()
 
         widget.set_result(result)
-        widget.dimension_list.setCurrentRow(2)
+        self._select_dimension(widget, "local_chemistry")
 
         self.assertEqual(widget.plot_selector.itemText(0), "Neighbor count")
         self.assertEqual(widget.plot_selector.itemText(1), "Fe neighbor fraction")
@@ -651,57 +672,47 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
 
         widget.set_result(self._dashboard_result())
 
-        self.assertEqual(widget.dimension_list.count(), 4)
+        # Physical evidence rail contains real visual dimensions only (no fake Overview or duplicate Composition)
+        rail_ids = [
+            widget.dimension_list.item(i).data(Qt.ItemDataRole.UserRole)
+            for i in range(widget.dimension_list.count())
+        ]
+        self.assertIn("phase_evidence", rail_ids)
+        self.assertIn("label_ranges", rail_ids)
+        self.assertIn("distribution_explorer", rail_ids)
+        self.assertNotIn("composition", rail_ids)
+        self.assertEqual(rail_ids[0], "label_ranges")  # ready dimension sorted before unanalyzed ones
         self.assertEqual(widget.metric_structure_value.text(), "3")
         self.assertEqual(widget.generated_at_label.text(), "Generated 2026-07-10 08:30 UTC")
-        self.assertIsInstance(widget.rerun_button, PrimaryPushButton)
-        self.assertNotIsInstance(widget.export_report_button, PrimaryPushButton)
         self.assertIsInstance(widget.dimension_list, ListWidget)
         self.assertIsInstance(widget.local_scope_selector, ComboBox)
         self.assertIsInstance(widget.local_center_selector, ComboBox)
         self.assertIsInstance(widget.plot_selector, ComboBox)
         self.assertIsInstance(widget.slice_table, TableWidget)
-        self.assertEqual(widget.metric_findings_label.text(), "Exact composition points")
-        self.assertEqual(widget.metric_findings_value.text(), "2")
-        self.assertEqual(widget.metric_dimension_label.text(), "Elements")
+        self.assertEqual(widget.metric_findings_label.text(), "Audit health")
+        self.assertIn("severe", widget.metric_findings_value.text())
+        self.assertEqual(widget.metric_dimension_label.text(), "System")
         self.assertEqual(widget.metric_dimension_value.text(), "Fe · Ni")
-        self.assertEqual(widget.metric_context_label.text(), "Label availability")
+        self.assertEqual(widget.metric_context_label.text(), "Label coverage")
         self.assertEqual(widget.metric_context_value.text(), "E 100% · F 67% · V 0%")
         self.assertEqual(widget.fact_total_atoms_value.text(), "48")
         self.assertEqual(widget.fact_atom_range_value.text(), "16")
         self.assertEqual(widget.fact_atom_center_value.text(), "16.0 / 16.0")
-        self.assertIs(widget.fact_total_atoms_value.parentWidget().parentWidget(), widget.metric_band)
         self.assertFalse(hasattr(widget, "fact_config_value"))
         self.assertIsNone(widget.findChild(QLabel, "inventorySummary"))
-        self.assertEqual(widget.dimension_list.item(0).text(), "Overview\n1 topic")
-        self.assertEqual(
-            widget.dimension_list.item(1).text(),
-            "Phases and local structure\nNot calculated",
-        )
-        self.assertEqual(widget.dimension_list.item(2).text(), "Composition balance\nCalculated · 1 topic")
-        self.assertEqual(widget.dimension_list.item(3).text(), "Labels and extremes\nPartial data · 1 topic")
-        self.assertEqual(widget.label_availability_title.text(), "Label availability")
         self.assertEqual(
             widget.label_availability_value.text(),
             "Energy 3/3\nForce 2/3\nVirial 0/3",
         )
-        self.assertEqual(widget.page_tabs.count(), 4)
-        self.assertEqual(widget.page_tabs.tabText(0), "Overview")
-        self.assertEqual(widget.page_tabs.tabText(1), "Data map")
-        self.assertEqual(widget.page_tabs.tabText(2), "Review queue")
-        self.assertEqual(widget.page_tabs.tabText(3), "Target & model")
+        self.assertEqual(widget.page_tabs.count(), 1)
+        self.assertEqual(widget.page_tabs.tabText(0), "Overview & coverage")
+        self.assertTrue(widget.view_picker.isHidden())
+        self.assertIn("quality", widget.coverage_pill_buttons)
+        self.assertEqual(widget.coverage_pill_buttons["quality"].text(), "Quality check (2)")
         self.assertIs(widget.page_tabs.widget(0), widget.summary_tab)
-        self.assertFalse(hasattr(widget, "summary_scroll"))
-        self.assertEqual(
-            widget.page_tabs.tabBar().elideMode(),
-            Qt.TextElideMode.ElideNone,
-        )
-        self.assertEqual(widget.data_map_tabs.count(), 3)
         self.assertEqual(widget.composition_table.rowCount(), 2)
         self.assertEqual(widget.composition_chart.plot_id, "inventory:composition:Ni")
-        self.assertIs(widget.audit_header.parentWidget(), widget.summary_tab)
-        self.assertEqual(widget.composition_splitter.orientation(), Qt.Orientation.Horizontal)
-        self.assertEqual(widget.composition_splitter.count(), 2)
+        self.assertIs(widget.audit_header.parentWidget(), widget)
         self.assertFalse(widget.composition_table.isColumnHidden(0))
         self.assertFalse(widget.composition_table.isColumnHidden(3))
         self.assertFalse(widget.composition_table.isColumnHidden(4))
@@ -713,15 +724,11 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
         )
         self.assertEqual(
             widget.pair_coverage_label.text(),
-            "1/1 pairs co-occur · 1/1 have exact binary structures",
+            "1/1 pairs co-occur · 1/1 binary",
         )
         self.assertIn(
             "co-occurring structures",
             widget.cooccurrence_table.item(0, 1).toolTip(),
-        )
-        self.assertIn(
-            "Select an upper-triangle element pair",
-            widget.cooccurrence_table.item(1, 0).toolTip(),
         )
         self.assertEqual(
             widget.cooccurrence_table.item(1, 0).background().color().alpha(),
@@ -735,7 +742,8 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
         self.assertEqual(widget.element_sets_table.rowCount(), 0)
         self.assertGreater(widget.element_sets_table.columnWidth(2), 0)
         widget._clear_overview_element_filter()
-        self.assertEqual(widget.cooccurrence_table.item(1, 1).text(), "—")
+        # Diagonal always shows total containing structures (never contradictory "—")
+        self.assertEqual(widget.cooccurrence_table.item(1, 1).text(), "2")
         self.assertEqual(widget.element_sets_table.rowCount(), 2)
         self.assertEqual(widget.order_summary_values["1"].text(), "33.3% · 1")
         self.assertEqual(widget.order_summary_values["2"].text(), "66.7% · 2")
@@ -743,15 +751,15 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
         self.assertIsNone(widget.findChild(QFrame, "auditInventoryPanel"))
         self.assertIsNone(widget.findChild(QFrame, "auditNextActionsPanel"))
         self.assertIsNone(widget.findChild(QFrame, "auditDatasetFactsPanel"))
-        self.assertEqual(widget.chart_widget.plot_id, "composition:Fe")
-        self.assertEqual(widget.slice_table.rowCount(), 1)
+        self.assertEqual(widget.chart_widget.plot_id, "label_ranges:max_force")
+        # Both review and sparse coverage topics surface in Issues & gaps
+        self.assertEqual(widget.slice_table.rowCount(), 2)
         self.assertEqual(widget.audit_header.objectName(), "auditHeader")
         self.assertEqual(widget.dimension_rail.objectName(), "auditDimensionRail")
         self.assertEqual(widget.metric_band.objectName(), "auditMetricBand")
         self.assertEqual(widget.analysis_panel.objectName(), "auditAnalysisPanel")
         self.assertEqual(widget.findings_panel.objectName(), "auditFindingsPanel")
         self.assertEqual(widget.cooccurrence_panel.objectName(), "auditCooccurrencePanel")
-        self.assertEqual(widget.element_sets_panel.objectName(), "auditElementSetsPanel")
 
     def test_overview_dataset_facts_use_existing_inventory_without_another_scan(self):
         result = self._dashboard_result()
@@ -821,15 +829,11 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
 
         self.assertEqual(
             widget.pair_coverage_label.text(),
-            "6/6 pairs co-occur · 2/6 have exact binary structures",
+            "6/6 pairs co-occur · 2/6 binary",
         )
         self.assertIn(
             "9 co-occurring structures",
             widget.cooccurrence_table.item(2, 3).toolTip(),
-        )
-        self.assertIn(
-            "Select an upper-triangle element pair",
-            widget.cooccurrence_table.item(3, 2).toolTip(),
         )
         self.assertEqual(
             widget.cooccurrence_table.item(3, 2).background().color().alpha(),
@@ -840,63 +844,40 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
             for value in (1, 5, 20, 50, 100)
         }
         self.assertGreaterEqual(len(jet_colors), 4)
-        self.assertEqual(widget._overview_heat_color(100, 100).name(), "#08525a")
+        self.assertEqual(widget._overview_heat_color(100, 100).name(), "#005a61")
         self.assertEqual(widget.order_summary_values["1"].text(), "6.7% · 1")
         self.assertEqual(widget.order_summary_values["2"].text(), "46.7% · 7")
         self.assertEqual(widget.order_summary_values["3"].text(), "20.0% · 3")
         self.assertEqual(widget.order_summary_values["4+"].text(), "26.7% · 4")
 
+        # Clicking an upper-triangle pair filters exact sets AND enables direct structure view
+        emitted = []
+        widget.selectStructuresSignal.connect(emitted.append)
         widget.cooccurrence_table.cellClicked.emit(2, 3)
 
         self.assertEqual(widget.element_sets_table.rowCount(), 3)
         self.assertIn("9 co-occurring structures", widget.element_sets_summary_label.text())
         self.assertIn("2 exact binary structures", widget.element_sets_summary_label.text())
-        self.assertEqual(
-            widget.matrix_selection_label.text(),
-            "Basis: Fe + Ni · related-element view",
-        )
-        self.assertEqual(widget.cooccurrence_table.item(2, 3).text(), "✓")
+        self.assertIn("Fe + Ni", widget.matrix_selection_label.text())
+        # Count remains legible instead of being overwritten by a checkmark
+        self.assertEqual(widget.cooccurrence_table.item(2, 3).text(), "9")
         self.assertTrue(widget.cooccurrence_table.item(2, 3).isSelected())
         self.assertFalse(widget.cooccurrence_table.delegate.selectedRows)
-        self.assertEqual(
-            widget.cooccurrence_table.item(0, 3).background().color().alpha(),
-            0,
-        )
-        self.assertIn(
-            "7 structures",
-            widget.cooccurrence_table.item(0, 0).toolTip(),
-        )
-        self.assertIn(
-            "4 structures",
-            widget.cooccurrence_table.item(1, 1).toolTip(),
-        )
-        self.assertIn(
-            "4 structures",
-            widget.cooccurrence_table.item(1, 0).toolTip(),
-        )
+        self.assertTrue(widget.view_element_set_button.isEnabled())
+        widget.view_element_set_button.click()
+        self.assertEqual(len(emitted), 1)
+        self.assertEqual(len(emitted[0]), 9)
         self.assertFalse(widget.clear_element_filter_button.isHidden())
 
-        widget.cooccurrence_table.cellClicked.emit(1, 0)
-
-        self.assertEqual(widget.element_sets_table.rowCount(), 1)
-        self.assertEqual(
-            widget.matrix_selection_label.text(),
-            "Selected: Al + Co + Fe + Ni · based on Fe + Ni",
-        )
-        self.assertEqual(widget.cooccurrence_table.item(1, 0).text(), "✓")
-        self.assertIn("4 structures", widget.element_sets_summary_label.text())
-
-        widget.cooccurrence_table.cellClicked.emit(1, 0)
+        # Clicking the same cell again clears the filter cleanly
+        widget.cooccurrence_table.cellClicked.emit(2, 3)
 
         self.assertEqual(widget.element_sets_table.rowCount(), 5)
         self.assertEqual(
             widget.matrix_selection_label.text(),
-            "Filter: none · Click a cell",
+            "Click any cell to filter and view matching structures",
         )
-        self.assertEqual(
-            widget.cooccurrence_table.item(1, 0).background().color().alpha(),
-            0,
-        )
+        self.assertFalse(widget.view_element_set_button.isEnabled())
 
     def test_dashboard_exposes_backend_and_render_timings_without_cluttering_panels(self):
         result = self._dashboard_result()
@@ -938,17 +919,16 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
         widget = TrainingSetAuditWidget()
         widget.set_result(self._dashboard_result())
 
-        widget.dimension_list.setCurrentRow(2)
-        self.assertEqual(widget.plot_selector.count(), 2)
-        self.assertEqual(widget.chart_widget.plot_id, "composition:Fe")
-        self.assertEqual(widget.slice_table.rowCount(), 1)
+        self._select_dimension(widget, "label_ranges")
+        self.assertEqual(widget.plot_selector.count(), 1)
+        self.assertEqual(widget.chart_widget.plot_id, "label_ranges:max_force")
+        self.assertEqual(widget.slice_table.rowCount(), 2)
         self.assertEqual(len(widget._all_topics), 2)
-
-        widget.plot_selector.setCurrentIndex(1)
-        self.assertEqual(widget.chart_widget.plot_id, "composition:O")
-
-        widget.dimension_list.setCurrentRow(3)
         self.assertFalse(widget.chart_widget.isHidden())
+
+        self._select_dimension(widget, "phase_evidence")
+        self.assertTrue(widget.chart_widget.isHidden())
+        self.assertIn("unavailable", widget.analysis_status_label.text().lower())
 
     def test_composition_map_shows_complete_phase_evidence_and_drilldown(self):
         result = replace(
@@ -1064,9 +1044,11 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
             ("fcc", "mixed", "unresolved"),
         )
         widget.plot_selector.setCurrentIndex(1)
-        self.assertEqual(
-            widget.chart_widget._plot["bar_ids"],
-            ("strong", "mixed", "unresolved"),
+        self.assertEqual(widget.chart_widget.plot_id, "phase_evidence:formula_to_phase")
+        self.assertEqual(widget.chart_widget._plot["kind"], "category_share_stacks")
+        self.assertNotIn(
+            "phase_evidence:confidence",
+            [p["id"] for p in widget._active_plots],
         )
 
     def test_pending_phase_analysis_reports_full_progress_without_sampling_claims(self):
@@ -1095,13 +1077,14 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
         self.assertIn("2/3 structures", widget.analysis_status_label.text())
         self.assertNotIn("sampled", widget.analysis_status_label.text())
         self.assertEqual(widget.composition_chart.plot_id, "inventory:composition:Ni")
-        self.assertIn("Calculating all structures", widget.dimension_list.item(1).text())
+        phase_row = self._select_dimension(widget, "phase_evidence")
+        self.assertIn("Analyzing...", widget.dimension_list.item(phase_row).text())
 
     def test_composition_target_distinguishes_supported_thin_and_missing_points(self):
         widget = TrainingSetAuditWidget()
         widget.set_result(self._dashboard_result())
         self.assertEqual(widget.target_table.rowCount(), 0)
-        self.assertIn("No target has been set", widget.target_result_summary_label.text())
+        self.assertTrue(widget.target_table.isHidden())
         widget.target_points_edit.setText("0, 25, 50")
         widget.target_quantity_rule_check.setChecked(True)
         widget.target_minimum_count_spin.setValue(2)
@@ -1122,7 +1105,7 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
         widget.apply_target_button.click()
 
         self.assertEqual(widget.target_table.rowCount(), 2)
-        self.assertIn("No key points were entered", widget.target_result_summary_label.text())
+        self.assertIn("No key points entered", widget.target_result_summary_label.text())
         self.assertEqual(widget.target_table.item(0, 0).text(), "0.00%")
         self.assertEqual(widget.target_table.item(1, 0).text(), "50.00%")
 
@@ -1182,6 +1165,12 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
 
         widget.set_result(result)
 
+        # Pure-geometry 3-element datasets now default to the ternary composition simplex
+        self.assertTrue(widget.composition_ternary_toggle.isChecked())
+        self.assertEqual(widget.composition_chart._plot["kind"], "ternary_composition")
+        # Toggling off switches to the 1D one-element projection aggregation
+        widget.composition_ternary_toggle.click()
+
         self.assertEqual(widget.composition_chart._plot["x_values"], (0.0, 0.25))
         self.assertEqual(widget.composition_chart._plot["counts"], (5.0, 4.0))
         self.assertEqual(widget.composition_table.rowCount(), 3)
@@ -1208,8 +1197,8 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
 
         self.assertEqual(widget.composition_view_selector.count(), 1)
         self.assertEqual(widget.composition_view_selector.currentData(), "count")
-        self.assertFalse(widget.composition_evidence_button.isHidden())
-        widget.composition_evidence_button.click()
+        self.assertFalse(widget.analyze_structure_evidence_button.isHidden())
+        widget.analyze_structure_evidence_button.click()
         self.assertEqual(requests, [True])
 
     def test_overview_element_set_has_direct_structure_action(self):
@@ -1265,9 +1254,12 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
             )
         )
 
-        self.assertEqual(widget.slice_table.rowCount(), 0)
+        # Sparse composition bins still consolidate into one topic in _all_topics,
+        # while the signal-only Quality Check queue excludes histogram sparsity noise.
         self.assertEqual(len(widget._all_topics), 1)
         self.assertEqual(len(widget._all_topics[0].source_slices), 2)
+        self.assertEqual(widget._all_topics[0].category, "thin")
+        self.assertEqual(widget.slice_table.rowCount(), 0)
 
     def test_set_result_resets_to_summary_and_first_topic(self):
         widget = TrainingSetAuditWidget()
@@ -1282,16 +1274,30 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
         )
         widget.set_result(first_result)
         widget.slice_table.selectRow(1)
-        widget.page_tabs.setCurrentIndex(1)
+        widget._select_coverage_tab("quality", user_triggered=True)
+        self.assertEqual(widget._active_coverage_tab, "quality")
 
         widget.set_result(second_result)
 
         self.assertEqual(widget.page_tabs.currentIndex(), 0)
+        self.assertNotEqual(widget._active_coverage_tab, "quality")
         self.assertEqual(widget.slice_table.currentRow(), 0)
         self.assertEqual(widget.selected_topic_label.text(), widget._topics[0].title)
-        self.assertEqual(widget.slice_table.rowCount(), 1)
+        self.assertEqual(widget.slice_table.rowCount(), 2)
 
-    def test_review_queue_expands_duplicate_groups_and_namespaces_states(self):
+    def test_review_queue_summarizes_duplicates_without_spam_and_namespaces_states(self):
+        defect_slice = AuditSlice(
+            id="data_quality:net_force_imbalance",
+            title="Non-zero net force (momentum drift)",
+            dimension_id="data_quality",
+            severity=AuditSeverity.MEDIUM,
+            bias_type=AuditBiasType.RISK_CONCENTRATION,
+            finding_kind=AuditFindingKind.REVIEW,
+            structure_indices=(0,),
+            observed="One structure has a net force drift.",
+            interpretation="Inspect SCF convergence.",
+            limit="Threshold-based check.",
+        )
         duplicate_slice = AuditSlice(
             id="data_quality:exact_duplicates",
             title="Repeated geometries",
@@ -1310,56 +1316,93 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
                 dataset_id=dataset_id,
                 generated_at="now",
                 inputs={"structure_count": 4},
-                slices=(duplicate_slice,),
+                slices=(defect_slice, duplicate_slice),
                 overview_metrics={
                     "structures": 4,
                     "data_quality": {
                         "duplicate_group_count": 2,
                         "duplicate_groups": ((0, 1), (2, 3)),
+                        "clean_duplicate_groups": ((0, 1), (2, 3)),
+                        "redundant_duplicate_indices": (1, 3),
                     },
                 },
             )
 
         widget = TrainingSetAuditWidget()
+        emitted = []
+        widget.selectStructuresSignal.connect(emitted.append)
         widget.set_result(result("first.xyz"))
 
-        self.assertEqual(widget.slice_table.rowCount(), 2)
-        self.assertEqual(widget._topics[0].structure_indices, (0, 1))
-        self.assertEqual(widget._topics[1].structure_indices, (2, 3))
-        self.assertEqual(
-            [
-                widget.review_state_selector.itemData(index)
-                for index in range(widget.review_state_selector.count())
-            ],
-            ["pending", "keep", "isolate", "recalculate"],
-        )
-        widget.review_state_selector.setCurrentIndex(1)
-        widget.apply_review_state_button.click()
-        self.assertIn("Intentionally retained", widget.slice_table.item(0, 4).text())
+        # Clean duplicate groups summarize in the bottom bar instead of spamming rows
+        self.assertEqual(widget.slice_table.rowCount(), 1)
+        self.assertFalse(widget.duplicate_summary_bar.isHidden())
+        self.assertIn("2", widget.duplicate_summary_label.text())
+        widget.select_redundant_duplicates_button.click()
+        widget.select_all_duplicates_button.click()
+        self.assertEqual(emitted, [[1, 3], [0, 1, 2, 3]])
 
-        widget.set_result(result("second.xyz"))
-        self.assertEqual(widget.slice_table.item(0, 4).text(), "Pending")
+        self.assertEqual(widget.slice_table.item(0, 4).text(), "To review")
+        widget.ignore_topic_button.click()
+        self.assertEqual(widget.slice_table.item(0, 4).text(), "Ignored")
+
+        second = result("second.xyz")
+        second.overview_metrics["data_quality"]["redundant_duplicate_indices"] = ()
+        widget.set_result(second)
+        self.assertEqual(widget.slice_table.item(0, 4).text(), "To review")
+        self.assertFalse(widget.select_redundant_duplicates_button.isEnabled())
+        widget.select_redundant_duplicates_button.click()
+        self.assertEqual(emitted, [[1, 3], [0, 1, 2, 3]])
 
     def test_topic_categories_use_approved_foreground_colors(self):
+        from NepTrainKit.ui.views.audit.stylesheet import PILL_FG_ROLE, TOPIC_CATEGORY_COLORS
+
         widget = TrainingSetAuditWidget()
-        biases = (
-            AuditBiasType.RISK_CONCENTRATION,
-            AuditBiasType.SPARSITY,
-            AuditBiasType.INFORMATIONAL,
-        )
-        slices = tuple(
+        slices = (
             AuditSlice(
-                id=f"custom:{bias.value}",
-                title=f"{bias.value.title()} topic",
-                dimension_id="custom",
-                severity=AuditSeverity.INFO,
-                bias_type=bias,
+                id="data_quality:nonfinite_labels",
+                title="Non-finite label values",
+                dimension_id="data_quality",
+                severity=AuditSeverity.HIGH,
+                bias_type=AuditBiasType.RISK_CONCENTRATION,
+                finding_kind=AuditFindingKind.BLOCKER,
                 structure_indices=(0,),
                 observed="Observed.",
                 interpretation="Interpretation.",
                 limit="Limit.",
-            )
-            for bias in biases
+            ),
+            AuditSlice(
+                id="custom:risk",
+                title="Risk topic",
+                dimension_id="custom",
+                severity=AuditSeverity.INFO,
+                bias_type=AuditBiasType.RISK_CONCENTRATION,
+                structure_indices=(0,),
+                observed="Observed.",
+                interpretation="Interpretation.",
+                limit="Limit.",
+            ),
+            AuditSlice(
+                id="custom:sparsity",
+                title="Sparsity topic",
+                dimension_id="custom",
+                severity=AuditSeverity.INFO,
+                bias_type=AuditBiasType.SPARSITY,
+                structure_indices=(0,),
+                observed="Observed.",
+                interpretation="Interpretation.",
+                limit="Limit.",
+            ),
+            AuditSlice(
+                id="custom:info",
+                title="Info topic",
+                dimension_id="custom",
+                severity=AuditSeverity.INFO,
+                bias_type=AuditBiasType.INFORMATIONAL,
+                structure_indices=(0,),
+                observed="Observed.",
+                interpretation="Interpretation.",
+                limit="Limit.",
+            ),
         )
         widget.set_result(
             AuditResult(
@@ -1370,32 +1413,44 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
             )
         )
 
+        self.assertEqual(widget.slice_table.rowCount(), 2)
         self.assertEqual(
-            widget.slice_table.item(0, 0).foreground().color().name(), "#a14d16"
+            widget.slice_table.item(0, 0).data(PILL_FG_ROLE).name(),
+            TOPIC_CATEGORY_COLORS["blocker"][0].name(),
         )
-        self.assertEqual(widget.slice_table.rowCount(), 1)
+        self.assertEqual(
+            widget.slice_table.item(1, 0).data(PILL_FG_ROLE).name(),
+            TOPIC_CATEGORY_COLORS["review"][0].name(),
+        )
         self.assertEqual(
             {topic.category for topic in widget._all_topics},
-            {"review", "thin", "info"},
+            {"blocker", "review", "thin", "info"},
         )
 
     def test_findings_columns_adapt_and_restore_without_horizontal_scrolling(self):
         widget = TrainingSetAuditWidget()
         widget.set_result(self._dashboard_result())
-        widget.page_tabs.setCurrentIndex(2)
+        widget._select_coverage_tab("quality", user_triggered=True)
         widget.resize(1280, 820)
         widget.show()
         self._app.processEvents()
 
         self.assertFalse(widget.slice_table.isColumnHidden(2))
-        self.assertFalse(widget.slice_table.isColumnHidden(3))
+        self.assertTrue(widget.slice_table.isColumnHidden(3))
+        self.assertEqual(
+            widget.slice_table.horizontalHeader().sectionResizeMode(2),
+            QHeaderView.ResizeMode.ResizeToContents,
+        )
+        self.assertGreaterEqual(
+            widget.slice_table.horizontalHeader().minimumSectionSize(),
+            64,
+        )
 
         widget.resize(960, 680)
         self._app.processEvents()
 
         self.assertFalse(widget.slice_table.isColumnHidden(2))
-        self.assertFalse(widget.slice_table.isColumnHidden(3))
-        self.assertGreaterEqual(widget.slice_table.columnWidth(1), 240)
+        self.assertTrue(widget.slice_table.isColumnHidden(3))
         self.assertEqual(
             widget.slice_table.horizontalScrollBarPolicy(),
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff,
@@ -1408,15 +1463,7 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
 
         self.assertFalse(widget.slice_table.isColumnHidden(2))
         self.assertTrue(widget.slice_table.isColumnHidden(3))
-        self.assertGreaterEqual(widget.slice_table.columnWidth(1), 240)
         self.assertFalse(widget.slice_table.horizontalScrollBar().isVisible())
-
-        widget.setFixedWidth(1280)
-        widget.resize(1280, 820)
-        self._app.processEvents()
-
-        self.assertFalse(widget.slice_table.isColumnHidden(2))
-        self.assertFalse(widget.slice_table.isColumnHidden(3))
         widget.close()
 
     def test_overview_matrix_fills_available_space_without_page_scroll(self):
@@ -1445,10 +1492,12 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
             atom_counts=((64, 173_331),),
         )
         widget.set_result(replace(self._dashboard_result(), inventory=inventory))
+        widget._select_coverage_tab("comp", user_triggered=True)
         widget.resize(999, 650)
         widget.show()
         self._app.processEvents()
 
+        self.assertTrue(widget.cooccurrence_table.isVisible())
         self.assertEqual(
             widget.overview_columns.direction(),
             QBoxLayout.Direction.LeftToRight,
@@ -1510,16 +1559,12 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
                 table.rowCount(),
             )
 
-        widget.page_tabs.setCurrentIndex(1)
-        widget.data_map_tabs.setCurrentIndex(1)
-        self._app.processEvents()
         evidence_button = widget.analyze_structure_evidence_button
         self.assertGreaterEqual(evidence_button.width(), evidence_button.sizeHint().width())
         self.assertLessEqual(
             evidence_button.geometry().right(),
-            widget.dimension_rail.contentsRect().right(),
+            widget.coverage_stage_card.contentsRect().right(),
         )
-        self.assertGreater(widget.dimension_rail.maximumWidth(), 192)
         longest_view_text = max(
             widget.composition_view_selector.fontMetrics().horizontalAdvance(
                 widget.composition_view_selector.itemText(index)
@@ -1545,12 +1590,12 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
         widget.selectStructuresSignal.connect(received.append)
         widget.set_result(self._dashboard_result())
 
-        widget.slice_table.selectRow(0)
+        widget.slice_table.selectRow(1)
 
-        self.assertIn("highest 10%", widget.observed_label.toPlainText())
+        self.assertIn("0.05 eV/Å", widget.observed_label.toPlainText())
         self.assertEqual(
             widget.send_button.text(),
-            "Show 2 structures in Dataset Display",
+            "Inspect 2 frames in Dataset Display",
         )
         widget.chart_widget.selectedGroupSignal.emit([0, 1, 2])
         self.assertEqual(widget.chart_selection_label.text(), "Chart selection: 3 structures")
@@ -1560,13 +1605,14 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
     def test_review_topic_opens_its_related_distribution(self):
         widget = TrainingSetAuditWidget()
         widget.set_result(self._dashboard_result())
+        widget._select_coverage_tab("quality", user_triggered=True)
         widget.slice_table.selectRow(0)
 
         widget.view_distribution_button.click()
 
-        self.assertEqual(widget.page_tabs.currentIndex(), 1)
-        self.assertEqual(widget._selected_dimension_id(), "label_ranges")
-        self.assertEqual(widget.chart_widget.plot_id, "label_ranges:max_force")
+        self.assertEqual(widget.page_tabs.currentIndex(), 0)
+        self.assertEqual(widget._active_coverage_tab, "pair")
+        self.assertIs(widget.coverage_stage_stack.currentWidget(), widget.pair_rmin_card)
 
     def test_empty_result_keeps_dimensions_and_shows_exact_reasons(self):
         widget = TrainingSetAuditWidget()
@@ -1583,20 +1629,20 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
         )
 
         widget.set_result(result)
-        widget.dimension_list.setCurrentRow(3)
+        self._select_dimension(widget, "label_ranges")
 
-        self.assertEqual(widget.dimension_list.count(), 4)
+        self.assertEqual(widget.dimension_list.count(), 3)
         self.assertEqual(widget.metric_structure_value.text(), "0")
         self.assertEqual(widget.slice_table.rowCount(), 0)
         self.assertEqual(widget.analysis_status_label.text(), "No labels are available.")
-        self.assertIn("No review topic", widget.findings_empty_label.text())
+        self.assertIn("No pre-training data-quality defects detected", widget.findings_empty_label.text())
 
     def test_no_result_starts_quiet_and_set_result_restores_dashboard(self):
         widget = TrainingSetAuditWidget()
 
         self.assertFalse(widget.no_dataset_state.isHidden())
         self.assertFalse(widget.no_dataset_action_button.isHidden())
-        self.assertIn("NEP Dataset Display", widget.no_dataset_hint.text())
+        self.assertIn("Dataset Display", widget.no_dataset_hint.text())
         self.assertTrue(widget.audit_header.isHidden())
         self.assertTrue(widget.dashboard_body.isHidden())
         self.assertEqual(widget.dimension_list.count(), 0)
@@ -1610,7 +1656,7 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
         self.assertTrue(widget.no_dataset_panel.isHidden())
         self.assertFalse(widget.audit_header.isHidden())
         self.assertFalse(widget.dashboard_body.isHidden())
-        self.assertEqual(widget.dimension_list.count(), 4)
+        self.assertEqual(widget.dimension_list.count(), 3)
         self.assertFalse(widget.chart_widget.isHidden())
 
     def test_empty_state_reserves_full_wrapped_hint_height(self):
@@ -1641,6 +1687,37 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
             hint.minimumHeight(),
             hint.heightForWidth(hint.width()),
         )
+
+    def test_audit_failure_offers_retry_and_resets_on_loading(self):
+        widget = TrainingSetAuditWidget()
+        requests = []
+        widget.rerunAuditSignal.connect(lambda: requests.append(True))
+        widget.set_loading("a.xyz")
+        widget.set_error("read failed")
+        self.assertEqual(widget.no_dataset_hint.text(), "read failed")
+        self.assertFalse(widget.retry_audit_button.isHidden())
+        widget.retry_audit_button.click()
+        self.assertEqual(requests, [True])
+        widget.set_loading("a.xyz")
+        self.assertTrue(widget.retry_audit_button.isHidden())
+
+    def test_overview_missing_labels_keep_source_indices_and_review_navigation(self):
+        from NepTrainKit.core.audit.result import AuditScope, AuditScopeKind
+
+        widget = TrainingSetAuditWidget()
+        base = self._dashboard_result()
+        base.overview_metrics["label_ranges"]["missing_indices"] = {"force": (17,)}
+        result = replace(base, scope=AuditScope(AuditScopeKind.CUSTOM, (4, 9, 17), 18))
+        selected = []
+        widget.selectStructuresSignal.connect(selected.append)
+        widget.set_result(result)
+        self.assertTrue(widget.label_gap_buttons["energy"].isHidden())
+        widget.label_gap_buttons["force"].click()
+        widget.label_gap_buttons["virial"].click()
+        self.assertEqual(selected, [[17], [4, 9, 17]])
+        widget.overview_review_button.click()
+        self.assertEqual(widget._active_coverage_tab, "quality")
+        self.assertIs(widget.coverage_stage_stack.currentWidget(), widget.quality_stage_page)
 
     def test_empty_state_open_action_requests_dataset_picker(self):
         widget = TrainingSetAuditWidget()
@@ -1673,11 +1750,12 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
             inputs={"structure_count": 1},
             slices=(
                 AuditSlice(
-                    id="label_ranges:force_high_tail",
-                    title="High force tail",
-                    dimension_id="label_ranges",
+                    id="data_quality:net_force_imbalance",
+                    title="Non-zero net force (momentum drift)",
+                    dimension_id="data_quality",
                     severity=AuditSeverity.HIGH,
                     bias_type=AuditBiasType.RISK_CONCENTRATION,
+                    finding_kind=AuditFindingKind.REVIEW,
                     structure_indices=(0,),
                     observed="Observed value remains a domain value.",
                     interpretation="Interpretation remains a domain value.",
@@ -1688,12 +1766,12 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
 
         widget.set_result(result)
 
-        self.assertEqual(widget.header_label.text(), "translated::Training Set Audit")
-        self.assertEqual(widget.slice_table.horizontalHeaderItem(0).text(), "translated::Type")
-        self.assertEqual(widget.slice_table.item(0, 0).text(), "translated::Review")
+        self.assertEqual(widget.header_label.text(), "translated::Dataset Audit")
+        self.assertEqual(widget.slice_table.horizontalHeaderItem(0).text(), "translated::Category")
+        self.assertEqual(widget.slice_table.item(0, 0).text(), "translated::Likely anomaly")
         self.assertEqual(
             widget.slice_table.item(0, 1).text(),
-            "translated::Maximum-force review group (top 10%)",
+            "translated::Non-zero net force (momentum drift)",
         )
         self.assertTrue(widget.observed_label.toPlainText().startswith("translated::1 structures"))
 
@@ -1712,10 +1790,10 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
             widget = TrainingSetAuditWidget()
             self.assertEqual(widget.no_dataset_state.text(), "未加载数据集")
             self.assertEqual(widget.no_dataset_action_button.text(), "打开数据集")
-            self.assertIn("NEP 数据集查看", widget.no_dataset_hint.text())
-            self.assertEqual(widget.header_label.text(), "训练集评估")
+            self.assertIn("数据集展示", widget.no_dataset_hint.text())
+            self.assertEqual(widget.header_label.text(), "数据集评估")
             self.assertEqual(widget.slice_table.horizontalHeaderItem(0).text(), "类型")
-            self.assertEqual(widget.dimension_rail.findChild(QLabel, "panelTitle").text(), "检查项目")
+            self.assertEqual(widget.coverage_stage_title.text(), "覆盖度全景")
             self.assertEqual(widget.rerun_button.text(), "重新检查")
             self.assertEqual(widget.export_report_button.text(), "导出 HTML 报告")
             self.assertEqual(
@@ -1725,35 +1803,21 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
                 ],
                 ["导出图片…", "导出绘图数据…"],
             )
-            self.assertEqual(widget.fact_total_atoms_label.text(), "原子总数")
-            self.assertEqual(widget.fact_atom_range_label.text(), "每结构原子数")
             self.assertFalse(hasattr(widget, "fact_config_label"))
-            self.assertEqual(
-                widget.cooccurrence_hint.text(),
-                "上三角：全局元素对共现 · 对角线：元素出现率 · "
-                "选择上三角元素对后，下方显示关联的第三、第四元素",
-            )
+            self.assertIn("对角线", widget.cooccurrence_hint.text())
             self.assertEqual(
                 widget.matrix_selection_label.text(),
-                "未筛选 · 单击单元格",
+                "点击任意格子即可筛选并直接查看对应构型",
             )
             self.assertEqual(
                 widget.element_sets_table.horizontalHeaderItem(0).text(),
                 "元素集合",
             )
             self.assertEqual(
-                widget.heat_legend_bar.accessibleName(),
-                "相对数量色标",
-            )
-            self.assertIn(
-                "相对数量",
-                [label.text() for label in widget.cooccurrence_panel.findChildren(QLabel)],
+                widget.target_quantity_rule_check.text(), "最少帧数"
             )
             self.assertEqual(
-                widget.target_quantity_rule_check.text(), "启用最低支持量规则"
-            )
-            self.assertEqual(
-                widget.analyze_structure_evidence_button.text(), "分析证据"
+                widget.analyze_structure_evidence_button.text(), "分析晶相与磁序"
             )
             self.assertEqual(
                 QCoreApplication.translate(
@@ -1805,7 +1869,7 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
                 },
             )
             widget.set_result(result)
-            widget.dimension_list.setCurrentRow(2)
+            self._select_dimension(widget, "label_ranges")
             self.assertEqual(widget.chart_widget._plot["title"], "单原子能量分布")
             self.assertEqual(widget.chart_widget._plot["x_label"], "单原子能量")
             self.assertEqual(widget.chart_widget._plot["y_label"], "结构数")
@@ -1834,12 +1898,12 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
         try:
             widget = TrainingSetAuditWidget()
             widget.set_result(self._local_chemistry_result())
-            widget.dimension_list.setCurrentRow(2)
+            row = self._select_dimension(widget, "local_chemistry")
 
-            self.assertTrue(widget.dimension_list.item(2).text().startswith("局域环境支持\n"))
+            self.assertTrue(widget.dimension_list.item(row).text().startswith("局域环境支持\n"))
             self.assertEqual(widget.local_scope_selector.itemText(0), "角向邻居")
             self.assertEqual(widget.local_scope_selector.itemText(1), "径向邻居")
-            self.assertEqual(widget.local_center_label.text(), "中心元素")
+            self.assertEqual(widget.local_center_label.text(), "中心原子")
             self.assertEqual(widget.plot_selector.itemText(0), "邻居数")
             self.assertEqual(widget.plot_selector.itemText(1), "Fe 邻居比例")
             self.assertEqual(
@@ -1860,10 +1924,10 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
             inputs={"structure_count": 3},
             dimensions=(
                 AuditDimension(
-                    "composition",
-                    "Composition",
+                    "label_ranges",
+                    "Label ranges",
                     AuditStatus.AVAILABLE,
-                    plots=(self._histogram("composition:Fe", "Fe concentration"),),
+                    plots=(self._histogram("label_ranges:energy", "Energy"),),
                 ),
             ),
             slices=(),
@@ -1871,12 +1935,12 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
         )
 
         widget.set_result(result)
-        widget.dimension_list.setCurrentRow(2)
+        self._select_dimension(widget, "label_ranges")
 
-        self.assertEqual(widget.chart_widget.plot_id, "composition:Fe")
+        self.assertEqual(widget.chart_widget.plot_id, "label_ranges:energy")
         self.assertFalse(widget.plot_selector.isVisibleTo(widget))
         self.assertEqual(widget.slice_table.rowCount(), 0)
-        self.assertIn("No review topic", widget.findings_empty_label.text())
+        self.assertIn("No pre-training data-quality defects detected", widget.findings_empty_label.text())
 
     def test_partial_reason_and_long_finding_title_remain_available(self):
         widget = TrainingSetAuditWidget()
@@ -1903,7 +1967,7 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
         )
 
         widget.set_result(result)
-        widget.dimension_list.setCurrentRow(3)
+        self._select_dimension(widget, "label_ranges")
 
         self.assertEqual(
             widget.analysis_status_label.text(),
@@ -1926,6 +1990,18 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
             inputs={"structure_count": 2},
             slices=(
                 AuditSlice(
+                    id="data_quality:net_force_imbalance",
+                    title="Non-zero net force (momentum drift)",
+                    dimension_id="data_quality",
+                    severity=AuditSeverity.HIGH,
+                    bias_type=AuditBiasType.RISK_CONCENTRATION,
+                    finding_kind=AuditFindingKind.REVIEW,
+                    structure_indices=(0, 1),
+                    observed="Two structures have non-zero net force drift.",
+                    interpretation="Inspect SCF convergence.",
+                    limit="Threshold-based check.",
+                ),
+                AuditSlice(
                     id="label_ranges:force_high_tail",
                     title="High force tail",
                     dimension_id="label_ranges",
@@ -1941,11 +2017,12 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
 
         widget.set_result(result)
 
+        # Quantile force_high_tail false alarm is excluded; genuine net_force_imbalance defect is shown
         self.assertEqual(widget.slice_table.rowCount(), 1)
-        self.assertIn("Maximum-force review group", widget.slice_table.item(0, 1).text())
+        self.assertIn("Non-zero net force", widget.slice_table.item(0, 1).text())
         widget.slice_table.selectRow(0)
-        self.assertIn("highest 10%", widget.observed_label.toPlainText())
-        self.assertIn("review group", widget.limit_label.toPlainText())
+        self.assertIn("0.05 eV/Å", widget.observed_label.toPlainText())
+        self.assertIn("SCF convergence", widget.limit_label.toPlainText())
 
     def test_send_button_emits_selected_structure_indices(self):
         widget = TrainingSetAuditWidget()
@@ -1955,15 +2032,16 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
             inputs={"structure_count": 3},
             slices=(
                 AuditSlice(
-                    id="label_ranges:force_high_tail",
-                    title="High force tail",
-                    dimension_id="label_ranges",
+                    id="data_quality:net_force_imbalance",
+                    title="Non-zero net force (momentum drift)",
+                    dimension_id="data_quality",
                     severity=AuditSeverity.HIGH,
                     bias_type=AuditBiasType.RISK_CONCENTRATION,
+                    finding_kind=AuditFindingKind.REVIEW,
                     structure_indices=(1, 2),
-                    observed="Two structures are in the force tail.",
-                    interpretation="Inspect these structures.",
-                    limit="High force is not automatically wrong.",
+                    observed="Two structures have non-zero net force drift.",
+                    interpretation="Inspect SCF convergence.",
+                    limit="Threshold-based check.",
                 ),
             ),
         )
@@ -1982,38 +2060,43 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
             dataset_id="train.xyz",
             generated_at="now",
             inputs={"structure_count": 3},
+            dimensions=(
+                AuditDimension("label_ranges", "Label ranges", AuditStatus.AVAILABLE),
+            ),
             slices=(
                 AuditSlice(
-                    id="label_ranges:force_high_tail",
-                    title="High force tail",
-                    dimension_id="label_ranges",
+                    id="data_quality:short_distance",
+                    title="Overlapping atoms",
+                    dimension_id="data_quality",
                     severity=AuditSeverity.HIGH,
                     bias_type=AuditBiasType.RISK_CONCENTRATION,
-                    structure_indices=(1, 2),
-                    observed="Two structures are in the force tail.",
-                    interpretation="Inspect these structures.",
-                    limit="High force is not automatically wrong.",
+                    finding_kind=AuditFindingKind.BLOCKER,
+                    structure_indices=(0,),
+                    observed="One structure has an overlapping pair.",
+                    interpretation="Check collision.",
+                    limit="Collision check.",
                 ),
                 AuditSlice(
-                    id="composition:Fe:sparse",
-                    title="Sparse Fe composition bin",
-                    dimension_id="composition",
+                    id="data_quality:net_force_imbalance",
+                    title="Non-zero net force (momentum drift)",
+                    dimension_id="data_quality",
                     severity=AuditSeverity.MEDIUM,
-                    bias_type=AuditBiasType.SPARSITY,
-                    structure_indices=(0, 1, 2),
-                    observed="Three structures are in this Fe bin.",
-                    interpretation="This composition bin is represented by few structures.",
-                    limit="May match the study target.",
+                    bias_type=AuditBiasType.RISK_CONCENTRATION,
+                    finding_kind=AuditFindingKind.REVIEW,
+                    structure_indices=(1, 2),
+                    observed="Two structures have non-zero net force drift.",
+                    interpretation="Inspect SCF convergence.",
+                    limit="Threshold-based check.",
                 ),
             ),
         )
 
         widget.set_result(result)
-        widget.dimension_list.setCurrentRow(2)
+        self._select_dimension(widget, "label_ranges")
 
-        self.assertEqual(widget.slice_table.rowCount(), 1)
+        self.assertEqual(widget.slice_table.rowCount(), 2)
         self.assertEqual(len(widget._all_topics), 2)
-        self.assertEqual(widget.slice_table.item(0, 0).text(), "Review")
+        self.assertEqual(widget.slice_table.item(0, 0).text(), "Severe error")
 
     def test_dimension_filter_defaults_to_all_dimensions(self):
         widget = TrainingSetAuditWidget()
@@ -2027,24 +2110,24 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
             ),
             slices=(
                 AuditSlice(
-                    id="label_ranges:force_high_tail",
-                    title="High force tail",
-                    dimension_id="label_ranges",
+                    id="data_quality:net_force_imbalance",
+                    title="Non-zero net force (momentum drift)",
+                    dimension_id="data_quality",
                     severity=AuditSeverity.HIGH,
                     bias_type=AuditBiasType.RISK_CONCENTRATION,
+                    finding_kind=AuditFindingKind.REVIEW,
                     structure_indices=(1, 2),
-                    observed="Two structures are in the force tail.",
-                    interpretation="Inspect these structures.",
-                    limit="High force is not automatically wrong.",
+                    observed="Two structures have non-zero net force drift.",
+                    interpretation="Inspect SCF convergence.",
+                    limit="Threshold-based check.",
                 ),
             ),
         )
 
         widget.set_result(result)
 
-        self.assertEqual(widget.dimension_list.item(0).text(), "Overview\n1 topic")
         self.assertEqual(widget.slice_table.rowCount(), 1)
-        self.assertEqual(widget.slice_table.item(0, 0).text(), "Review")
+        self.assertEqual(widget.slice_table.item(0, 0).text(), "Likely anomaly")
 
     def test_data_blocker_is_shown_before_review_signals(self):
         widget = TrainingSetAuditWidget()
@@ -2075,7 +2158,7 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
 
         widget.set_result(result)
 
-        self.assertEqual(widget.slice_table.item(0, 0).text(), "Data blocker")
+        self.assertEqual(widget.slice_table.item(0, 0).text(), "Severe error")
         self.assertFalse(hasattr(widget, "summary_conclusion_label"))
         self.assertIsNone(widget.findChild(QFrame, "auditSummaryPanel"))
         self.assertEqual(widget.metric_structure_value.text(), "3")
@@ -2151,6 +2234,859 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
 
         self.assertIn("Training Set Audit Report", html)
         self.assertIn("Findings describe this dataset only", html)
+
+    def test_composition_view_selector_requires_chemical_sro_for_multi_element_complete_label(self):
+        from NepTrainKit.core.audit.result import (
+            ChemicalSroInventory,
+            MagneticInventory,
+            PhaseInventory,
+        )
+
+        widget = TrainingSetAuditWidget()
+        phase = PhaseInventory(
+            schema_version="phase-inventory-v2",
+            method_id="adaptive-cna-ordering-v1",
+            reference_bank_id="aflow-l12-laves-v1",
+            analysis_strategy="all-structures-v1",
+            source_structure_count=2,
+            analyzed_structure_count=2,
+            analyzed_atom_count=32,
+            composition_points=(),
+        )
+        magnetic = MagneticInventory(
+            schema_version="magnetic-inventory-v3",
+            method_id="spin-order-layer-afm-v3",
+            analysis_strategy="all-spin-structures-v1",
+            source_structure_count=2,
+            analyzed_structure_count=0,
+            missing_spin_count=2,
+            composition_points=(),
+        )
+        chem_sro = ChemicalSroInventory(
+            schema_version="chemical-sro-inventory-v1",
+            method_id="warren-cowley-shell-sro-v1",
+            analysis_strategy="all-multi-element-structures-v1",
+            source_structure_count=2,
+            analyzed_structure_count=2,
+            skipped_single_element_count=0,
+            composition_points=(),
+        )
+        # Multi-element dataset with phase + magnetic ready, but chemical_sro_inventory still None
+        incomplete = replace(
+            self._dashboard_result(),
+            inventory=DatasetInventory(2, ("Fe", "Ni"), ()),
+            phase_inventory=phase,
+            magnetic_inventory=magnetic,
+            chemical_sro_inventory=None,
+        )
+        widget.set_result(incomplete)
+        self.assertTrue(widget.analyze_structure_evidence_button.isEnabled())
+        self.assertEqual(widget.analyze_structure_evidence_button.text(), "Analyze remaining")
+
+        # Once chemical_sro_inventory is attached, evidence is complete and analyze button hides cleanly
+        complete = replace(incomplete, chemical_sro_inventory=chem_sro)
+        widget.set_result(complete)
+        self.assertFalse(widget.analyze_structure_evidence_button.isEnabled())
+        self.assertTrue(widget.analyze_structure_evidence_button.isHidden())
+        widget.close()
+
+    def test_review_queue_select_excluded_and_send_topic_to_make_dataset(self):
+        widget = TrainingSetAuditWidget()
+        sent_to_make = []
+        widget.sendToMakeDatasetSignal.connect(
+            lambda idxs, title: sent_to_make.append((list(idxs), title))
+        )
+
+        short_slice = AuditSlice(
+            id="data_quality:short_distance",
+            title="Overlapping atoms",
+            dimension_id="data_quality",
+            severity=AuditSeverity.HIGH,
+            bias_type=AuditBiasType.RISK_CONCENTRATION,
+            finding_kind=AuditFindingKind.BLOCKER,
+            structure_indices=(0, 1),
+            observed="Two overlapping structures.",
+            interpretation="Inspect overlapping atoms.",
+            limit="Minimum distance threshold.",
+        )
+        drift_slice = AuditSlice(
+            id="data_quality:net_force_imbalance",
+            title="Non-zero net force (momentum drift)",
+            dimension_id="data_quality",
+            severity=AuditSeverity.MEDIUM,
+            bias_type=AuditBiasType.RISK_CONCENTRATION,
+            finding_kind=AuditFindingKind.REVIEW,
+            structure_indices=(2,),
+            observed="One structure has net force drift.",
+            interpretation="Inspect SCF convergence.",
+            limit="Threshold-based check.",
+        )
+        dup_slice = AuditSlice(
+            id="data_quality:exact_duplicates",
+            title="Repeated geometries",
+            dimension_id="data_quality",
+            severity=AuditSeverity.HIGH,
+            bias_type=AuditBiasType.REDUNDANCY,
+            finding_kind=AuditFindingKind.REVIEW,
+            structure_indices=(3, 4),
+            observed="Two duplicate frames.",
+            interpretation="Inspect duplicates.",
+            limit="Exact hash match.",
+        )
+        result = AuditResult(
+            dataset_id="train.xyz",
+            generated_at="now",
+            inputs={"structure_count": 5},
+            dimensions=(
+                AuditDimension("data_quality", "Data quality", AuditStatus.AVAILABLE),
+                AuditDimension("label_ranges", "Label ranges", AuditStatus.AVAILABLE),
+            ),
+            slices=(short_slice, drift_slice, dup_slice),
+            overview_metrics={
+                "structures": 5,
+                "finding_count": 3,
+                "data_quality": {
+                    "duplicate_group_count": 1,
+                    "duplicate_groups": ((3, 4),),
+                    "clean_duplicate_groups": ((3, 4),),
+                    "redundant_duplicate_indices": (4,),
+                },
+            },
+        )
+        widget.set_result(result)
+        self.assertEqual(widget.slice_table.rowCount(), 2)
+        self.assertFalse(widget.duplicate_summary_bar.isHidden())
+
+        # Toggle ignore and verify filter pill isolates ignored topic cleanly
+        widget.slice_table.selectRow(0)
+        topic0 = widget._selected_topic()
+        widget.ignore_topic_button.click()
+        widget._set_issue_filter("ignored")
+        self.assertEqual(widget.slice_table.rowCount(), 1)
+        self.assertEqual(widget.slice_table.item(0, 4).text(), "Ignored")
+        self.assertEqual(widget.ignore_topic_button.text(), "Restore")
+
+        # Clicking "Send to Make Dataset" emits topic indices and title
+        self.assertTrue(widget.send_to_make_dataset_button.isEnabled())
+        widget.send_to_make_dataset_button.click()
+        self.assertEqual(sent_to_make, [(list(topic0.structure_indices), topic0.title)])
+        widget.close()
+
+    def test_target_and_model_renders_live_per_group_error_breakdown(self):
+        from types import SimpleNamespace
+        import numpy as np
+        from NepTrainKit.core.audit.result import AuditScope, AuditScopeKind
+
+        widget = TrainingSetAuditWidget()
+        emitted = []
+        widget.selectStructuresSignal.connect(emitted.append)
+
+        # Two config types: "surface" (frame 0, 1) with larger error, "bulk" (frame 2) with small error
+        s0 = SimpleNamespace(tag="surface", formula="Fe2O")
+        s1 = SimpleNamespace(tag="surface", formula="Fe2O")
+        s2 = SimpleNamespace(tag="bulk", formula="Fe")
+
+        # Paired rows: [pred..., ref...]
+        energy_rows = np.array(
+            [
+                [-4.90, -5.00],  # 0.10 eV/atom -> 100 meV/atom
+                [-4.80, -5.00],  # 0.20 eV/atom -> 200 meV/atom
+                [-6.01, -6.00],  # 0.01 eV/atom -> 10 meV/atom
+            ],
+            dtype=np.float64,
+        )
+        force_rows = np.array(
+            [
+                [0.20, 0.0, 0.0, 0.0, 0.0, 0.0],   # sid 0
+                [0.40, 0.0, 0.0, 0.0, 0.0, 0.0],   # sid 1
+                [0.01, 0.0, 0.0, 0.0, 0.0, 0.0],   # sid 2
+            ],
+            dtype=np.float64,
+        )
+        virial_rows = np.array(
+            [
+                [0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                [0.10, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                [0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ],
+            dtype=np.float64,
+        )
+
+        def _make_prop(rows, sids, cols):
+            return SimpleNamespace(
+                cols=cols,
+                x_cols=slice(cols, 2 * cols),
+                y_cols=slice(0, cols),
+                prediction_only=False,
+                now_data=rows,
+                group_array=SimpleNamespace(now_data=np.asarray(sids, dtype=np.int64)),
+            )
+
+        fake_data = SimpleNamespace(
+            structure=SimpleNamespace(
+                all_data=[s0, s1, s2],
+                now_indices=np.array([0, 1, 2], dtype=np.int64),
+            ),
+            energy=_make_prop(energy_rows, [0, 1, 2], 1),
+            force=_make_prop(force_rows, [0, 1, 2], 3),
+            virial=_make_prop(virial_rows, [0, 1, 2], 6),
+        )
+
+        inventory = DatasetInventory(
+            structure_count=3,
+            elements=("Fe", "O"),
+            composition_points=(
+                CompositionPoint((2, 1), (2 / 3, 1 / 3), 2, 2 / 3, (0, 1)),
+                CompositionPoint((1, 0), (1.0, 0.0), 1, 1 / 3, (2,)),
+            ),
+        )
+        result = replace(
+            self._dashboard_result(),
+            inventory=inventory,
+            scope=AuditScope(AuditScopeKind.ACTIVE, (0, 1, 2), 3),
+        )
+        widget.set_result(result)
+        # Before attaching ResultData, placeholder text is shown and table stays hidden.
+        self.assertTrue(widget.model_error_table.isHidden())
+        self.assertIn("No active predictions attached yet", widget.model_empty_label.text())
+
+        # Attaching ResultData populates real per-Config_type error rows sorted worst-first.
+        widget.set_distribution_context(data=fake_data)
+        self.assertFalse(widget.model_error_table.isHidden())
+        self.assertFalse(widget.model_group_selector.isHidden())
+        self.assertNotIn("No active predictions attached yet", widget.model_empty_label.text())
+        self.assertEqual(widget.model_error_table.rowCount(), 2)
+        self.assertEqual(widget.model_error_table.item(0, 0).text(), "surface")
+        self.assertEqual(widget.model_error_table.item(0, 1).text(), "2")
+        self.assertEqual(widget.model_error_table.item(1, 0).text(), "bulk")
+
+        # Double-clicking worst row selects its constituent structures in Show NEP
+        widget._on_model_error_row_activated(0, 0)
+        self.assertEqual(emitted, [[0, 1]])
+
+        # Switching grouping to By Composition groups into Fe2O and Fe
+        comp_idx = widget.model_group_selector.findData("composition")
+        widget.model_group_selector.setCurrentIndex(comp_idx)
+        self.assertEqual(widget.model_error_table.rowCount(), 2)
+        self.assertIn("Fe", widget.model_error_table.item(0, 0).text())
+        widget.close()
+
+    def test_ignore_state_is_scoped_to_scope_and_member_indices(self):
+        """Regression for Case A: ignoring a topic must not leak across scope or member changes."""
+        from NepTrainKit.core.audit.result import AuditScope, AuditScopeKind
+
+        def _make_res(indices, scope_indices):
+            return AuditResult(
+                dataset_id="same.xyz",
+                generated_at="now",
+                inputs={"structure_count": len(scope_indices)},
+                scope=AuditScope(AuditScopeKind.ACTIVE, tuple(scope_indices), 10),
+                slices=(
+                    AuditSlice(
+                        id="data_quality:net_force_imbalance",
+                        title="Non-zero net force (momentum drift)",
+                        dimension_id="data_quality",
+                        severity=AuditSeverity.HIGH,
+                        bias_type=AuditBiasType.RISK_CONCENTRATION,
+                        finding_kind=AuditFindingKind.REVIEW,
+                        structure_indices=tuple(indices),
+                        observed="Observed.",
+                        interpretation="Guidance.",
+                        limit="Limit.",
+                    ),
+                ),
+            )
+
+        widget = TrainingSetAuditWidget()
+        widget.set_result(_make_res((0, 1), (0, 1, 2, 3)))
+        widget.ignore_topic_button.click()
+        self.assertEqual(widget.slice_table.item(0, 4).text(), "Ignored")
+
+        # Different scope with different high-force members must NOT inherit Ignored
+        widget.set_result(_make_res((5, 6), (4, 5, 6, 7)))
+        self.assertEqual(widget.slice_table.item(0, 4).text(), "To review")
+        widget.close()
+
+    def test_composition_chart_selection_syncs_table_and_survives_finish_phase_analysis(self):
+        """Regression for Case C: chart selection highlights matching table rows and survives phase update."""
+        widget = TrainingSetAuditWidget()
+        base = self._dashboard_result()
+        widget.set_result(base)
+
+        # Select the pure Fe point (index 0) via chart signal -> table highlights that exact row
+        widget._on_composition_group_selected([0])
+        selected_rows = [
+            idx.row() for idx in widget.composition_table.selectionModel().selectedRows()
+        ]
+        self.assertEqual(len(selected_rows), 1)
+        self.assertEqual(
+            widget.composition_table.item(selected_rows[0], 0).data(Qt.ItemDataRole.UserRole),
+            (0,),
+        )
+
+        # Background finish_phase_analysis preserves the chart-selected point instead of resetting
+        widget.finish_phase_analysis(base)
+        self.assertEqual(widget._selected_composition_indices, [0])
+        widget.close()
+
+    def test_target_validation_rejects_invalid_ranges_tokens_and_out_of_range_points(self):
+        """Regression for Case D: accept %/％ and reject invalid tokens, min>max, and out-of-range key points."""
+        widget = TrainingSetAuditWidget()
+        widget.set_result(self._dashboard_result())
+
+        # Valid % and full-width ％ tokens parse cleanly
+        widget.target_minimum_spin.setValue(0.0)
+        widget.target_maximum_spin.setValue(100.0)
+        widget.target_points_edit.setText("0%, 50％")
+        widget.apply_target_button.click()
+        self.assertEqual(widget.target_table.rowCount(), 2)
+
+        # Invalid token must show explicit error and hide target table
+        widget.target_points_edit.setText("50, abc")
+        widget.apply_target_button.click()
+        self.assertEqual(widget.target_table.rowCount(), 0)
+        self.assertIn("Invalid target point", widget.target_result_summary_label.text())
+
+        # Reversed min > max must be rejected
+        widget.target_points_edit.setText("50")
+        widget.target_minimum_spin.setValue(80.0)
+        widget.target_maximum_spin.setValue(20.0)
+        widget.apply_target_button.click()
+        self.assertEqual(widget.target_table.rowCount(), 0)
+        self.assertIn("Invalid range", widget.target_result_summary_label.text())
+
+        # Out-of-range key point must be rejected
+        widget.target_minimum_spin.setValue(20.0)
+        widget.target_maximum_spin.setValue(60.0)
+        widget.target_points_edit.setText("90")
+        widget.apply_target_button.click()
+        self.assertEqual(widget.target_table.rowCount(), 0)
+        self.assertIn("outside the selected range", widget.target_result_summary_label.text())
+        widget.close()
+
+    def test_model_error_composition_disambiguates_colliding_two_decimal_ratios(self):
+        """Regression for Case E: distinct reduced_counts with identical 2-decimal percentages stay separate."""
+        from types import SimpleNamespace
+        import numpy as np
+        from NepTrainKit.core.audit.result import AuditScope, AuditScopeKind
+        from NepTrainKit.ui.views.audit.evidence_renderer import compute_live_model_error_breakdown
+
+        def _make_prop(rows, sids, cols):
+            return SimpleNamespace(
+                cols=cols,
+                x_cols=slice(cols, 2 * cols),
+                y_cols=slice(0, cols),
+                prediction_only=False,
+                now_data=rows,
+                group_array=SimpleNamespace(now_data=np.asarray(sids, dtype=np.int64)),
+            )
+
+        # Fe2000Ni (99.9500%) vs Fe2001Ni (99.9500%) both round to "Fe 99.95% · Ni 0.05%"
+        inv = DatasetInventory(
+            structure_count=2,
+            elements=("Fe", "Ni"),
+            composition_points=(
+                CompositionPoint((2000, 1), (2000 / 2001, 1 / 2001), 1, 0.5, (0,)),
+                CompositionPoint((2001, 1), (2001 / 2002, 1 / 2002), 1, 0.5, (1,)),
+            ),
+        )
+        fake_data = SimpleNamespace(
+            structure=SimpleNamespace(
+                all_data=[SimpleNamespace(tag="a", formula="Fe2000Ni"), SimpleNamespace(tag="b", formula="Fe2001Ni")],
+                now_indices=np.array([0, 1], dtype=np.int64),
+            ),
+            energy=_make_prop(np.array([[-4.9, -5.0], [-5.0, -5.0]]), [0, 1], 1),
+            force=None,
+            virial=None,
+        )
+        audit_res = SimpleNamespace(
+            inventory=inv,
+            scope=AuditScope(AuditScopeKind.ACTIVE, (0, 1), 2),
+        )
+        breakdown = compute_live_model_error_breakdown(fake_data, audit_res, group_by="composition")
+        self.assertIsNotNone(breakdown)
+        self.assertEqual(len(breakdown["rows"]), 2)
+        labels = {row["label"] for row in breakdown["rows"]}
+        self.assertEqual(len(labels), 2)
+        self.assertTrue(any("Fe2000Ni" in lbl for lbl in labels))
+        self.assertTrue(any("Fe2001Ni" in lbl for lbl in labels))
+
+    def test_detached_narrow_window_stacks_overview_and_avoids_overlap(self):
+        """Regression for Case G: 840x560 detached window stacks View 0 vertically without clipping."""
+        widget = TrainingSetAuditWidget()
+        widget.set_result(self._dashboard_result())
+        widget.set_detached_state(True)
+        widget.resize(840, 560)
+        widget.show()
+        self._app.processEvents()
+
+        self.assertEqual(
+            widget.overview_columns.direction(),
+            QBoxLayout.Direction.TopToBottom,
+        )
+        self.assertLessEqual(
+            widget.metric_band.geometry().right(),
+            widget.summary_tab.viewport().width(),
+        )
+        widget.close()
+
+    def test_single_element_overview_uses_config_types_cell_sizes_and_snapshot_chart(self):
+        """Pure single-element datasets replace 1x1 composition panels with Config_type + snapshot charts."""
+        widget = TrainingSetAuditWidget()
+        emitted = []
+        widget.selectStructuresSignal.connect(emitted.append)
+
+        inv = DatasetInventory(
+            structure_count=4,
+            elements=("Fe",),
+            composition_points=(
+                CompositionPoint(
+                    (1,),
+                    (1.0,),
+                    4,
+                    1.0,
+                    (0, 1, 2, 3),
+                    atom_counts=((16, 3), (54, 1)),
+                    config_types=(("BCC_MD", 3), ("Vacancy", 1)),
+                    config_type_indices=(("BCC_MD", (0, 1, 2)), ("Vacancy", (3,))),
+                ),
+            ),
+            atom_counts=((16, 3), (54, 1)),
+            config_types=(("BCC_MD", 3), ("Vacancy", 1)),
+            atom_count_indices=((16, (0, 1, 2)), (54, (3,))),
+        )
+        res = replace(self._dashboard_result(), inventory=inv)
+        widget.set_result(res)
+
+        self.assertFalse(hasattr(widget, "simple_overview"))
+        self.assertTrue(widget.coverage_pill_buttons["comp"].isHidden())
+        self.assertIs(widget.coverage_stage_stack.currentWidget(), widget.config_overview_panel)
+        self.assertFalse(widget.config_overview_panel.isHidden())
+        widget._select_coverage_tab("pair", user_triggered=True)
+        self.assertIs(widget.coverage_stage_stack.currentWidget(), widget.pair_rmin_card)
+        widget._select_coverage_tab("profile", user_triggered=True)
+        self.assertEqual(widget.metric_dimension_value.text(), "Pure Fe")
+        self.assertEqual(widget.config_overview_table.rowCount(), 2)
+        self.assertEqual(widget.config_overview_table.item(0, 0).text(), "BCC_MD")
+
+        # Select Config_type row -> emits its exact structure indices
+        widget.config_overview_table.selectRow(0)
+        widget.view_config_group_button.click()
+        self.assertEqual(emitted[-1], [0, 1, 2])
+
+        # Switch profile card to Cell sizes -> emits atom_count_indices
+        widget._set_config_overview_mode("atom_count")
+        self.assertEqual(widget.config_overview_table.rowCount(), 2)
+        widget.config_overview_table.selectRow(1)
+        widget.view_config_group_button.click()
+        self.assertEqual(emitted[-1], [3])
+
+        # Clicking KPI health action navigates to Quality check in single-level mode
+        widget._open_health_overview_target()
+        self.assertEqual(widget._active_coverage_tab, "quality")
+        self.assertIs(widget.coverage_stage_stack.currentWidget(), widget.quality_stage_page)
+        widget.close()
+
+    def test_single_element_physics_telemetry_dual_scatter_and_linked_spotlight(self):
+        """Real pure-element dataset shows E-V + E-|F| scatter plots and linked row spotlighting."""
+        import numpy as np
+        from NepTrainKit.core.structure import Structure
+        from NepTrainKit.core.audit import build_training_set_audit
+
+        def _make_fe(a: float, energy_per_atom: float, fmax: float, cfg: str, mz: float):
+            lat = np.diag([a, a, a]).astype(np.float32)
+            pos = np.array([[0.0, 0.0, 0.0], [a * 0.5, a * 0.5, a * 0.5]], dtype=np.float32)
+            forces = np.array([[fmax, 0.0, 0.0], [-fmax, 0.0, 0.0]], dtype=np.float32)
+            spin = np.array([[0.0, 0.0, mz], [0.0, 0.0, mz]], dtype=np.float32)
+            props = {
+                "species": np.array(["Fe", "Fe"], dtype=str),
+                "pos": pos,
+                "forces": forces,
+                "spin": spin,
+            }
+            return Structure(
+                lat,
+                props,
+                [],
+                {"energy": float(energy_per_atom * 2), "Config_type": cfg, "pbc": "T T T"},
+            )
+
+        frames = [
+            _make_fe(2.85, -8.30, 0.4, "bcc", 2.2),
+            _make_fe(2.90, -8.25, 0.8, "bcc", 2.1),
+            _make_fe(2.95, -8.18, 1.2, "bcc", 2.3),
+            _make_fe(2.88, -7.45, 4.5, "fcc-lcao", 0.9),
+            _make_fe(2.92, -7.40, 3.2, "fcc-lcao", 1.0),
+        ]
+        res = build_training_set_audit(frames)
+        self.assertIsNotNone(res.physics_telemetry)
+        self.assertNotIn("physics_telemetry", res.overview_metrics)
+        self.assertEqual(len(res.physics_telemetry.indices), 5)
+
+        widget = TrainingSetAuditWidget()
+        opened_phase_space = []
+        widget.openPhaseSpaceSignal.connect(lambda: opened_phase_space.append(True))
+        widget.set_result(res)
+        # Single-element overview defaults to Group profile (hiding irrelevant Composition & SRO pills)
+        self.assertTrue(widget.coverage_pill_buttons["comp"].isHidden())
+        self.assertTrue(widget.coverage_pill_buttons["sro"].isHidden())
+        self.assertFalse(widget.coverage_pill_buttons["magnetic"].isHidden())
+        self.assertIs(widget.coverage_stage_stack.currentWidget(), widget.config_overview_panel)
+        widget._select_coverage_tab("pair", user_triggered=True)
+        self.assertIs(widget.coverage_stage_stack.currentWidget(), widget.pair_rmin_card)
+        self.assertEqual(widget.pair_rmin_chart.plot_id, "data_quality:pair_r_min_hist")
+        self.assertFalse(widget.pair_rmin_single_strip.isHidden())
+        widget._select_coverage_tab("profile", user_triggered=True)
+
+        # 7+2-column grouped physics profile populated with V/atom, E/atom, |F|max, and |m| for spin datasets
+        self.assertEqual(widget.config_overview_table.rowCount(), 2)
+        self.assertNotEqual(widget.config_overview_table.item(0, 4).text(), "—")
+        self.assertNotEqual(widget.config_overview_table.item(0, 5).text(), "—")
+        self.assertNotEqual(widget.config_overview_table.item(0, 6).text(), "—")
+        self.assertFalse(widget.config_overview_table.isColumnHidden(7))
+        self.assertNotEqual(widget.config_overview_table.item(0, 7).text(), "—")
+        self.assertIn("S 100%", widget.metric_context_value.text())
+
+        # One-click jump to Show NEP Phase Space emits openPhaseSpaceSignal
+        self.assertFalse(widget.open_phase_space_button.isHidden())
+        widget.open_phase_space_button.click()
+        self.assertEqual(opened_phase_space, [True])
+        widget.close()
+
+    def test_ternary_alloy_enables_ternary_map_and_formula_profile(self):
+        """3-element datasets show Element co-occurrence + Gibbs Ternary map + Formula physics profile."""
+        import numpy as np
+        from NepTrainKit.core.structure import Structure
+        from NepTrainKit.core.audit import build_training_set_audit
+
+        def _make_alloy(symbols: list[str], e_atom: float, cfg: str):
+            lat = np.diag([4.0, 4.0, 4.0]).astype(np.float32)
+            pos = np.array(
+                [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [2.0, 2.0, 2.0]],
+                dtype=np.float32,
+            )
+            props = {
+                "species": np.array(symbols, dtype=str),
+                "pos": pos,
+                "forces": np.full((4, 3), 0.25, dtype=np.float32),
+            }
+            return Structure(
+                lat,
+                props,
+                [],
+                {"energy": float(e_atom * 4), "Config_type": cfg, "pbc": "T T T"},
+            )
+
+        frames = [
+            _make_alloy(["Cr", "Cr", "Cr", "Cr"], -9.4, "pure-Cr"),
+            _make_alloy(["Fe", "Fe", "Fe", "Fe"], -8.3, "pure-Fe"),
+            _make_alloy(["Ni", "Ni", "Ni", "Ni"], -5.5, "pure-Ni"),
+            _make_alloy(["Cr", "Fe", "Fe", "Ni"], -8.0, "hea-CrFe2Ni"),
+            _make_alloy(["Cr", "Fe", "Fe", "Ni"], -7.9, "hea-CrFe2Ni"),
+        ]
+        res = build_training_set_audit(frames)
+
+        widget = TrainingSetAuditWidget()
+        widget.set_result(res)
+        self.assertIs(widget.coverage_stage_stack.currentWidget(), widget.config_overview_panel)
+        widget._select_coverage_tab("comp", user_triggered=True)
+        self.assertIs(widget.coverage_stage_stack.currentWidget(), widget.comp_stage_page)
+        self.assertFalse(widget.cooccurrence_panel.isHidden())
+        self.assertFalse(widget.composition_card.isHidden())
+        self.assertFalse(widget.composition_ternary_toggle.isHidden())
+        self.assertTrue(widget.composition_ternary_toggle.isChecked())
+        self.assertEqual(widget.composition_chart.plot_id, "inventory:ternary:Cr-Fe-Ni")
+        self.assertTrue(widget.composition_1d_controls.isHidden())
+        self.assertEqual(widget._config_overview_mode, "formula")
+
+        # Toggle off Ternary -> restores 1D composition controls and stem plot
+        widget.composition_ternary_toggle.click()
+        self.assertFalse(widget.composition_ternary_toggle.isChecked())
+        self.assertFalse(widget.composition_1d_controls.isHidden())
+        self.assertNotEqual(widget.composition_chart.plot_id, "inventory:ternary:Cr-Fe-Ni")
+        widget.close()
+
+    def test_plan_a_pair_rmin_diagnostics_merged_errors_and_differentiated_ctas(self):
+        """Verify Pair r_min closest-frame jump, new MLIP checks, merged raw-vector RMSE, and gap CTAs."""
+        from types import SimpleNamespace
+        import numpy as np
+        from NepTrainKit.core.structure import Structure
+        from NepTrainKit.core.audit import build_training_set_audit
+        from NepTrainKit.core.io.nep import NepPlotData
+
+        lat = np.diag([4.0, 4.0, 4.0]).astype(np.float64)
+        base_pos = np.array([[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [2.0, 2.0, 2.0]])
+        frames = []
+        e_rows = []
+        f_vec_rows = []
+        f_norm_rows = []
+        f_groups = []
+        mf_vec_rows = []
+        mf_groups = []
+        for k in range(8):
+            pos = base_pos.copy()
+            if k == 2:
+                pos[1] = np.array([1.20, 0.0, 0.0])  # Tight Fe-Ni collision pair
+            forces = np.array([[0.5, 0.0, 0.0], [-0.5, 0.0, 0.0], [0.0, 0.2, 0.0], [0.0, -0.2, 0.0]])
+            if k == 0:
+                forces += np.array([0.06, 0.0, 0.0])  # Net force imbalance |ΣF| = 0.24 > 0.05
+            e_atom = -8.0 if k < 6 else -5.2  # 2.8 eV/atom baseline split on Fe2Ni2
+            spin = np.array([[0.0, 0.0, 2.5], [0.0, 0.0, 2.5], [0.0, 0.0, 0.5], [0.0, 0.0, 0.5]])
+            props = {
+                "species": np.array(["Fe", "Fe", "Ni", "Ni"], dtype=object),
+                "pos": pos,
+                "forces": forces,
+                "spin": spin,
+            }
+            if k < 6:
+                props["mforce"] = np.array([[0.0, 0.0, 0.1], [0.0, 0.0, -0.1], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
+            cfg = "bulk" if k < 6 else "shifted_dft"
+            frames.append(Structure(lat, props, [], {"energy": float(e_atom * 4), "Config_type": cfg, "pbc": "T T T"}))
+            e_err = 0.004 if cfg == "bulk" else 0.040
+            e_rows.append([e_atom + e_err, e_atom])
+            # Opposite predicted forces for shifted_dft so Norm error is 0 while raw vector RMSE is huge!
+            f_pred = forces.copy() if cfg == "bulk" else -forces.copy()
+            f_vec_rows.append(np.hstack([f_pred, forces]))
+            f_norm_rows.append([float(np.linalg.norm(f_pred)), float(np.linalg.norm(forces))])
+            f_groups.append(4)
+            if k < 6:
+                mf_ref = props["mforce"]
+                mf_pred = mf_ref + 0.05
+                mf_vec_rows.append(np.hstack([mf_pred, mf_ref]))
+                mf_groups.append(4)
+
+        res = build_training_set_audit(frames)
+        finding_ids = {s.id for s in res.slices}
+        self.assertIn("data_quality:energy_baseline_split", finding_ids)
+        self.assertIn("data_quality:net_force_imbalance", finding_ids)
+        self.assertIn("data_quality:missing_mforce_on_spin", finding_ids)
+
+        mock_data = SimpleNamespace(
+            structure=SimpleNamespace(all_data=frames, now_data=frames, now_indices=np.arange(len(frames))),
+            energy=NepPlotData(np.asarray(e_rows), title="energy"),
+            force=NepPlotData(np.asarray(f_norm_rows), title="force"),  # Norm mode!
+            _force_vector_dataset=NepPlotData(np.vstack(f_vec_rows), group_list=np.asarray(f_groups), title="force"),
+            virial=None,
+            _spin_force_vector_dataset=NepPlotData(np.vstack(mf_vec_rows), group_list=np.asarray(mf_groups), title="mforce"),
+            spin_force=None,
+            mforce=None,
+        )
+
+        widget = TrainingSetAuditWidget()
+        emitted_select = []
+        emitted_make = []
+        widget.selectStructuresSignal.connect(emitted_select.append)
+        widget.sendToMakeDatasetSignal.connect(lambda idxs, lbl: emitted_make.append((idxs, lbl)))
+        widget.set_distribution_context(data=mock_data)
+        widget.set_result(res)
+
+        # Group profile is default; Pair r_min matrix detects closest contact at frame #2 and jumps on click
+        self.assertIs(widget.coverage_stage_stack.currentWidget(), widget.config_overview_panel)
+        widget._select_coverage_tab("pair", user_triggered=True)
+        self.assertIs(widget.coverage_stage_stack.currentWidget(), widget.pair_rmin_card)
+        self.assertEqual(widget._selected_pair_rmin_frame, 2)
+        widget.pair_rmin_inspect_button.click()
+        self.assertEqual(emitted_select[-1], [2])
+        widget._select_coverage_tab("profile", user_triggered=True)
+
+        # Merged RMSE columns compute RAW vector force RMSE (non-zero despite Norm display!) + Fm RMSE
+        self.assertFalse(widget.config_overview_table.isColumnHidden(9))
+        self.assertFalse(widget.config_overview_table.isColumnHidden(10))
+        self.assertFalse(widget.config_overview_table.isColumnHidden(12))
+        widget.config_sort_error_button.setChecked(True)
+        # shifted_dft has huge raw vector force RMSE -> sorted to row 0!
+        self.assertEqual(widget.config_overview_table.item(0, 0).text(), "shifted_dft")
+        self.assertGreater(float(widget.config_overview_table.item(0, 10).text()), 100.0)
+        # Send selected profile group to Make Dataset
+        widget.config_overview_table.selectRow(0)
+        widget.profile_send_make_button.click()
+        self.assertEqual(emitted_make[-1][0], [6, 7])
+        self.assertEqual(emitted_make[-1][1], "shifted_dft")
+
+        # Tab 1: energy baseline split shows exact gap (not 0.00!) and dirty-data CTA
+        widget._select_main_view("issues")
+        for r in range(widget.slice_table.rowCount()):
+            topic = widget.slice_table.item(r, 0).data(Qt.ItemDataRole.UserRole)
+            if topic is not None and topic.id == "data_quality:energy_baseline_split":
+                widget.slice_table.selectRow(r)
+                break
+        self.assertIn("2.80 eV/at", widget.observed_label.toPlainText())
+        self.assertIn("Inspect", widget.send_button.text())
+        widget.close()
+
+    def test_audit_polish_loading_ward_gating_and_formula_phase(self):
+        """Long loading path uses basename; Ward hides when 0 calculable & shows KPI+scatter when active; Formula×Phase works."""
+        from types import SimpleNamespace
+        import numpy as np
+        from NepTrainKit.core.audit import build_training_set_audit
+        from NepTrainKit.core.io.selection import StructureData
+        from NepTrainKit.core.structure import Structure
+        from NepTrainKit.ui.views.audit.overview_renderer import _available_coverage_tabs
+
+        widget = TrainingSetAuditWidget()
+        try:
+            # 1. Long loading path displays short basename cleanly in header + full path in hint
+            long_path = "/Users/researcher/Calculations/Very_Long_Project_Folder/Fe_pw/all.xyz"
+            widget.set_loading(long_path)
+            self.assertEqual(widget.no_dataset_state.text(), "Analyzing all.xyz...")
+            self.assertIn(long_path, widget.no_dataset_hint.text())
+
+            # 2. Multi-formula dataset with 0 calculable Ward frames hides Ward pill and enables Formula×Phase
+            def _make_cell(a: float, species: list[str], bcc: bool, cfg: str):
+                lat = np.diag([a, a, a]).astype(np.float64)
+                pos = (
+                    np.array([[0, 0, 0], [0.5, 0.5, 0.5]], dtype=np.float64) * a
+                    if bcc
+                    else np.array([[0, 0, 0], [0, 0.5, 0.5], [0.5, 0, 0.5], [0.5, 0.5, 0]], dtype=np.float64) * a
+                )
+                forces = np.zeros_like(pos)
+                forces[0, 0] = 0.2
+                forces[1, 0] = -0.2
+                return Structure(
+                    lat,
+                    {"species": np.array(species, dtype=str), "pos": pos, "forces": forces},
+                    [],
+                    {"energy": -8.0 * len(species), "Config_type": cfg, "pbc": "T T T"},
+                )
+
+            structs = [
+                _make_cell(2.86, ["Fe", "Fe"], True, "Fe-bcc"),
+                _make_cell(3.56, ["Fe", "Fe", "Fe", "Fe"], False, "Fe-fcc"),
+                _make_cell(3.58, ["Fe", "Fe", "Fe", "Ni"], False, "Fe3Ni-l12"),
+                _make_cell(2.87, ["Fe", "Ni"], True, "FeNi-b2"),
+            ]
+            holder = SimpleNamespace(structure=StructureData(structs), data_xyz_path="FeNi.xyz")
+            res = build_training_set_audit(holder, dataset_id="FeNi.xyz", include_phase_inventory=True)
+            widget.set_result(res)
+
+            # Ward pill must be hidden when 0 frames are calculable
+            self.assertNotIn("ward", _available_coverage_tabs(widget))
+            self.assertTrue(widget.coverage_pill_buttons["ward"].isHidden())
+
+            # Phase evidence omits confidence and exposes Formula × Phase + Config_type × Phase stacked charts + detail table
+            widget._select_coverage_tab("phase", user_triggered=True)
+            plot_ids = [p["id"] for p in widget._active_plots]
+            self.assertEqual(
+                plot_ids,
+                [
+                    "phase_evidence:structure_labels",
+                    "phase_evidence:formula_to_phase",
+                    "phase_evidence:config_to_phase",
+                ],
+            )
+            self.assertFalse(widget.evidence_detail_panel.isHidden())
+            self.assertGreaterEqual(widget.evidence_detail_table.rowCount(), 2)
+
+            # Band 3 exposes Formula × Phase grouping and populates (Formula · Phase) rows
+            self.assertFalse(widget.config_mode_buttons["formula_phase"].isHidden())
+            widget._set_config_overview_mode("formula_phase")
+            row_labels = [
+                widget.config_overview_table.item(r, 0).text()
+                for r in range(widget.config_overview_table.rowCount())
+            ]
+            self.assertTrue(any("Fe · BCC" in lbl for lbl in row_labels))
+            self.assertTrue(any("Fe · FCC" in lbl for lbl in row_labels))
+
+            # 3. Dataset with valid non-collinear Ward residuals reveals Ward pill, KPI strip, and |r| vs |P| scatter
+            from NepTrainKit.core.ward import VIRIAL_ORDER_KEY
+
+            ward_lat = np.diag([2.86, 2.86, 2.86]).astype(np.float64)
+            ward_pos = np.array([[0.0, 0.0, 0.0], [1.43, 1.43, 1.43]], dtype=np.float64)
+            ward_struct = Structure(
+                ward_lat,
+                {
+                    "species": np.array(["Fe", "Fe"], dtype=str),
+                    "pos": ward_pos,
+                    "forces": np.zeros((2, 3)),
+                    "spin": np.array([[1.0, 0.5, 2.0], [1.0, 0.5, 2.0]]),
+                    "mforce": np.array([[0.01, -0.02, 0.005], [0.01, -0.02, 0.005]]),
+                },
+                [],
+                {
+                    "energy": -16.0,
+                    "virial": np.array([0.1, 0.02, -0.01, 0.0, 0.1, 0.03, 0.01, 0.0, 0.1]),
+                    VIRIAL_ORDER_KEY: "row_major",
+                    "Config_type": "soc",
+                    "pbc": "T T T",
+                },
+            )
+            ward_res = build_training_set_audit([ward_struct, ward_struct], dataset_id="soc.xyz", include_phase_inventory=False)
+            widget.set_result(ward_res)
+            self.assertIn("ward", _available_coverage_tabs(widget))
+            widget._select_coverage_tab("ward", user_triggered=True)
+            ward_plot_ids = [p["id"] for p in widget._active_plots]
+            self.assertIn("label_ranges:ward_residual", ward_plot_ids)
+            self.assertIn("label_ranges:ward_r_vs_p", ward_plot_ids)
+            self.assertEqual(widget.ward_kpi_values["calculable"].text(), "2 / 2")
+        finally:
+            widget.close()
+
+    def test_quality_check_right_panel_shows_quantitative_conflict_table_and_group_selection(self):
+        import numpy as np
+        from NepTrainKit.core.structure import Structure
+        from NepTrainKit.core.audit import build_training_set_audit
+
+        def _make_frame(shift: float, energy: float, fmax: float, tag: str, drift: float = 0.0):
+            lat = np.diag([5.0, 5.0, 5.0]).astype(np.float64)
+            pos = np.array([[shift, 0.0, 0.0], [2.5 + shift, 2.5, 2.5]], dtype=np.float64)
+            forces = np.array([[fmax + drift, 0.0, 0.0], [-fmax, 0.0, 0.0]], dtype=np.float64)
+            spin = np.array([[0.0, 0.0, 2.2], [0.0, 0.0, 2.2]], dtype=np.float64)
+            return Structure(
+                lat,
+                {"species": np.array(["Fe", "Fe"]), "pos": pos, "force": forces, "spin": spin},
+                [],
+                {"pbc": "T T T", "Config_type": tag, "energy": float(energy)},
+            )
+
+        frames = [
+            _make_frame(0.0, -16.0, 0.1, "bcc"),
+            _make_frame(0.0, -16.002, 0.1, "bcc"),
+            _make_frame(0.2, -16.0, 0.1, "fcc"),
+            _make_frame(0.2, -15.8, 0.9, "fcc-lcao"),
+            _make_frame(0.5, -15.9, 0.2, "fcc", drift=0.4),
+        ]
+        res = build_training_set_audit(frames, dataset_id="conflict_ui.xyz", include_phase_inventory=False)
+
+        widget = TrainingSetAuditWidget()
+        emitted = []
+        widget.selectStructuresSignal.connect(emitted.append)
+        try:
+            widget.set_result(res)
+            widget._select_coverage_tab("quality", user_triggered=True)
+
+            # Row 0 of slice_table is the label_conflicts BLOCKER with 2 conflict groups (4 frames)
+            self.assertFalse(widget.review_stats_bar.isHidden())
+            self.assertGreaterEqual(widget.review_stats_flow.count(), 3)
+            self.assertFalse(widget.review_detail_container.isHidden())
+            self.assertEqual(widget.review_detail_table.rowCount(), 2)
+            # Worst conflict group (2, 3) is sorted first with cross-tag Config_type display
+            self.assertIn("fcc", widget.review_detail_table.item(0, 1).text())
+            self.assertIn("fcc-lcao", widget.review_detail_table.item(0, 1).text())
+            self.assertEqual(widget.send_button.text(), "Inspect 4 frames in Dataset Display")
+            self.assertTrue(widget.reset_review_selection_button.isHidden())
+
+            # Selecting row 0 narrows selection to that single conflict pair (2, 3)
+            widget.review_detail_table.selectRow(0)
+            self.assertEqual(widget.send_button.text(), "Inspect 2 frames in Dataset Display")
+            self.assertFalse(widget.reset_review_selection_button.isHidden())
+
+            # Double-clicking row 0 emits exactly [2, 3]
+            widget._on_review_detail_row_activated(0, 0)
+            self.assertEqual(emitted[-1], [2, 3])
+
+            # Reset button restores all 4 frames
+            widget.reset_review_selection_button.click()
+            self.assertEqual(widget.send_button.text(), "Inspect 4 frames in Dataset Display")
+            self.assertTrue(widget.reset_review_selection_button.isHidden())
+
+            # Switching to topic 1 (net_force_imbalance) replaces stats chips cleanly and shows chart + detail
+            widget.slice_table.selectRow(1)
+            self.assertFalse(widget.review_chart.isHidden())
+            self.assertFalse(widget.review_detail_container.isHidden())
+            self.assertEqual(widget.review_detail_table.rowCount(), 1)
+            self.assertEqual(widget.review_detail_table.item(0, 0).text(), "#4")
+        finally:
+            widget.close()
 
 
 class TestTrainingSetAuditPageExports(unittest.TestCase):

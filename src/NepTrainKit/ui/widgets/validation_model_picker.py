@@ -170,14 +170,14 @@ class ValidationModelPicker(QDialog):
             "current": (self.tr("Current model"), palette.INFO),
             "baseline": (self.tr("Baseline model"), palette.WARNING_STRONG),
             "compare": (self.tr("Comparison model"), palette.ACCENT_PRESSED),
-            "hidden": (self.tr("Hidden"), palette.TEXT_SECONDARY),
+            "hidden": (self.tr("Remove from comparison"), palette.TEXT_SECONDARY),
         }
 
         if groups:
             self.roles = {
-                "current": (self.tr("Current group"), palette.INFO),
-                "compare": (self.tr("Comparison group"), palette.ACCENT_PRESSED),
-                "hidden": self.roles["hidden"],
+                "current": (self.tr("Current branch"), palette.INFO),
+                "compare": (self.tr("Comparison branch"), palette.ACCENT_PRESSED),
+                "hidden": (self.tr("Hidden"), palette.TEXT_SECONDARY),
             }
 
     def set_models(self, models):

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: NepTrainKit \n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-15 16:00+0800\n"
+"POT-Creation-Date: 2026-12-25 09:59+0800\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: NepTrainKit documentation team\n"
 "Language: en\n"
@@ -19,11 +19,11 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Generated-By: Babel 2.18.0\n"
 
-#: ../../source/module/index.rst:2 5bf626a0940842b3aa060c0d97373867
+#: ../../source/module/index.rst:2 4d47c9fc1ddb48b485a77932853b6e0f
 msgid "功能指南"
 msgstr "Feature Guide"
 
-#: ../../source/module/index.rst:4 a0379729fe8041498b46cba83f4b6bb4
+#: ../../source/module/index.rst:4 4fb3c02ce782462e93dfde6d6f78c1bc
 msgid "这里按 NepTrainKit 左侧页面顺序回答“我正在这个页面，具体该查哪一项”。首页负责选择 大方向；本页直接给出每个页面最常用的子入口。"
 msgstr ""
 "This section follows the order of NepTrainKit's left-hand pages and "
@@ -31,85 +31,84 @@ msgstr ""
 "The home page helps you choose a broad direction; this page links "
 "directly to the most useful subpages for each screen."
 
-#: ../../source/module/index.rst:8 1241f280409e485698ed25c6caa007c4
-#
+#: ../../source/module/index.rst:8 6bb397afbad14e3aae38a6fc981ffabe
 msgid "NEP 数据集查看（NEP Dataset Display）"
 msgstr "NEP Dataset Display"
 
-#: ../../source/module/index.rst:10 396496de92c04036b9d3eca16768726f
+#: ../../source/module/index.rst:10 39d7aba6235247cc86f516b63052bf9d
 msgid "用于打开结构和训练输出、查看散点图、定位结构、清洗数据和导出子集。"
 msgstr ""
 "Use it to open structures and training outputs, inspect scatter plots, "
 "locate structures, clean data, and export subsets."
 
-#: ../../source/module/index.rst:12 b186c29f05cc4cdc8087742c9b75896e
+#: ../../source/module/index.rst:12 57028e637c824a46a64aadc02362492e
 msgid "不会打开结构、``nep.txt`` 或训练输出：:doc:`nep-display-open-data`"
 msgstr ""
 "Cannot open structures, ``nep.txt``, or training outputs: :doc:`nep-"
 "display-open-data`"
 
-#: ../../source/module/index.rst:13 dc007e2d41ff417799fc5f21370dd8aa
+#: ../../source/module/index.rst:13 7fe51ec9c05043d29278872725e96e11
 msgid "不认识图上工具或不清楚 x/y 含义：:doc:`nep-display-main-plot-tools`"
 msgstr ""
 "Do not recognize a plot tool or are unsure what x/y mean: :doc:`nep-"
 "display-main-plot-tools`"
 
-#: ../../source/module/index.rst:14 97926ce0f28b44c285261800255a9ac8
+#: ../../source/module/index.rst:14 f78d588dc5d24e3180fffddf3a357b38
 msgid "想按标签、元素或表达式筛选：:doc:`nep-display-filter`"
 msgstr ""
 "Want to filter by labels, elements, or expressions: :doc:`nep-display-"
 "filter`"
 
-#: ../../source/module/index.rst:15 af9d3451d9e84c60891107a23bd983ee
+#: ../../source/module/index.rst:15 64791fc434564482874d1d4697bd34f7
 msgid "想标记、删除、恢复或导出结构：:doc:`nep-display-structure-tools`"
 msgstr ""
 "Want to tag, delete, restore, or export structures: :doc:`nep-display-"
 "structure-tools`"
 
-#: ../../source/module/index.rst:16 71f35dd4983449b3a6565ba722fdc651
+#: ../../source/module/index.rst:16 a3681bcec4554f7cb1da5ec7fa7e4c7a
 msgid "页面没图、数量不对或工具不可用：:doc:`nep-display-status-and-errors`"
 msgstr ""
 "The page has no plot, the count is wrong, or a tool is unavailable: :doc"
 ":`nep-display-status-and-errors`"
 
-#: ../../source/module/index.rst:17 e032eb9fa8b34e84a222a79ecbff6a16
+#: ../../source/module/index.rst:17 6bb397afbad14e3aae38a6fc981ffabe
 msgid "先看完整页面逻辑：:doc:`NEP-dataset-display`"
 msgstr "Start with the complete page logic: :doc:`NEP-dataset-display`"
 
-#: ../../source/module/index.rst:20 fbe6987284914b3da320dc8bfa2a382e
+#: ../../source/module/index.rst:20 7f2223c7518c4c6eb7fc49769b8618b7
 msgid "训练集评估（Training Set Audit）"
 msgstr "Training Set Audit"
 
-#: ../../source/module/index.rst:22 b4e883f2668c47659686dc56b7fec411
+#: ../../source/module/index.rst:22 7d8df654b09747e2a58b8984f8895c50
 msgid "用于检查当前训练数据快照的标签质量、组成、结构相、磁类型和需要人工复核的问题。"
 msgstr ""
 "Use it to inspect label quality, composition, structural phases, magnetic"
 " types, and issues that require manual review in the current training-"
 "data snapshot."
 
-#: ../../source/module/index.rst:24 7d3efbfa8112473382ce1804e9ced56c
+#: ../../source/module/index.rst:24 8477715d827448dc8702e9ac3dd2fa18
 msgid "第一次进入，先处理阻塞项：:doc:`training-audit-overview`"
 msgstr ""
 "On your first visit, handle blocking issues first: :doc:`training-audit-"
 "overview`"
 
-#: ../../source/module/index.rst:25 da21dcec280a4167a40a6af1a2f94381
+#: ../../source/module/index.rst:25 a6e20e57728c49228c737c65bb0f08d3
 msgid "查看组分、标签范围和数据分布：:doc:`training-audit-data-map`"
 msgstr ""
 "Inspect composition, label ranges, and data distributions: :doc"
 ":`training-audit-data-map`"
 
-#: ../../source/module/index.rst:26 8151094c35984ec991e7e534d490f0fd
+#: ../../source/module/index.rst:26 55ffc4a5352143b9a8f33a6ae90a1118
 msgid "检查局域环境证据：:doc:`training-audit-advanced`"
 msgstr "Inspect local-environment evidence: :doc:`training-audit-advanced`"
 
-#: ../../source/module/index.rst:27 1e573257583c4c6ca377cf75dadfe365
+#: ../../source/module/index.rst:27 508f0e3748644e75ba0c332bb0d0469c
 msgid "核对结构相或磁类型判据：:doc:`training-audit-phase` / :doc:`training-audit-magnetism`"
 msgstr ""
 "Check phase or magnetic-type criteria: :doc:`training-audit-phase` / :doc"
 ":`training-audit-magnetism`"
 
-#: ../../source/module/index.rst:29 5846d3c4cfee43ac8f2f7a2b5d1f7ba8
+#: ../../source/module/index.rst:29 0000e056afe14cbd9acf66816a52c4ac
 msgid ""
 "记录人工判断并导出结果：:doc:`training-audit-review-queue` / :doc:`training-audit-"
 "report`"
@@ -117,73 +116,87 @@ msgstr ""
 "Record manual decisions and export results: :doc:`training-audit-review-"
 "queue` / :doc:`training-audit-report`"
 
-#: ../../source/module/index.rst:31 3ab6c7082a10461ebbbeebc0850acb65
+#: ../../source/module/index.rst:31 ac98402d99b7461e99be6fe82d041372
 msgid "先理解整页阅读顺序：:doc:`training-set-assessment`"
 msgstr ""
 "Understand the reading order of the full page first: :doc:`training-set-"
 "assessment`"
 
-#: ../../source/module/index.rst:34 36073e3c07314f76bf3628e35895cdb3
+#: ../../source/module/index.rst:34 51e708c6043a44e29f71cab9f513cb53
 msgid "构建数据集（Make Dataset）"
 msgstr "Make Dataset"
 
-#: ../../source/module/index.rst:36 e5193f11102641b499879f020f0d41b4
+#: ../../source/module/index.rst:36 7284736d6c83438da4b2ff7fbab633af
 msgid "用于从基础结构生成应变、扰动、合金、缺陷、表面、分子或磁性候选构型。"
 msgstr ""
 "Use it to generate strained, perturbed, alloy, defect, surface, "
 "molecular, or magnetic candidate configurations from base structures."
 
-#: ../../source/module/index.rst:38 df010993ba5a4b6bb61edb44b262e006
+#: ../../source/module/index.rst:38 ffc9df77e49c45beae0f75d2ef201209
 msgid "不认识顶部按钮和卡片运行顺序：:doc:`make-dataset`"
 msgstr ""
 "Do not recognize the top buttons or card execution order: :doc:`make-"
 "dataset`"
 
-#: ../../source/module/index.rst:39 a5e5332b9b7745bcb66329a149c1ea7c
+#: ../../source/module/index.rst:39 696f0a57169b4862b62d525c02cf083e
 msgid "不知道该选哪张卡：:doc:`make-dataset-cards/index`"
 msgstr "Do not know which card to choose: :doc:`make-dataset-cards/index`"
 
-#: ../../source/module/index.rst:40 160f9a8af7c04e5794051cc081a95279
+#: ../../source/module/index.rst:40 7f552c6c4518472b9645a6e223aa78ad
 msgid "已经选定卡片，要查参数和原理：从 :doc:`make-dataset-cards/index` 进入对应分类和具体卡片"
 msgstr ""
 "Have chosen a card and need its parameters and principles: start at :doc"
 ":`make-dataset-cards/index`, then open the relevant category and card"
 
-#: ../../source/module/index.rst:42 519c56f3c9644eb59e40df6154595630
+#: ../../source/module/index.rst:42 2da1da468ea64349b98cb4f2978e143f
 msgid "想直接参考完整多卡流程：:doc:`make-dataset-cards/recipes`"
 msgstr "Want a complete multi-card workflow: :doc:`make-dataset-cards/recipes`"
 
-#: ../../source/module/index.rst:45 21965fd7d93140cebe59ce28940c54ee
-msgid "数据管理（Data Management）"
-msgstr "Data Management (Data Management)"
+#: ../../source/module/index.rst:45 72b1712786c14663925e303c28c0b1f6
+msgid "模型验证（Model Validation）"
+msgstr "Model Validation"
 
-#: ../../source/module/index.rst:47 f0544b728af74447b6bc94f773347795
+#: ../../source/module/index.rst:47 5662b65f5d0c46fe82610f983d91fd3e
 msgid ""
-"用于记录项目、模型、数据和输出路径之间的关系。先看 :doc:`data-management` "
-"中的推荐记录方式、常用操作和存储位置。它不替代结构文件本身， 也不会自动判断哪一版模型更可靠。"
+"用于把不同版本的 ``nep.txt`` 放在同一批封存参考数据上并排对照。进入 :doc:`model-validation` "
+"可以查看套件与主题管理、E/F/V/MF 标签精度、EOS 曲线与残差、 参考响应、四态交换投影以及无参考物理自洽诊断。"
 msgstr ""
-"Use it to record relationships between projects, models, data, and output"
-" paths. Start with the recommended record format, common operations, and "
-"storage locations in :doc:`data-management`. It does not replace the "
-"structure files themselves or decide automatically which model version is"
-" more reliable."
+"Compare multiple ``nep.txt`` versions side by side on the same sealed "
+"reference benchmarks. See :doc:`model-validation` for suites and topics, "
+"E/F/V/MF accuracy, EOS curves and residuals, reference responses, four-"
+"state exchange projections, and reference-free consistency diagnostics."
 
-#: ../../source/module/index.rst:52 d56a5c64ddb94f449fc3cc9d0ee43594
+#: ../../source/module/index.rst:52 a004643bdc344e4dbd7d09f2acf3f93d
+msgid "项目与数据管理（Projects）"
+msgstr "Projects & Data Management"
+
+#: ../../source/module/index.rst:54 c42eb126afcc4f44a0dc931f6a59d38f
+msgid ""
+"用于记录项目、模型版本、数据路径和备注。进入 :doc:`data-management` 查看推荐记录方式、 "
+"拖拽导入模型、按验证指标排序以及库目录存储与迁移方法。它不替代结构文件本身， 需要正式比对物性和精度时可从这里一键进入模型验证。"
+msgstr ""
+"Keep track of projects, model versions, dataset paths, and notes. See "
+":doc:`data-management` for suggested project layouts, drag-and-drop model"
+" import, sorting by validation metrics, and backing up the library "
+"folder. It does not replace your structure files; jump from here into "
+"Model Validation whenever you want formal comparisons."
+
+#: ../../source/module/index.rst:59 0b0fadc934824302899f13ff5adeacc7
 msgid "设置（Settings）"
 msgstr "Settings"
 
-#: ../../source/module/index.rst:54 5fe2fab5a6ec4bf8a74ff251b8b269f7
+#: ../../source/module/index.rst:61 84ff15d3345c4b0cb9e365593587c118
 msgid ""
-"用于调整 NEP 后端、绘图、结构显示、NEP89 和更新行为。进入 :doc:`settings` 后， "
-"先确认设置影响的是计算、显示还是更新；遇到 CUDA 不可用时先看“NEP 后端”，不要只反复切换 下拉框。"
+"用于调整界面语言、NEP 后端、软件 OpenGL 渲染、结构显示、NEP89 和更新行为。进入 :doc:`settings` "
+"后，先确认设置影响的是计算、显示还是更新；遇到 CUDA 不可用时先看 “NEP 后端”，不要只反复切换下拉框。"
 msgstr ""
-"Use it to adjust the NEP backend, plotting, structure display, NEP89, and"
-" update behavior. After opening :doc:`settings`, first determine whether "
-"a setting affects computation, display, or updates. If CUDA is "
-"unavailable, read the “NEP backend” section instead of repeatedly "
-"switching the drop-down."
+"Adjust the UI language, NEP compute backend, software OpenGL rendering, "
+"structure display, NEP89, and update checks. In :doc:`settings`, first "
+"check whether an option affects computation, display, or updates; if CUDA"
+" is unavailable, read the NEP Backend section instead of toggling the "
+"dropdown."
 
-#: ../../source/module/index.rst:58 bf4b8cc45ff442d0a8285cfe66ede234
+#: ../../source/module/index.rst:65 5fada9aba78b4095a5c790f88b3eb0e0
 msgid ""
 "还不知道从哪里开始时，看 :doc:`../quickstart`；已经有候选结构准备送 DFT 时，看 :doc:`../workflows"
 "/clean-candidate-structures`。术语不清楚或遇到报错时，直接进入 "
@@ -260,3 +273,6 @@ msgstr ""
 
 #~ msgid "更适合本机环境的默认行为"
 #~ msgstr "Defaults suited to the local machine"
+
+#~ msgid "数据管理（Data Management）"
+#~ msgstr "Data Management (Data Management)"

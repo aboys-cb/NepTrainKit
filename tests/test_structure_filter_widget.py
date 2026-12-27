@@ -4,7 +4,7 @@ import pytest
 import shiboken6
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRectF, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QPushButton, QWidget
+from PySide6.QtWidgets import QApplication, QPushButton, QStyle, QStyleOptionButton, QWidget
 
 from NepTrainKit.core.search import StructureFilterValidationError
 from NepTrainKit.core.types import (
@@ -34,6 +34,7 @@ def bar(qapp):
     widget.activateWindow()
     qapp.processEvents()
     yield widget
+    widget._bar_debounce.stop()
     widget._popup._debounce.stop()
     widget._popup.close()
     widget.close()
@@ -67,11 +68,13 @@ def test_expression_unit_uses_magnetic_force_unit():
 def test_empty_state_disables_preview_and_apply_without_redundant_clear_action(bar):
     assert not bar.preview_button.isEnabled()
     assert not bar.apply_button.isEnabled()
+    assert not bar.apply_mode_button.isEnabled()
     assert not hasattr(bar, "clear_button")
     assert not hasattr(bar, "add_button")
     entry = bar.chip_layout.itemAt(0).widget()
     assert isinstance(entry, QPushButton)
-    assert entry.text() == bar.tr("Filter conditions")
+    assert entry.text() == bar.tr("+ Add filter (Ctrl+F)")
+    assert bar.match_button.isHidden()
 
 
 def test_spec_builds_chips_and_result_enables_cached_actions(bar):
@@ -537,12 +540,11 @@ def test_narrow_english_layout_does_not_clip_header_rows_footer_or_bar_actions(b
     else:
         assert popup.card.graphicsEffect() is not None
     assert not popup.preset_button.geometry().intersects(popup.logic_combo.geometry())
-    assert popup.preset_button.width() >= (
-        popup.preset_button.fontMetrics().horizontalAdvance(
-            popup.preset_button.text()
-        )
-        + 64
-    )
+    button = popup.preset_button
+    option = QStyleOptionButton()
+    button.initStyleOption(option)
+    text_rect = button.style().subElementRect(QStyle.SubElement.SE_PushButtonContents, option, button)
+    assert text_rect.width() >= button.fontMetrics().horizontalAdvance(button.text())
     logic_text_width = max(
         popup.logic_combo.fontMetrics().horizontalAdvance(
             popup.logic_combo.itemText(index)
@@ -570,8 +572,10 @@ def test_narrow_english_layout_does_not_clip_header_rows_footer_or_bar_actions(b
         assert row.field_combo.width() >= field_text_width + 30
         assert row.mode_combo.width() >= mode_text_width + 30
         assert row.remove_button.geometry().right() <= row.width()
-    assert bar.preview_button.width() >= bar.preview_button.sizeHint().width()
+    assert bar.preview_button.width() == 28
+    assert bar.preview_button.height() == 28
     assert bar.apply_button.width() >= bar.apply_button.sizeHint().width()
+    assert bar.apply_mode_button.width() == 24
     popup._debounce.stop()
     popup.close()
 
@@ -904,10 +908,10 @@ def test_not_toggle_round_trips_and_chips_use_editor_wording(bar, qapp):
     )
     assert bar._condition_summary(excluded) == ("Must not contain", "H")
     assert bar._condition_summary(formula) == ("Formula equals (Aa)", "Fe2O3")
-    assert bar.logic_label is not None and bar.logic_label.text() == "All of:"
+    assert bar.logic_label is not None and bar.logic_label.text() == "AND"
 
     bar._popup.logic_combo.setCurrentIndex(1)
-    assert bar.logic_label.text() == "Any of:"
+    assert bar.logic_label.text() == "OR"
     disabled_chip = next(chip for chip in bar._chips if chip.condition_id == "formula")
     assert disabled_chip.value_label.font().strikeOut()
 
@@ -950,6 +954,108 @@ def test_enter_submits_and_explicit_preview_flags_errors_but_auto_preview_stays_
     assert not popup.error_label.isHidden()
     popup._debounce.stop()
     popup.close()
+
+
+def test_quick_filter_inline_enter_submits_expression_and_requests_replace(bar, qapp):
+    # Quick-add input lives inside the popup (not permanently occupying the top bar),
+    # while chip_layout item 0 remains the clickable entry QPushButton.
+    assert bar.quick_filter_edit is bar._popup.quick_filter_edit
+    assert "Quick add" in bar.quick_filter_edit.placeholderText()
+    assert isinstance(bar.chip_layout.itemAt(0).widget(), QPushButton)
+
+    bar.set_suggestions(
+        {
+            SearchType.EXPRESSION: {
+                "force.norm": 10,
+                "natoms": 10,
+                "index": 10,
+                "x": 10,
+                "y": 10,
+            }
+        }
+    )
+    submitted = []
+    applied = []
+    bar.quickFilterSubmitted.connect(submitted.append)
+    bar.applyRequested.connect(applied.append)
+
+    bar.focus_quick_filter()
+    qapp.processEvents()
+    assert bar.editor_is_open
+    bar.quick_filter_edit.setText("natoms > 100 || x > 5")
+    QTest.keyClick(bar.quick_filter_edit, Qt.Key.Key_Return)
+    qapp.processEvents()
+
+    assert submitted == ["natoms > 100 || x > 5"]
+    assert applied == ["replace"]
+    assert not bar.editor_is_open
+    assert bar.quick_filter_edit.text() == ""
+    assert len(bar.spec.conditions) == 1
+    assert bar.spec.conditions[0].field == FilterField.EXPRESSION
+    assert bar.spec.conditions[0].text_values == ("natoms > 100 || x > 5",)
+
+
+def test_structure_filter_controller_evaluates_plot_coords_and_tracks_plot_staleness(qapp):
+    import numpy as np
+    from types import SimpleNamespace
+    from ase import Atoms
+    from NepTrainKit.core.io.importers import ase_atoms_to_structure
+    from NepTrainKit.core.query_expr import PlotQueryContext, evaluate_dataset_expression
+    from NepTrainKit.ui.controllers.structure_filter_controller import StructureFilterController
+
+    structs = [
+        ase_atoms_to_structure(Atoms("Fe", positions=[[0, 0, 0]])),
+        ase_atoms_to_structure(Atoms("Fe2", positions=[[0, 0, 0], [1, 0, 0]])),
+        ase_atoms_to_structure(Atoms("Fe3", positions=[[0, 0, 0], [1, 0, 0], [2, 0, 0]])),
+    ]
+    dataset = SimpleNamespace(
+        structure=SimpleNamespace(
+            all_data=structs,
+            now_indices=np.array([0, 1, 2], dtype=np.int64),
+            data=SimpleNamespace(version=1),
+        ),
+        datasets=[],
+    )
+    dataset.search_config = lambda expr, _stype: evaluate_dataset_expression(dataset, expr)
+
+    current_ctx = [
+        PlotQueryContext(
+            x=np.array([0.0, 5.0, 10.0], dtype=np.float64),
+            y=np.array([0.0, 6.0, 2.0], dtype=np.float64),
+            structure_index=np.array([0, 1, 2], dtype=np.int64),
+            plot_key=("energy", 1),
+        )
+    ]
+
+    controller = StructureFilterController()
+    controller.set_dataset(dataset)
+    controller.set_plot_context_provider(lambda: current_ctx[0])
+    results = []
+    errors = []
+    controller.previewReady.connect(results.append)
+    controller.previewFailed.connect(errors.append)
+
+    controller.set_spec(_spec(_condition("plot-xy", FilterField.EXPRESSION, "x >= 5 && y >= 5")))
+    controller.preview()
+    for _ in range(100):
+        qapp.processEvents()
+        if results or errors:
+            break
+        QTest.qWait(10)
+
+    assert errors == []
+    assert len(results) == 1
+    assert results[0].indices == (1,)
+    assert controller.result_is_current() is True
+
+    # Switching to another plot invalidates result_is_current() for plot-coord queries.
+    current_ctx[0] = PlotQueryContext(
+        x=np.array([1.0, 2.0, 3.0], dtype=np.float64),
+        y=np.array([1.0, 2.0, 3.0], dtype=np.float64),
+        structure_index=np.array([0, 1, 2], dtype=np.int64),
+        plot_key=("force", 1),
+    )
+    assert controller.result_is_current() is False
 
 
 def test_clear_button_confirms_before_discarding_filled_conditions(bar, monkeypatch):
@@ -1023,13 +1129,497 @@ def test_stale_or_missing_preview_offers_preview_then_apply(bar, monkeypatch):
     bar.applyRequested.connect(applied.append)
     bar.set_spec(_spec(_condition("tag", FilterField.CONFIG_TYPE, "surface")))
 
+    # Primary button selects in 1 click without requiring a dropdown menu.
     bar.apply_button.click()
+    assert applied == ["replace"]
+    assert menus == []
+
+    # Companion chevron button exposes Replace / Add / Remove / Clear modes.
+    bar.apply_mode_button.click()
     actions = menus[-1].actions()
     assert actions[0].text() == bar.tr("Preview, then replace current selection")
     assert actions[0].isEnabled()
     actions[1].trigger()
-    assert applied == ["add"]
+    assert applied == ["replace", "add"]
 
     bar.set_result(4, 10, 1.0)
-    bar.apply_button.click()
+    assert bar.apply_button.text() == bar.tr("Select (4)")
+    bar.apply_mode_button.click()
     assert "(4)" in menus[-1].actions()[0].text()
+
+
+def test_multiple_conditions_stay_visible_side_by_side_at_normal_width(bar, qapp):
+    c1 = _condition("tag", FilterField.CONFIG_TYPE, "surface", mode=TextMatchMode.CONTAINS)
+    c2 = _condition("elem", FilterField.ELEMENT_REQUIRED, "Fe", "O")
+    c3 = _condition("num", FilterField.EXPRESSION, "natoms >= 60 && natoms <= 120")
+
+    # 2 conditions fit side-by-side at 650px (idle) and 700px (with live match pill).
+    bar.resize(650, 38)
+    bar.set_spec(_spec(c1, c2))
+    qapp.processEvents()
+    bar._update_chip_overflow()
+    assert [chip.isVisible() for chip in bar._chips] == [True, True]
+    assert bar._overflow_button is None
+
+    bar.resize(700, 38)
+    bar.set_result(42, 200, 2.0)
+    qapp.processEvents()
+    bar._update_chip_overflow()
+    assert [chip.isVisible() for chip in bar._chips] == [True, True]
+    assert bar._overflow_button is None
+
+    # 3 conditions at 700px keep multiple chips visible (never collapsing all into +3).
+    bar.set_spec(_spec(c2, c3, _condition("formula", FilterField.FORMULA, "Fe2O3", mode=TextMatchMode.EXACT)))
+    bar.set_result(12, 200, 1.5)
+    qapp.processEvents()
+    bar._update_chip_overflow()
+    assert sum(1 for chip in bar._chips if chip.isVisible()) >= 2
+    assert bar._overflow_button is None or bar._overflow_button.text() == "+1"
+
+    # At narrower widths (480px), the first chip stays visible alongside a compact +N pill.
+    bar.resize(480, 38)
+    bar.set_spec(_spec(c1, c2))
+    bar.set_result(42, 200, 2.0)
+    qapp.processEvents()
+    bar._update_chip_overflow()
+    assert bar._chips[0].isVisible()
+    assert bar._overflow_button is not None
+    assert bar._overflow_button.text() == "+1"
+
+
+def test_inline_logic_pill_toggles_and_or_in_place_and_inline_controls_work(bar, qapp):
+    spec = _spec(
+        _condition("tag", FilterField.CONFIG_TYPE, "surface", mode=TextMatchMode.CONTAINS),
+        _condition("elem", FilterField.ELEMENT_REQUIRED, "Fe", "O"),
+    )
+    bar.set_spec(spec)
+    qapp.processEvents()
+    assert bar.logic_button is bar.logic_label
+    assert bar.logic_label is not None
+    assert bar.logic_label.text() == "AND"
+    assert bar.spec.logic == filter_bar_module.FilterLogic.ALL
+    assert not bar.editor_is_open
+
+    bar.logic_label.click()
+    qapp.processEvents()
+    assert bar.spec.logic == filter_bar_module.FilterLogic.ANY
+    assert bar.logic_label.text() == "OR"
+    assert bar._popup.logic_combo.currentData() == filter_bar_module.FilterLogic.ANY
+    assert not bar.editor_is_open
+
+    bar.logic_label.click()
+    qapp.processEvents()
+    assert bar.spec.logic == filter_bar_module.FilterLogic.ALL
+    assert bar.logic_label.text() == "AND"
+
+    # Inline + button opens popup and focuses quick-add input in 1 click.
+    assert bar.inline_add_button is not None
+    bar.inline_add_button.click()
+    qapp.processEvents()
+    assert bar.editor_is_open
+    bar._popup.close()
+
+    # Inline clear button clears all conditions immediately.
+    assert bar.inline_clear_button is not None
+    bar.inline_clear_button.click()
+    qapp.processEvents()
+    assert bar.spec.conditions == ()
+    assert bar.logic_label is None
+    assert bar.inline_add_button is None
+    assert bar.inline_clear_button is None
+
+
+def test_bar_condition_changes_trigger_debounced_live_auto_preview(bar, qapp):
+    previews = []
+    bar.previewRequested.connect(lambda: previews.append(bar._popup._auto_preview))
+
+    spec = _spec(
+        _condition("tag", FilterField.CONFIG_TYPE, "surface", mode=TextMatchMode.CONTAINS),
+        _condition("elem", FilterField.ELEMENT_REQUIRED, "Fe", "O"),
+    )
+    bar.set_spec(spec)
+    assert bar._bar_debounce.isActive()
+    assert bar._bar_debounce.interval() == 180
+    QTest.qWait(240)
+    qapp.processEvents()
+    assert previews == [True]
+
+    # Inline AND/OR toggle schedules another live auto-preview.
+    bar.logic_label.click()
+    assert bar._bar_debounce.isActive()
+    QTest.qWait(240)
+    qapp.processEvents()
+    assert previews == [True, True]
+
+    # Removing one chip while another remains triggers live auto-preview.
+    bar._remove_condition("elem")
+    assert bar._bar_debounce.isActive()
+    QTest.qWait(240)
+    qapp.processEvents()
+    assert previews == [True, True, True]
+
+    # Clearing to empty cancels debounce and does not emit previewRequested.
+    bar.inline_clear_button.click()
+    assert not bar._bar_debounce.isActive()
+    QTest.qWait(220)
+    qapp.processEvents()
+    assert previews == [True, True, True]
+
+
+def test_split_apply_primary_one_click_and_mode_menu_options(bar, monkeypatch):
+    menus = []
+    monkeypatch.setattr(filter_bar_module.RoundMenu, "exec", lambda self, *args, **kwargs: menus.append(self))
+    applied = []
+    bar.applyRequested.connect(applied.append)
+
+    bar.set_spec(_spec(_condition("tag", FilterField.CONFIG_TYPE, "surface")))
+    assert bar.apply_button.text() == bar.tr("Select matches")
+    assert bar.apply_button.isEnabled()
+
+    # Zero current matches disables primary Select (0) but keeps zero badge neutral.
+    bar.set_result(0, 100, 1.2)
+    assert bar.match_button.text() == bar.tr("0 matches")
+    assert bar.apply_button.text() == bar.tr("Select (0)")
+    assert not bar.apply_button.isEnabled()
+
+    # Non-zero matches show emerald badge and enable 1-click primary replace.
+    bar.set_result(7, 100, 1.8)
+    assert bar.match_button.text() == bar.tr("● 7 matches")
+    assert bar.apply_button.text() == bar.tr("Select (7)")
+    assert bar.apply_button.isEnabled()
+    bar.apply_button.click()
+    assert applied == ["replace"]
+
+    # Chevron menu exposes replace, add, remove, and clear (enabled when selection > 0).
+    bar.set_selection_count(3)
+    bar.apply_mode_button.click()
+    actions = [action for action in menus[-1].actions() if not action.isSeparator()]
+    assert len(actions) == 4
+    assert all(action.isEnabled() for action in actions)
+    actions[0].trigger()
+    actions[1].trigger()
+    actions[2].trigger()
+    actions[3].trigger()
+    assert applied == ["replace", "replace", "add", "remove", "clear"]
+
+    # Even with empty spec, selection_count > 0 keeps apply_mode_button enabled for Clear.
+    bar.clear_state()
+    bar.set_selection_count(5)
+    assert not bar.apply_button.isEnabled()
+    assert bar.apply_mode_button.isEnabled()
+
+
+@pytest.mark.parametrize("text", [
+    "has_energy", "has_forces", "has_virial", "has_bec", "has_energy and has_forces",
+])
+def test_quick_add_recognizes_boolean_predicates(text):
+    parse = filter_bar_module.parse_quick_filter_input
+    assert parse(text).field == FilterField.EXPRESSION
+    assert parse("has_energy_scan").field == FilterField.CONFIG_TYPE
+
+
+def test_smart_quick_add_parser_and_append_never_overwrites(bar, qapp):
+    parse = filter_bar_module.parse_quick_filter_input
+
+    c_tag = parse("slab")
+    assert c_tag.field == FilterField.CONFIG_TYPE
+    assert c_tag.match_mode == TextMatchMode.CONTAINS
+    assert c_tag.text_values == ("slab",)
+
+    # Lowercase or all-caps ambiguous tokens stay config types rather than elements.
+    assert parse("in").field == FilterField.CONFIG_TYPE
+    assert parse("MD").field == FilterField.CONFIG_TYPE
+
+    # Exact 1-2 letter element symbols and multi-element lists map to ELEMENT_REQUIRED.
+    c_single_elem = parse("Fe")
+    assert c_single_elem.field == FilterField.ELEMENT_REQUIRED
+    assert c_single_elem.text_values == ("Fe",)
+
+    c_elems = parse("Fe, O")
+    assert c_elems.field == FilterField.ELEMENT_REQUIRED
+    assert c_elems.text_values == ("Fe", "O")
+
+    c_elems_ws = parse("fe c")
+    assert c_elems_ws.field == FilterField.ELEMENT_REQUIRED
+    assert c_elems_ws.text_values == ("Fe", "C")
+
+    # Expressions with operators or boolean/element prefixes map to EXPRESSION.
+    for expr in ("natoms > 100", "has.Fe", "not has.O", "count.Fe >= 4", "frac.O < 0.5"):
+        parsed = parse(expr)
+        assert parsed.field == FilterField.EXPRESSION
+        assert parsed.text_values == (expr,)
+
+    # Submitting via quick_filter_edit appends without overwriting existing conditions or logic.
+    existing = StructureFilterSpec(
+        conditions=(_condition("seed", FilterField.CONFIG_TYPE, "slab", mode=TextMatchMode.CONTAINS),),
+        logic=filter_bar_module.FilterLogic.ANY,
+    )
+    bar.set_spec(existing)
+    submitted = []
+    applied = []
+    bar.quickFilterSubmitted.connect(submitted.append)
+    bar.applyRequested.connect(applied.append)
+
+    bar.focus_quick_filter()
+    bar.quick_filter_edit.setText("Fe, O")
+    QTest.keyClick(bar.quick_filter_edit, Qt.Key.Key_Return)
+    qapp.processEvents()
+
+    bar.focus_quick_filter()
+    bar.quick_filter_edit.setText("natoms > 100")
+    QTest.keyClick(bar.quick_filter_edit, Qt.Key.Key_Return)
+    qapp.processEvents()
+
+    assert submitted == ["Fe, O", "natoms > 100"]
+    assert applied == ["replace", "replace"]
+    assert bar.spec.logic == filter_bar_module.FilterLogic.ANY
+    assert [(c.field, c.text_values) for c in bar.spec.conditions] == [
+        (FilterField.CONFIG_TYPE, ("slab",)),
+        (FilterField.ELEMENT_REQUIRED, ("Fe", "O")),
+        (FilterField.EXPRESSION, ("natoms > 100",)),
+    ]
+
+
+def test_numeric_filter_editor_single_and_between_round_trip_and_chip_summary(bar, qapp):
+    from NepTrainKit.ui.widgets.numeric_filter_editor import (
+        numeric_condition_expression,
+        numeric_condition_summary,
+        parse_numeric_condition,
+    )
+
+    # Lossless parsing & serialization for single comparison and inclusive range.
+    parsed_single = parse_numeric_condition("natoms > 100")
+    assert parsed_single == {"field": "natoms", "op": ">", "value": "100", "max_value": ""}
+    assert numeric_condition_expression(parsed_single) == "natoms > 100"
+    assert numeric_condition_summary(parsed_single) == "Atom count: > 100"
+
+    parsed_range = parse_numeric_condition("natoms >= 60 && natoms <= 120")
+    assert parsed_range == {"field": "natoms", "op": "between", "value": "60", "max_value": "120"}
+    assert numeric_condition_expression(parsed_range) == "natoms >= 60 && natoms <= 120"
+    assert numeric_condition_summary(parsed_range) == "Atom count: 60 ~ 120"
+
+    parsed_and = parse_numeric_condition("energy_per_atom >= -5.5 and energy_per_atom <= -3.2")
+    assert parsed_and == {"field": "energy_per_atom", "op": "between", "value": "-5.5", "max_value": "-3.2"}
+
+    # Invalid / compound / non-curated forms are rejected cleanly.
+    assert parse_numeric_condition("natoms > 100 && energy < 0") is None
+    assert parse_numeric_condition("natoms >= 120 && natoms <= 60") is None
+    assert parse_numeric_condition("force.norm > 5") is None
+    assert numeric_condition_expression({"field": "natoms", "op": "between", "value": "120", "max_value": "60"}) == ""
+    assert numeric_condition_expression({"field": "natoms", "op": ">", "value": "nan"}) == ""
+
+    # End-to-end UI flow inside _ConditionRow + chip summary + serialization round-trip.
+    bar.open_editor(add_if_empty=True)
+    row = bar._popup._rows[0]
+    _choose(row.field_combo, "numeric")
+    qapp.processEvents()
+    editor = row.numeric_editor
+    assert not editor.isHidden()
+    assert row.value_edit.isHidden()
+    assert row.mode_combo.isHidden()
+    assert bar._popup.scroll.horizontalScrollBar().maximum() == 0
+
+    _choose(editor.field_combo, "natoms")
+    _choose(editor.operator_combo, "between")
+    editor.value_edit.setText("60")
+    editor.max_value_edit.setText("120")
+    qapp.processEvents()
+
+    assert row.to_condition().field == FilterField.EXPRESSION
+    assert row.to_condition().text_values == ("natoms >= 60 && natoms <= 120",)
+    assert bar._condition_summary(bar.spec.conditions[0]) == ("Atom count", "60 ~ 120")
+    assert bar._chips[0].full_text == "Atom count: 60 ~ 120"
+
+    # Reversed bounds flag a validation message and produce an empty expression.
+    editor.value_edit.setText("200")
+    assert row.to_condition().text_values == ()
+    assert row._local_error != ""
+    editor.value_edit.setText("60")
+    assert row._local_error == ""
+
+    # Serialization round-trip restores numeric mode losslessly.
+    saved = StructureFilterSpec.from_dict(bar._popup.spec().to_dict())
+    bar.set_spec(saved)
+    restored = bar._popup._rows[0]
+    assert restored.field_combo.currentData() == "numeric"
+    assert restored.numeric_editor.operator_combo.currentData() == "between"
+    assert restored.numeric_editor.values() == {
+        "field": "natoms",
+        "op": "between",
+        "value": "60",
+        "max_value": "120",
+    }
+
+    # Switching from numeric to Custom expression carries the generated expression.
+    _choose(restored.field_combo, FilterField.EXPRESSION)
+    assert restored.value_edit.text() == "natoms >= 60 && natoms <= 120"
+    assert restored.numeric_editor.isHidden()
+
+    # Switching to Config type never leaks the numeric expression.
+    _choose(restored.field_combo, "numeric")
+    _choose(restored.field_combo, FilterField.CONFIG_TYPE)
+    assert restored.value_edit.text() == ""
+    bar._popup._debounce.stop()
+    bar._popup.close()
+
+
+def test_filter_bar_rhythm_and_inline_add_button_polish(bar, qapp):
+    assert bar.height() == 40
+    assert bar.minimumHeight() == 40
+    assert bar.maximumHeight() == 40
+    margins = bar.layout().contentsMargins()
+    assert (margins.left(), margins.top(), margins.right(), margins.bottom()) == (10, 4, 8, 4)
+    assert bar.layout().spacing() == 8
+    assert bar.chip_layout.spacing() == 6
+
+    bar.set_spec(_spec(_condition("tag", FilterField.CONFIG_TYPE, "surface")))
+    qapp.processEvents()
+    assert bar.inline_add_button is not None
+    assert (bar.inline_add_button.width(), bar.inline_add_button.height()) == (28, 28)
+    light_qss = bar.inline_add_button.property("lightCustomQss") or ""
+    dark_qss = bar.inline_add_button.property("darkCustomQss") or ""
+    assert "border: 1px solid #CBD5E1" in light_qss
+    assert "background: #FFFFFF" in light_qss
+    assert "dashed" not in light_qss
+    assert "border: 1px solid #4B5563" in dark_qss
+    assert "background: #2F3237" in dark_qss
+
+
+@pytest.mark.parametrize("upper", ["120", ""])
+def test_invalid_numeric_draft_blocks_partial_filter_until_fixed(bar, qapp, upper):
+    bar.set_spec(_spec(_condition("tag", FilterField.CONFIG_TYPE, "surface")))
+    bar.open_editor()
+    popup = bar._popup
+    popup.add_condition()
+    row = popup._rows[-1]
+    _choose(row.field_combo, "numeric")
+    editor = row.numeric_editor
+    _choose(editor.operator_combo, "between")
+    editor.value_edit.setText("200")
+    editor.max_value_edit.setText(upper)
+    applied, previews = [], []
+    bar.applyRequested.connect(applied.append)
+    bar.previewRequested.connect(lambda: previews.append(bar.spec))
+    bar.quick_filter_edit.setText("Fe")
+    bar.quick_filter_edit.returnPressed.emit()
+    popup.done_button.click()
+    assert popup.isVisible() and popup.error_label.text() == row._local_error
+    assert bar.quick_filter_edit.text() == "Fe"
+    popup.close()
+    qapp.processEvents()
+    bar.apply_button.click()
+    assert popup.isVisible() and popup._rows[-1] is row
+    assert editor.value_edit.text() == "200"
+    assert not applied and not previews
+    editor.max_value_edit.setText("300")
+    bar.quick_filter_edit.returnPressed.emit()
+    assert applied == ["replace"]
+    assert [c.text_values for c in bar.spec.conditions] == [
+        ("surface",), ("natoms >= 200 && natoms <= 300",), ("Fe",)
+    ]
+
+
+def test_closing_popup_prunes_blank_draft_rows_without_leaving_incomplete_chip(bar, qapp):
+    # Case 1: Opening from empty bar and switching to Elements without typing leaves no ghost chip.
+    entry = bar.chip_layout.itemAt(0).widget()
+    entry.click()
+    qapp.processEvents()
+    assert bar.editor_is_open
+    assert len(bar._popup._rows) == 1
+    _choose(bar._popup._rows[0].field_combo, FilterField.ELEMENT_REQUIRED)
+    qapp.processEvents()
+
+    # While editing, the draft row stays alive in the popup, but the bar shows the clean entry button.
+    assert len(bar._popup._rows) == 1
+    assert bar._chips == []
+    assert bar._empty_entry is not None
+    assert bar.chip_layout.itemAt(0).widget() is bar._empty_entry
+
+    # Closing the popup prunes the untouched blank draft row completely.
+    bar._popup.close()
+    qapp.processEvents()
+    assert not bar.editor_is_open
+    assert bar._popup._rows == []
+    assert bar.spec.conditions == ()
+    assert bar._chips == []
+    assert bar._empty_entry is not None
+
+    # Case 2: Filled condition + blank draft row -> blank row pruned on hideEvent, filled row preserved.
+    bar.set_spec(_spec(_condition("tag", FilterField.CONFIG_TYPE, "surface")))
+    bar.open_editor()
+    qapp.processEvents()
+    bar._popup.add_button.click()
+    qapp.processEvents()
+    _choose(bar._popup._rows[-1].field_combo, FilterField.ELEMENT_REQUIRED)
+    qapp.processEvents()
+    assert len(bar._popup._rows) == 2
+    assert len(bar._chips) == 1
+    assert bar.logic_label is None
+    assert all(bar.tr("Incomplete") not in chip.full_text for chip in bar._chips)
+
+    bar._popup._debounce.stop()
+    bar._popup.close()
+    qapp.processEvents()
+    assert len(bar._popup._rows) == 1
+    assert len(bar.spec.conditions) == 1
+    assert bar.spec.conditions[0].text_values == ("surface",)
+    assert len(bar._chips) == 1
+
+    # Case 3: Clicking Done on an untouched blank draft prunes it cleanly without emitting preview.
+    bar.clear_state()
+    previews = []
+    bar.previewRequested.connect(lambda: previews.append(True))
+    bar.open_editor(add_if_empty=True)
+    qapp.processEvents()
+    bar._popup.done_button.click()
+    qapp.processEvents()
+    assert not bar.editor_is_open
+    assert bar._popup._rows == []
+    assert bar.spec.conditions == ()
+    assert bar._chips == []
+    assert previews == []
+
+
+def test_split_apply_button_uses_unified_neutral_style_when_only_menu_enabled(bar, qapp):
+    # Both halves disabled when empty and no selection.
+    assert not bar.apply_button.isEnabled()
+    assert not bar.apply_mode_button.isEnabled()
+    assert bar.apply_mode_button.property("splitTone") == "disabled"
+    apply_light = bar.apply_button.property("lightCustomQss") or ""
+    assert "PrimaryPushButton#structureFilterApplyButton:disabled" in apply_light
+    assert "border-top-right-radius: 0px; border-bottom-right-radius: 0px;" in apply_light
+
+    # Lasso selection with no filter query -> primary disabled, chevron enabled in neutral surface.
+    bar.set_selection_count(6)
+    qapp.processEvents()
+    assert not bar.apply_button.isEnabled()
+    assert bar.apply_mode_button.isEnabled()
+    assert bar.apply_mode_button.property("splitTone") == "neutral"
+    mode_light = bar.apply_mode_button.property("lightCustomQss") or ""
+    mode_dark = bar.apply_mode_button.property("darkCustomQss") or ""
+    assert "#E2E8F0" in mode_light
+    assert "--ThemeColorPrimary" not in mode_light
+    assert "border-top-left-radius: 0px; border-bottom-left-radius: 0px;" in mode_light
+    assert "PrimaryToolButton#structureFilterApplyModeButton:hover" in mode_light
+    assert "PrimaryToolButton#structureFilterApplyModeButton:pressed" in mode_light
+    assert "PrimaryToolButton#structureFilterApplyModeButton:disabled" in mode_light
+    assert "#3A3D42" in mode_dark
+    assert "#CBD5E1" in mode_dark
+
+    # Active filter query enables both halves in cohesive primary accent with translucent divider.
+    bar.set_spec(_spec(_condition("tag", FilterField.CONFIG_TYPE, "surface")))
+    qapp.processEvents()
+    assert bar.apply_button.isEnabled()
+    assert bar.apply_mode_button.isEnabled()
+    assert bar.apply_mode_button.property("splitTone") == "primary"
+    primary_light = bar.apply_mode_button.property("lightCustomQss") or ""
+    assert "--ThemeColorPrimary" in primary_light
+    assert "rgba(255, 255, 255, 0.3)" in primary_light
+
+    # Zero-match result disables primary Select (0) and switches chevron back to neutral surface.
+    bar.set_result(0, 100, 1.0)
+    qapp.processEvents()
+    assert not bar.apply_button.isEnabled()
+    assert bar.apply_mode_button.isEnabled()
+    assert bar.apply_mode_button.property("splitTone") == "neutral"
+    assert "#E2E8F0" in (bar.apply_mode_button.property("lightCustomQss") or "")

@@ -142,17 +142,6 @@ def test_nuitka_build_validates_flat_standalone_layout():
     assert 'Remove-Item -Path "$dist/NepTrainKit"' not in workflow
 
 
-def test_nuitka_includes_catalog_at_importlib_resource_path():
-    workflow = (ROOT / ".github/workflows/Build-with-Nuitka.yml").read_text()
-    package_data = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["setuptools"]["package-data"]
-
-    assert package_data["NepTrainKit.core.dataset"] == ["catalogs/*.json"]
-    assert "include-data-dir: NepTrainKit/core/dataset/catalogs=NepTrainKit/core/dataset/catalogs" in workflow
-    assert '$catalogDestination = "$dist/NepTrainKit/core/dataset/catalogs"' in workflow
-    assert "Get-FileHash $packagedCatalog" in workflow
-    assert "load_dataset_catalog()" in workflow
-
-
 def test_nuitka_preserves_compiler_cache_when_gui_verification_fails():
     workflow = (ROOT / ".github/workflows/Build-with-Nuitka.yml").read_text()
 
@@ -331,12 +320,12 @@ def test_runtime_delivery_ci_covers_pip_real_pypi_dialog_and_nuitka():
     assert "json.dumps(result, ensure_ascii=True" in probe
 
 
-def test_versioned_dataset_catalog_is_packaged():
+def test_legacy_nep_data_catalog_is_removed():
     data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     package_data = data["tool"]["setuptools"]["package-data"]
 
-    assert "catalogs/*.json" in package_data["NepTrainKit.core.dataset"]
-    assert (
+    assert "NepTrainKit.core.dataset" not in package_data
+    assert not (
         ROOT
         / "src"
         / "NepTrainKit"
@@ -344,4 +333,4 @@ def test_versioned_dataset_catalog_is_packaged():
         / "dataset"
         / "catalogs"
         / "nep_data.v1.json"
-    ).is_file()
+    ).exists()

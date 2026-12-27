@@ -381,4 +381,4 @@ class StrictGSFEPathCard(MakeDataCard):
 
     def from_dict(self, data_dict):
         super().from_dict(data_dict)
-        self.set_params(StrictGSFEPathParams(**data_dict.get("params", {})))
+        self.restore_params_from_dict(StrictGSFEPathParams, data_dict)

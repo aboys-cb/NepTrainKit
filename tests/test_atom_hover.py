@@ -217,35 +217,27 @@ def test_hover_filter_ignores_events_during_python_teardown(app):
     host.close()
 
 
-@pytest.mark.parametrize("backend", ["vispy", "pyqtgraph"])
+@pytest.mark.parametrize("backend", ["vispy"])
 def test_structure_views_pick_the_front_atom(app, backend):
     try:
-        view, _fallback = canvas_factory.create_structure_plot(backend, None)
+        view, fallback = canvas_factory.create_structure_plot(backend, None)
     except Exception as error:  # pragma: no cover - GL unavailable
         pytest.skip(f"{backend} structure view unavailable: {error}")
+    if fallback or getattr(view, "is_placeholder", False):
+        pytest.skip(f"{backend} structure view fell back to placeholder")
     host = canvas_factory.resolve_canvas_host_widget(view)
     host.resize(400, 400)
     host.show()
     # Three atoms on one line; looking along it they share a screen position.
     positions = np.asarray([[5.0, 5.0, 5.0], [5.0, 2.0, 5.0], [5.0, 8.0, 5.0]])
     view.show_structure(_structure(positions))
-    if backend == "vispy":
-        view.view.camera.set_state({"center": (5, 5, 5), "elevation": 0, "azimuth": 0})
-        view.view.camera.distance = 40
-        app.processEvents()
-        mapped = np.asarray(view.view.scene.node_transform(view.scene).map(positions))
-        cursor = tuple(mapped[0, :2] / mapped[0, 3])
-        nearest = int(np.argmin(mapped[:, 2] / mapped[:, 3]))
-    else:
-        from pyqtgraph import Vector
-
-        view.opts["center"] = Vector(5, 5, 5)
-        view.setCameraPosition(distance=40, elevation=0, azimuth=90)
-        app.processEvents()
-        camera = view.cameraPosition()
-        camera = np.asarray([camera.x(), camera.y(), camera.z()])
-        nearest = int(np.argmin(np.linalg.norm(positions - camera, axis=1)))
-        cursor = (host.width() / 2, host.height() / 2)
+    # All canvas modes unify 3D structure rendering on VisPy StructurePlotWidget.
+    view.view.camera.set_state({"center": (5, 5, 5), "elevation": 0, "azimuth": 0})
+    view.view.camera.distance = 40
+    app.processEvents()
+    mapped = np.asarray(view.view.scene.node_transform(view.scene).map(positions))
+    cursor = tuple(mapped[0, :2] / mapped[0, 3])
+    nearest = int(np.argmin(mapped[:, 2] / mapped[:, 3]))
 
     assert view.atom_index_at(cursor) == nearest
     host.close()

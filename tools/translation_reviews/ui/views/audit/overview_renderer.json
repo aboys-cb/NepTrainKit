@@ -1,0 +1,12 @@
+{
+  "retained_candidates": [
+    {
+      "path": "src/NepTrainKit/ui/views/audit/overview_renderer.py",
+      "source": "MAE ⟦value⟧ / RMSE ⟦value⟧ ⟦value⟧",
+      "context": null,
+      "rendered": null,
+      "review": "technical",
+      "reason": "MAE 和 RMSE 是图表使用的误差指标缩写，后接数值和单位。"
+    }
+  ]
+}

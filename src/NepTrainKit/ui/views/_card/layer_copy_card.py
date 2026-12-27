@@ -461,55 +461,13 @@ class LayerCopyCard(MakeDataCard):
         data["params"] = params_to_dict(self.get_params())
         return data
 
-    @staticmethod
-    def _legacy_scalar(value, default):
-        if isinstance(value, (list, tuple)):
-            return value[0] if value else default
-        return value
-
     def from_dict(self, data_dict: dict[str, Any]) -> None:
         super().from_dict(data_dict)
         self.legacy_notice.clear()
         self.legacy_notice.hide()
-        raw_params = data_dict.get("params")
-        if not isinstance(raw_params, dict):
-            raw_params = data_dict.get("operation_params")
-        legacy = not isinstance(raw_params, dict) or "distance_mode" not in raw_params
-        if isinstance(raw_params, dict):
-            params = LayerCopyParams(
-                preset_index=raw_params.get("preset_index", 1),
-                dz_expr=raw_params.get("dz_expr", "0"),
-                expression_params=raw_params.get("expression_params", ""),
-                apply_mode=raw_params.get("apply_mode", 0),
-                elements=raw_params.get("elements", ""),
-                z_range=tuple(raw_params.get("z_range", [-1.0e6, 1.0e6])),
-                wrap=raw_params.get("wrap", False),
-                extend_cell_z=raw_params.get("extend_cell_z", True),
-                extra_vacuum=raw_params.get("extra_vacuum", 0.0),
-                layers=raw_params.get("layers", 3 if legacy else 2),
-                distance_mode=raw_params.get("distance_mode", "translation"),
-                distance=raw_params.get("distance", 3.0 if legacy else 3.35),
-                max_output_atoms=raw_params.get("max_output_atoms", 100_000),
-            )
-        else:
-            z_range = data_dict.get("z_range", [-1.0e6, 1.0e6])
-            params = LayerCopyParams(
-                preset_index=data_dict.get("preset_index", 1),
-                dz_expr=data_dict.get("dz_expr", "0"),
-                expression_params=data_dict.get("params", ""),
-                apply_mode=data_dict.get("apply_mode", 0),
-                elements=data_dict.get("elements", ""),
-                z_range=tuple(z_range if isinstance(z_range, (list, tuple)) else [-1.0e6, 1.0e6]),
-                wrap=data_dict.get("wrap", False),
-                extend_cell_z=data_dict.get("extend_cell_z", True),
-                extra_vacuum=self._legacy_scalar(data_dict.get("extra_vacuum", 0.0), 0.0),
-                layers=self._legacy_scalar(data_dict.get("layers", 3), 3),
-                distance_mode="translation",
-                distance=self._legacy_scalar(data_dict.get("distance", 3.0), 3.0),
-                max_output_atoms=data_dict.get("max_output_atoms", 100_000),
-            )
+        params, warnings, _migrated = self._deserialize_params(LayerCopyParams, data_dict)
         self.set_params(params)
-        if legacy:
+        if warnings:
             message = self.tr(
                 "Legacy Layer Stack loaded: distance keeps its old copy-translation meaning. "
                 "A negative surface gap is now rejected; verify the exact preview before running."

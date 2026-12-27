@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QEvent, QPointF, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtCore import QEvent, QPointF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QBoxLayout,
     QButtonGroup,
@@ -20,9 +21,17 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from qfluentwidgets import CaptionLabel, StrongBodyLabel
+from qfluentwidgets import (
+    CaptionLabel,
+    MessageBox,
+    StrongBodyLabel,
+    ToolTipFilter,
+    ToolTipPosition,
+    TransparentToolButton,
+)
 
 from NepTrainKit.core import CardManager, MessageManager
+from NepTrainKit.core.workflow import branch_export_filename
 from NepTrainKit.ui.dialogs import call_path_dialog
 from NepTrainKit.ui.threads import BackgroundTask
 from NepTrainKit.ui.widgets.card_widget import MakeDataCardWidget, snapshot_card_dataset, write_card_dataset
@@ -171,6 +180,8 @@ class WorkflowBranchWidget(QFrame):
     cardSelected = Signal(object)
     branchSelected = Signal(object)
     branchNameChanged = Signal()
+    viewOutputRequested = Signal(object)
+    exportBranchRequested = Signal(object)
 
     def __init__(self, spec: WorkflowBranch, parent=None):
         super().__init__(parent)
@@ -210,14 +221,50 @@ class WorkflowBranchWidget(QFrame):
         self.name_label = self.name_edit
         self.output_label = CaptionLabel(self.tr("Not run"), self)
 
+        self.view_output_button = TransparentToolButton(
+            QIcon(":/images/src/images/show_nep.svg"),
+            self,
+        )
+        self.view_output_button.setFixedSize(24, 24)
+        self.view_output_button.setIconSize(QSize(13, 13))
+        self.view_output_button.setToolTip(self.tr("View branch output"))
+        self.view_output_button.setAccessibleName(self.tr("View branch output"))
+        self.view_output_button.setProperty("workflowOutputAction", True)
+        self.view_output_button.setEnabled(False)
+        self.view_output_button.installEventFilter(
+            ToolTipFilter(self.view_output_button, 300, ToolTipPosition.TOP)
+        )
+        self.view_output_button.clicked.connect(
+            lambda _checked=False: self.viewOutputRequested.emit(self)
+        )
+
+        self.export_button = TransparentToolButton(
+            QIcon(":/images/src/images/export1.svg"),
+            self,
+        )
+        self.export_button.setFixedSize(24, 24)
+        self.export_button.setIconSize(QSize(13, 13))
+        self.export_button.setToolTip(self.tr("Export branch output"))
+        self.export_button.setAccessibleName(self.tr("Export branch output"))
+        self.export_button.setProperty("workflowOutputAction", True)
+        self.export_button.setEnabled(False)
+        self.export_button.installEventFilter(
+            ToolTipFilter(self.export_button, 300, ToolTipPosition.TOP)
+        )
+        self.export_button.clicked.connect(
+            lambda _checked=False: self.exportBranchRequested.emit(self)
+        )
+
         header_layout = QHBoxLayout()
         header_layout.setContentsMargins(2, 2, 2, 8)
-        header_layout.setSpacing(7)
+        header_layout.setSpacing(5)
         header_layout.addWidget(self.enabled_checkbox)
         header_layout.addWidget(self.badge_label)
         header_layout.addWidget(self.name_label)
         header_layout.addStretch(1)
         header_layout.addWidget(self.output_label)
+        header_layout.addWidget(self.view_output_button)
+        header_layout.addWidget(self.export_button)
 
         self.cards_host = BranchCardsHost(self, self)
         self.cards_layout = QVBoxLayout(self.cards_host)
@@ -258,6 +305,34 @@ class WorkflowBranchWidget(QFrame):
     def _sync_enabled(self, enabled: bool) -> None:
         self.spec.enabled = bool(enabled)
         self.cards_host.setEnabled(enabled)
+        self.refresh_output_actions()
+
+    def terminal_card(self) -> MakeDataCardWidget | None:
+        """Return the last enabled card in this branch, or ``None``."""
+        if not self.spec.enabled:
+            return None
+        enabled = [card for card in self.cards if card.check_state]
+        return enabled[-1] if enabled else None
+
+    def available_output_card(self) -> MakeDataCardWidget | None:
+        """Return the terminal card when it owns a valid, non-invalidated result."""
+        card = self.terminal_card()
+        if card is None:
+            return None
+        if getattr(card, "_results_invalidated", False):
+            return None
+        if getattr(card, "run_outcome", "idle") != "succeeded":
+            return None
+        if not getattr(card, "result_dataset", None):
+            return None
+        return card
+
+    def refresh_output_actions(self, *, invalidated: bool = False) -> bool:
+        """Enable branch View/Export buttons only when terminal output is valid."""
+        available = (not invalidated) and (self.available_output_card() is not None)
+        self.view_output_button.setEnabled(available)
+        self.export_button.setEnabled(available)
+        return available
 
     def _commit_branch_name(self) -> None:
         name = self.name_edit.text().strip()
@@ -293,7 +368,11 @@ class WorkflowBranchWidget(QFrame):
         )
         card.dragStartedSignal.connect(self._on_drag_started)
         card.dragFinishedSignal.connect(self._on_drag_finished)
+        card.state_checkbox.stateChanged.connect(
+            lambda _state: self.refresh_output_actions()
+        )
         card.show()
+        self.refresh_output_actions()
         self.cards_host.update()
 
     def _on_drag_started(self, card: MakeDataCardWidget) -> None:
@@ -388,6 +467,7 @@ class WorkflowBranchWidget(QFrame):
         self.cards.remove(card)
         self.cards_layout.removeWidget(card)
         self.empty_label.setVisible(not self.cards)
+        self.refresh_output_actions()
         self.cards_host.update()
 
     def remove_card(self, card: MakeDataCardWidget) -> bool:
@@ -397,6 +477,7 @@ class WorkflowBranchWidget(QFrame):
         self.cards_layout.removeWidget(card)
         card.setParent(None)
         self.empty_label.setVisible(not self.cards)
+        self.refresh_output_actions()
         self.cards_host.update()
         return True
 
@@ -411,6 +492,7 @@ class WorkflowBranchWidget(QFrame):
             self.output_label.setText(
                 self.tr("{count} structures").format(count=count)
             )
+        self.refresh_output_actions(invalidated=(outcome != "succeeded"))
 
     def eventFilter(self, watched, event):
         if event.type() == QEvent.Type.MouseButtonPress:
@@ -500,6 +582,7 @@ class WorkflowFork(MakeDataCardWidget):
     cardDropRequested = Signal(object, object, int)
     cardSelected = Signal(object)
     branchSelected = Signal(object)
+    branchViewOutputRequested = Signal(object)
     structureChanged = Signal()
     _MAX_BRANCHES = 3
     _STACK_BRANCHES_BREAKPOINT = 760
@@ -564,6 +647,14 @@ class WorkflowFork(MakeDataCardWidget):
             "QFrame#forkOutputMode QPushButton:checked {"
             "border-color: rgba(15,143,145,120); background: white;"
             "color: #176f70; font-weight: 600; }"
+            "QFrame#forkOutputMode QPushButton#forkExportBranchesButton {"
+            "border: 1px solid rgba(15,143,145,110); border-radius: 6px; padding: 0 12px;"
+            "background: white; color: #176f70; font-weight: 600; }"
+            "QFrame#forkOutputMode QPushButton#forkExportBranchesButton:hover {"
+            "background: rgba(15,143,145,16); }"
+            "QFrame#forkOutputMode QPushButton#forkExportBranchesButton:disabled {"
+            "border-color: rgba(110,130,138,40); background: rgba(242,245,246,180);"
+            "color: rgba(98,112,120,130); font-weight: 400; }"
         )
         output_layout = QVBoxLayout(self.output_mode_frame)
         output_layout.setContentsMargins(0, 12, 0, 0)
@@ -619,6 +710,31 @@ class WorkflowFork(MakeDataCardWidget):
         self.output_terminal_layout.addWidget(self.output_terminal_detail)
         self.output_terminal_layout.addStretch(1)
         output_layout.addWidget(self.output_terminal)
+
+        self.export_branches_button = QPushButton(
+            self.tr("Export branches to folder..."),
+            self.output_mode_frame,
+        )
+        self.export_branches_button.setObjectName("forkExportBranchesButton")
+        self.export_branches_button.setFixedHeight(30)
+        self.export_branches_button.setToolTip(
+            self.tr("Write each completed branch output as a separate EXTXYZ file in a folder")
+        )
+        self.export_branches_button.setAccessibleName(
+            self.tr("Export branches to folder...")
+        )
+        self.export_branches_button.setProperty("workflowOutputAction", True)
+        self.export_branches_button.setEnabled(False)
+        self.export_branches_button.clicked.connect(
+            lambda _checked=False: self.export_branches_to_folder()
+        )
+        export_row = QHBoxLayout()
+        export_row.setContentsMargins(0, 0, 0, 0)
+        export_row.addStretch(1)
+        export_row.addWidget(self.export_branches_button)
+        export_row.addStretch(1)
+        output_layout.addLayout(export_row)
+
         self._refresh_output_terminal()
 
         self.body_widget = QWidget(self)
@@ -662,7 +778,11 @@ class WorkflowFork(MakeDataCardWidget):
     def _set_merge_enabled(self, enabled: bool) -> None:
         self.merge_enabled = bool(enabled)
         self._refresh_output_terminal()
-        self.set_export_available(self.merge_enabled and bool(self.result_dataset))
+        self._refresh_branch_output_actions()
+        self.set_export_available(
+            (self.merge_enabled and bool(self.result_dataset))
+            or ((not self.merge_enabled) and bool(self.available_branch_outputs()))
+        )
         self.structureChanged.emit()
 
     def _refresh_output_terminal(self) -> None:
@@ -794,16 +914,21 @@ class WorkflowFork(MakeDataCardWidget):
         branch.cardDropRequested.connect(self.cardDropRequested)
         branch.cardSelected.connect(self.cardSelected)
         branch.branchSelected.connect(self.branchSelected)
+        branch.viewOutputRequested.connect(self.request_branch_output)
+        branch.exportBranchRequested.connect(self.export_branch)
         branch.branchNameChanged.connect(self.structureChanged)
-        branch.enabled_checkbox.toggled.connect(
-            lambda _enabled: self.structureChanged.emit()
-        )
+        branch.enabled_checkbox.toggled.connect(self._on_branch_enabled_toggled)
         self.branches.append(branch)
         self.branch_layout.addWidget(branch, 1, Qt.AlignmentFlag.AlignTop)
         self.connector.set_branch_count(len(self.branches))
         self.add_branch_button.setEnabled(len(self.branches) < self._MAX_BRANCHES)
+        self._refresh_branch_output_actions()
         self.structureChanged.emit()
         return branch
+
+    def _on_branch_enabled_toggled(self, _enabled: bool) -> None:
+        self._refresh_branch_output_actions()
+        self.structureChanged.emit()
 
     def add_card(
         self,
@@ -820,12 +945,14 @@ class WorkflowFork(MakeDataCardWidget):
         card.setMinimumWidth(0)
         card.setMaximumWidth(16777215)
         target.add_card(card, index)
+        self._refresh_branch_output_actions()
         self.structureChanged.emit()
         return True
 
     def remove_card(self, card: MakeDataCardWidget) -> bool:
         for branch in self.branches:
             if branch.remove_card(card):
+                self._refresh_branch_output_actions()
                 self.structureChanged.emit()
                 return True
         return False
@@ -833,22 +960,148 @@ class WorkflowFork(MakeDataCardWidget):
     def terminal_cards(self) -> list[MakeDataCardWidget]:
         terminals = []
         for branch in self.branches:
-            enabled = [card for card in branch.cards if card.check_state]
-            if branch.spec.enabled and enabled:
-                terminals.append(enabled[-1])
+            terminal = branch.terminal_card()
+            if terminal is not None:
+                terminals.append(terminal)
         return terminals
+
+    def available_branch_outputs(self) -> list[tuple[WorkflowBranchWidget, MakeDataCardWidget]]:
+        """Return ``(branch, terminal_card)`` pairs with valid, non-invalidated results."""
+        if getattr(self, "_results_invalidated", False) or self.run_outcome not in {
+            "succeeded",
+            "partial_failed",
+        }:
+            return []
+        outputs: list[tuple[WorkflowBranchWidget, MakeDataCardWidget]] = []
+        for branch in self.branches:
+            card = branch.available_output_card()
+            if card is not None:
+                outputs.append((branch, card))
+        return outputs
+
+    def available_branch_output_card(
+        self,
+        branch: WorkflowBranchWidget,
+    ) -> MakeDataCardWidget | None:
+        """Return the valid terminal output card for ``branch``, or ``None``."""
+        for candidate, card in self.available_branch_outputs():
+            if candidate is branch:
+                return card
+        return None
+
+    def _refresh_branch_output_actions(self) -> None:
+        """Keep per-branch View/Export buttons and folder export synced with run state."""
+        fork_invalid = (
+            getattr(self, "_results_invalidated", False)
+            or self.run_outcome not in {"succeeded", "partial_failed"}
+        )
+        any_branch_output = False
+        for branch in self.branches:
+            if branch.refresh_output_actions(invalidated=fork_invalid):
+                any_branch_output = True
+        if hasattr(self, "export_branches_button"):
+            self.export_branches_button.setVisible(not self.merge_enabled)
+            self.export_branches_button.setEnabled(
+                (not self.merge_enabled) and any_branch_output
+            )
+
+    def set_output_available(self, available: bool) -> None:
+        super().set_output_available(available)
+        self._refresh_branch_output_actions()
+        if not available:
+            self.set_export_available(False)
 
     def available_output_cards(self) -> list[MakeDataCardWidget]:
         if getattr(self, "_results_invalidated", False) or self.run_outcome not in {"succeeded", "partial_failed"}:
             return []
         if self.merge_enabled and self.result_dataset:
             return [self]
-        return [
-            card
-            for card in self.terminal_cards()
-            if getattr(card, "result_dataset", None) and card.run_outcome == "succeeded"
-            and not getattr(card, "_results_invalidated", False)
-        ]
+        return [card for _branch, card in self.available_branch_outputs()]
+
+    def request_branch_output(self, branch: WorkflowBranchWidget) -> None:
+        """Send one branch's terminal output to Dataset Display."""
+        card = self.available_branch_output_card(branch)
+        if card is None:
+            self._refresh_branch_output_actions()
+            MessageManager.send_info_message(
+                self.tr("This branch has no available output. Run the workflow first.")
+            )
+            return
+        self.branchViewOutputRequested.emit(branch)
+        self.viewOutputSignal.emit(card)
+
+    def export_branch(self, branch: WorkflowBranchWidget) -> None:
+        """Export one branch's terminal output atomically to a chosen EXTXYZ file."""
+        card = self.available_branch_output_card(branch)
+        if card is None:
+            self._refresh_branch_output_actions()
+            MessageManager.send_info_message(
+                self.tr("This branch has no available output. Run the workflow first.")
+            )
+            return
+        snapshot = snapshot_card_dataset(card.result_dataset)
+        default_name = branch_export_filename(branch.spec.name, branch.spec.branch_id)
+        path = call_path_dialog(
+            self,
+            self.tr("Choose a file save location"),
+            "file",
+            default_name,
+            file_filter="XYZ Files (*.xyz)",
+        )
+        if not path:
+            return
+        thread = BackgroundTask(self, show_tip=True, title=self.tr("Exporting data"))
+        thread.start_work(write_card_dataset, path, snapshot)
+
+    def _prepare_branch_export_entries(
+        self,
+        directory: str | Path,
+    ) -> list[tuple[Path, list[Any]]]:
+        """Build atomic ``(path, snapshot)`` pairs for every completed branch."""
+        target_dir = Path(directory)
+        used: set[str] = set()
+        entries: list[tuple[Path, list[Any]]] = []
+        for branch, card in self.available_branch_outputs():
+            filename = branch_export_filename(branch.spec.name, branch.spec.branch_id, used)
+            entries.append((target_dir / filename, snapshot_card_dataset(card.result_dataset)))
+        return entries
+
+    @staticmethod
+    def _write_branch_exports(entries: list[tuple[Path, list[Any]]]) -> None:
+        """Write each branch dataset atomically to its destination file."""
+        for destination, dataset in entries:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            write_card_dataset(destination, dataset)
+
+    def export_branches_to_folder(
+        self,
+        directory: str | Path | None = None,
+    ) -> list[Path]:
+        """Export every completed branch output as ``<branch_slug>.xyz`` in a folder."""
+        if not self.available_branch_outputs():
+            self._refresh_branch_output_actions()
+            MessageManager.send_info_message(
+                self.tr("No completed branch outputs to export. Run the workflow first.")
+            )
+            return []
+        if directory is None:
+            directory = call_path_dialog(
+                self,
+                self.tr("Choose a folder to export branch outputs"),
+                "directory",
+            )
+        if not directory:
+            return []
+        entries = self._prepare_branch_export_entries(directory)
+        if not entries:
+            return []
+        thread = BackgroundTask(
+            self,
+            show_tip=True,
+            title=self.tr("Exporting branch outputs"),
+        )
+        thread.start_work(self._write_branch_exports, entries)
+        return [destination for destination, _ in entries]
 
     def write_result_dataset(self, file, **kwargs) -> None:
         if not self.merge_enabled:
@@ -856,7 +1109,11 @@ class WorkflowFork(MakeDataCardWidget):
         write_card_dataset(file, self.result_dataset, **kwargs)
 
     def export_data(self) -> None:
-        if not self.merge_enabled or self.available_output_cards() != [self]:
+        if not self.merge_enabled:
+            if self.available_branch_outputs():
+                self.export_branches_to_folder()
+            return
+        if self.available_output_cards() != [self]:
             return
         snapshot = snapshot_card_dataset(self.result_dataset)
         path = call_path_dialog(
@@ -895,6 +1152,7 @@ class WorkflowFork(MakeDataCardWidget):
             self.result_dataset = list(self.dataset)
             self.run_outcome = "succeeded"
             self._set_run_status("disabled")
+            self._refresh_branch_output_actions()
             self.runFinishedSignal.emit(self.index)
             return
         enabled = [branch for branch in self.branches if branch.spec.enabled]
@@ -935,6 +1193,7 @@ class WorkflowFork(MakeDataCardWidget):
         self.branch_results = {}
         self.branch_outcomes = {}
         self.run_outcome = "running"
+        self.set_output_available(False)
         self._set_run_status("running")
         self._refresh_output_terminal()
         self._running_branch_index = 0
@@ -990,6 +1249,7 @@ class WorkflowFork(MakeDataCardWidget):
         self.branch_outcomes[branch.spec.branch_id] = outcome
         self.branch_results[branch.spec.branch_id] = result
         branch.set_output_count(len(result), outcome)
+        branch.refresh_output_actions(invalidated=True)
         self._running_branch_index += 1
         self._start_next_branch()
 
@@ -1026,7 +1286,11 @@ class WorkflowFork(MakeDataCardWidget):
             self.result_dataset = []
             self.run_outcome = "partial_failed" if failures else "succeeded"
         self.set_output_available(bool(self.available_output_cards()))
-        self.set_export_available(self.merge_enabled and bool(self.result_dataset))
+        self.set_export_available(
+            (self.merge_enabled and bool(self.result_dataset))
+            or ((not self.merge_enabled) and bool(self.available_branch_outputs()))
+        )
+        self._refresh_branch_output_actions()
         if self.run_outcome == "partial_failed":
             self._set_run_status("partial")
         else:
@@ -1181,6 +1445,23 @@ class WorkflowFork(MakeDataCardWidget):
             branch._drop_slot(branch_point.y()),
         )
         event.acceptProposedAction()
+
+    def _confirm_user_close(self) -> bool:
+        """Ask confirmation before closing a visible fork with nested branch cards."""
+        child_count = sum(len(branch.cards) for branch in self.branches)
+        if child_count <= 0 or not self.isVisible():
+            return True
+        box = MessageBox(
+            self.tr("Remove Branch Fork?"),
+            self.tr(
+                "This Branch Fork contains {count} nested card(s) across its branches. "
+                "Removing it will also delete all branch cards inside it."
+            ).format(count=child_count),
+            self.window(),
+        )
+        box.yesButton.setText(self.tr("Remove"))
+        box.cancelButton.setText(self.tr("Cancel"))
+        return bool(box.exec())
 
     def closeEvent(self, event) -> None:
         self.stop()

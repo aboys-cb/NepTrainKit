@@ -44,7 +44,9 @@ def values_table(dialog):
 
 
 def show_curve_values(panel, plot, group_names=None, response_details=None):
-    curves = [curve for curve in plot.listDataItems() if curve.isVisible()]
+    all_visible = [curve for curve in plot.listDataItems() if curve.isVisible()]
+    has_dense = any(curve.property("annotation") == "dense_curve" for curve in all_visible)
+    curves = [curve for curve in all_visible if curve.property("annotation") != "dense_curve"]
     groups = group_names or {item["id"]: item["name"] for _, item, _ in panel._groups}
     group_ids = list(dict.fromkeys(c.property("groupId") for c in curves))
     models, points = {}, {}
@@ -52,7 +54,8 @@ def show_curve_values(panel, plot, group_names=None, response_details=None):
         key = curve.property("modelId")
         label = unescape(curve.label if hasattr(curve, "label") else curve.name())
         pen = QPen(curve.opts["pen"] or curve.opts["symbolPen"])
-        models[key] = (label, pen.color())
+        if key not in models or label:
+            models[key] = (label or (models[key][0] if key in models else ""), pen.color())
         # Preserve separate measurements even when their X coordinates coincide.
         occurrence = Counter()
         for x, y in zip(getattr(curve, "sample_x", curve.xData), curve.yData):
@@ -71,6 +74,8 @@ def show_curve_values(panel, plot, group_names=None, response_details=None):
     heading.addLayout(context, 1)
     context.addWidget(StrongBodyLabel(plot.axis_titles[1], dialog))
     caption = panel.tr("{count} scan points").format(count=len(points))
+    if has_dense:
+        caption += "  ·  " + panel.tr("Dense curve is display-only (reference points shown)")
     if len(group_ids) == 1:
         caption = groups[group_ids[0]] + "  ·  " + caption
     elif group_ids:
@@ -88,7 +93,8 @@ def show_curve_values(panel, plot, group_names=None, response_details=None):
     table = values_table(dialog)
     multi = len(group_ids) > 1
     categories = getattr(plot, "category_labels", {})
-    headers = (([panel.tr("Group")] if multi else []) + [plot.axis_titles[0]]
+    x_header = panel.tr("Combination index") if categories else plot.axis_titles[0]
+    headers = (([panel.tr("Group")] if multi else []) + [x_header]
                + ([panel.tr("State / combination")] if categories else []) + [label for label, _ in models.values()])
     table.setColumnCount(len(headers))
     table.setHorizontalHeaderLabels(headers)

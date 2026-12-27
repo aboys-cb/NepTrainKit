@@ -75,65 +75,6 @@ class IdNameTableModel(QAbstractTableModel):
         self._eof = True
         self.endResetModel()
 
-    def load_records_fast(self, records):
-        """Load all records from memory into the model at once.
-
-        Parameters
-        ----------
-        records : Iterable[tuple[int, str] | dict[str, Any]]
-            Sequence of `(id, name)` tuples or dictionaries with `id`/`name` keys.
-        """
-        self.beginResetModel()
-        rows = []
-        for r in records:
-            if isinstance(r, dict):
-                rows.append((r.get("id"), r.get("name")))
-            else:
-                rows.append((r[0], r[1]))
-        self._rows = rows
-        self._fetch_supplier = None
-        self._eof = True
-        self.endResetModel()
-
-    def load_records_stream(self, query, batch_size=5000):
-        """Stream records from an iterator-like query in batches.
-
-        Parameters
-        ----------
-        query : Iterable
-            Iterator yielding objects or tuples containing id/name values.
-        batch_size : int, optional
-            Number of records to insert per batch.
-        """
-        self.beginResetModel()
-        self._rows = []
-        self._fetch_supplier = None
-        self._eof = True
-        self.endResetModel()
-
-        buf = []
-
-        def flush(buf_):
-            if not buf_:
-                return
-            start = len(self._rows)
-            end = start + len(buf_) - 1
-            self.beginInsertRows(QModelIndex(), start, end)
-            self._rows.extend(buf_)
-            self.endInsertRows()
-            buf_.clear()
-
-        for row in query:
-            if isinstance(row, (tuple, list)):
-                rid, rname = row[0], row[1]
-            else:
-                rid = getattr(row, "id", None)
-                rname = getattr(row, "name", None)
-            buf.append((rid, rname))
-            if len(buf) >= batch_size:
-                flush(buf)
-        flush(buf)
-
     def set_fetch_supplier(self, supplier_callable):
         """Register a callable that supplies additional rows on demand.
 

@@ -74,3 +74,43 @@ def test_settings_runtime_refresh_reports_missing_native_helpers():
 
     warning.assert_called_once()
     assert "_phase" in warning.call_args.args[0]
+
+
+def test_settings_normalizes_legacy_or_corrupt_canvas_type():
+    from NepTrainKit.config import Config
+    from NepTrainKit.core.types import CanvasMode
+
+    QApplication.instance() or QApplication([])
+    previous = Config.get("widget", "canvas_type", CanvasMode.VISPY.value)
+    try:
+        for raw in (
+            "CanvasMode.VISPY",
+            "  AUTO  ",
+            "pyqtgraph",
+            "corrupt-canvas-backend",
+        ):
+            Config.set("widget", "canvas_type", raw)
+            with patch.object(settings_module, "inspect_runtime_health", return_value=_report()):
+                widget = SettingsWidget(None)
+            try:
+                assert not hasattr(widget, "canvas_card")
+                assert Config.get("widget", "canvas_type") == CanvasMode.VISPY.value
+            finally:
+                widget.close()
+                widget.deleteLater()
+    finally:
+        Config.set("widget", "canvas_type", previous)
+
+
+def test_settings_missing_config_reads_do_not_persist_fallback():
+    from NepTrainKit.config import Config
+
+    section, option = "runtime_readonly_test", "ephemeral_key"
+    Config.delete(section, option)
+    try:
+        assert Config.get(section, option, "first") == "first"
+        assert Config.get(section, option, "second") == "second"
+        assert Config.get(section, option) is None
+        assert Config.has_option(section, option) is False
+    finally:
+        Config.delete(section, option)

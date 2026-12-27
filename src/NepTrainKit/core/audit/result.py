@@ -103,6 +103,7 @@ class AuditContext:
     ruleset_version: str = "quick-check-v1"
     include_phase_inventory: bool = True
     include_magnetic_inventory: bool = True
+    include_chemical_sro_inventory: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -131,6 +132,8 @@ class DatasetInventory:
     atom_counts: tuple[tuple[int, int], ...] = ()
     config_types: tuple[tuple[str, int], ...] = ()
     missing_config_type_count: int = 0
+    atom_count_indices: tuple[tuple[int, tuple[int, ...]], ...] = ()
+    missing_config_type_indices: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -239,6 +242,52 @@ class ElementPairMagneticSummary:
 
 
 @dataclass(frozen=True)
+class ChemicalSroPair:
+    """Shell-resolved Warren-Cowley chemical SRO for ordered pair (A, B)."""
+
+    shell: int
+    element_a: str
+    element_b: str
+    center_count: int
+    mean_coordination: float
+    contact_count: int
+    pair_probability: float
+    concentration_b: float
+    alpha: float
+    mean_distance: float = 0.0
+
+
+@dataclass(frozen=True)
+class MagneticSroPair:
+    """Shell-resolved magnetic short-range order for canonical pair (A, B)."""
+
+    shell: int
+    element_a: str
+    element_b: str
+    pair_count: int
+    correlation: float
+    parallel_fraction: float
+    antiparallel_fraction: float
+    mean_chirality: float
+    coupling_label: str
+
+
+@dataclass(frozen=True)
+class ChemMagCouplingBin:
+    """1st-shell chemical-environment bin coupled to local magnetic moment."""
+
+    element: str
+    unlike_neighbor_count: int
+    dominant_ligand: str
+    atom_count: int
+    mean_coordination: float
+    mean_moment: float
+    moment_std: float
+    mean_local_correlation: float
+    local_pair_count: int = 0
+
+
+@dataclass(frozen=True)
 class StructureMagneticEvidence:
     """Magnetic-order pattern and compact evidence for one structure."""
 
@@ -261,6 +310,9 @@ class StructureMagneticEvidence:
     element_evidence: tuple[ElementMagneticEvidence, ...] = ()
     element_pair_evidence: tuple[ElementPairMagneticEvidence, ...] = ()
     order_subtype: str = ""
+    shell_chemical_pairs: tuple[ChemicalSroPair, ...] = ()
+    shell_magnetic_pairs: tuple[MagneticSroPair, ...] = ()
+    chem_mag_coupling: tuple[ChemMagCouplingBin, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -279,6 +331,9 @@ class CompositionMagneticEvidence:
     element_summaries: tuple[ElementMagneticSummary, ...] = ()
     element_pair_summaries: tuple[ElementPairMagneticSummary, ...] = ()
     structures: tuple[StructureMagneticEvidence, ...] = ()
+    shell_chemical_pairs: tuple[ChemicalSroPair, ...] = ()
+    shell_magnetic_pairs: tuple[MagneticSroPair, ...] = ()
+    chem_mag_coupling: tuple[ChemMagCouplingBin, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -308,6 +363,54 @@ class MagneticEvidenceSummary:
     mean_q_peak_strength: float
     element_summaries: tuple[ElementMagneticSummary, ...] = ()
     element_pair_summaries: tuple[ElementPairMagneticSummary, ...] = ()
+    shell_chemical_pairs: tuple[ChemicalSroPair, ...] = ()
+    shell_magnetic_pairs: tuple[MagneticSroPair, ...] = ()
+    chem_mag_coupling: tuple[ChemMagCouplingBin, ...] = ()
+
+
+@dataclass(frozen=True)
+class StructureChemicalSroEvidence:
+    """Shell-resolved Warren-Cowley chemical SRO for one structure."""
+
+    source_index: int
+    atom_count: int
+    elements: tuple[str, ...]
+    shell_chemical_pairs: tuple[ChemicalSroPair, ...] = ()
+
+
+@dataclass(frozen=True)
+class CompositionChemicalSroEvidence:
+    """Shell-resolved chemical SRO evidence for one exact composition."""
+
+    reduced_counts: tuple[int, ...]
+    source_structure_count: int
+    analyzed_structure_count: int
+    skipped_single_element_count: int
+    shell_chemical_pairs: tuple[ChemicalSroPair, ...] = ()
+    structures: tuple[StructureChemicalSroEvidence, ...] = ()
+
+
+@dataclass(frozen=True)
+class ChemicalSroInventory:
+    """Versioned shell-resolved chemical SRO across multi-element structures."""
+
+    schema_version: str
+    method_id: str
+    analysis_strategy: str
+    source_structure_count: int
+    analyzed_structure_count: int
+    skipped_single_element_count: int
+    composition_points: tuple[CompositionChemicalSroEvidence, ...]
+
+
+@dataclass(frozen=True)
+class ChemicalSroSummary:
+    """Aggregate chemical SRO evidence for selected composition points."""
+
+    source_structure_count: int
+    analyzed_structure_count: int
+    skipped_single_element_count: int
+    shell_chemical_pairs: tuple[ChemicalSroPair, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -399,6 +502,22 @@ class AuditDimension:
 
 
 @dataclass(frozen=True)
+class PhysicsTelemetry:
+    """Compact per-structure physical coordinates for fast overview phase-space plots."""
+
+    indices: tuple[int, ...] = ()
+    formulas: tuple[str, ...] = ()
+    config_types: tuple[str, ...] = ()
+    num_atoms: tuple[int, ...] = ()
+    volume_per_atom: tuple[float | None, ...] = ()
+    energy_per_atom: tuple[float | None, ...] = ()
+    max_force: tuple[float | None, ...] = ()
+    virial_norm: tuple[float | None, ...] = ()
+    mean_moment: tuple[float | None, ...] = ()
+    max_mforce: tuple[float | None, ...] = ()
+
+
+@dataclass(frozen=True)
 class AuditResult:
     dataset_id: str
     generated_at: str
@@ -413,6 +532,8 @@ class AuditResult:
     inventory: DatasetInventory | None = None
     phase_inventory: PhaseInventory | None = None
     magnetic_inventory: MagneticInventory | None = None
+    chemical_sro_inventory: ChemicalSroInventory | None = None
+    physics_telemetry: PhysicsTelemetry | None = None
 
     @property
     def evidence(self) -> tuple[AuditEvidence, ...]:

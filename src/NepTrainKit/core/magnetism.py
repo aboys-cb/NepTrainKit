@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
+from dataclasses import dataclass
 import json
 import re
-from typing import Iterable, Mapping
+from typing import Any, Iterable, Mapping
 
 import numpy as np
 from ase import Atoms
+
+from NepTrainKit.core.geometry_cache import structure_pbc_flags
 
 
 _ITEM_SPLIT_RE = re.compile(r"[,\s;]+")
@@ -189,6 +193,305 @@ def parse_axis(text: str, *, default: tuple[float, float, float] = (0.0, 0.0, 1.
     if len(tokens) != 3:
         return normalize_vector(np.array(default, dtype=float))
     return normalize_vector(np.array([float(t) for t in tokens], dtype=float))
+
+
+@dataclass(frozen=True)
+class MagneticState:
+    """Read-only input magnetic state for one structure frame.
+
+    Only explicit input spin vectors (canonical ``spin`` or legacy 3D
+    ``initial_magmoms``) belong to ``MagneticState``. Supervised magnetic-force
+    labels (``mforce`` / ``force_mag``) are strictly separated into
+    :class:`MagneticLabels`.
+    """
+
+    spin: np.ndarray | None
+    source: str = "none"
+
+    def __post_init__(self) -> None:
+        if self.spin is not None:
+            arr = np.array(self.spin, dtype=np.float64, copy=True)
+            arr.setflags(write=False)
+            object.__setattr__(self, "spin", arr)
+
+    @property
+    def has_spin(self) -> bool:
+        return self.spin is not None
+
+    @property
+    def magnitudes(self) -> np.ndarray | None:
+        if self.spin is None:
+            return None
+        return np.linalg.norm(self.spin, axis=1)
+
+
+@dataclass(frozen=True)
+class MagneticLabels:
+    """Read-only supervised magnetic-force labels for one structure frame."""
+
+    mforce: np.ndarray | None = None
+    force_mag: np.ndarray | None = None
+
+    def __post_init__(self) -> None:
+        for attr in ("mforce", "force_mag"):
+            value = getattr(self, attr)
+            if value is not None:
+                arr = np.array(value, dtype=np.float64, copy=True)
+                arr.setflags(write=False)
+                object.__setattr__(self, attr, arr)
+
+    @property
+    def has_mforce(self) -> bool:
+        return self.mforce is not None or self.force_mag is not None
+
+    @property
+    def primary(self) -> np.ndarray | None:
+        """Return ``mforce`` when present, otherwise ``force_mag``."""
+        return self.mforce if self.mforce is not None else self.force_mag
+
+
+def _frame_arrays(frame: Any) -> Mapping[str, Any]:
+    arrays = getattr(frame, "atomic_properties", None)
+    if arrays is None:
+        arrays = getattr(frame, "arrays", None)
+    return arrays or {}
+
+
+def _frame_info(frame: Any) -> Mapping[str, Any]:
+    info = getattr(frame, "additional_fields", None)
+    if info is None:
+        info = getattr(frame, "info", None)
+    return info or {}
+
+
+def extract_magnetic_state(
+    structure: Any,
+    *,
+    allow_initial_magmoms: bool = True,
+    strict: bool = True,
+) -> MagneticState:
+    """Extract canonical 3D input ``spin`` from ``Structure`` or ASE ``Atoms``.
+
+    Supervised magnetic-force labels (``mforce`` / ``force_mag``) are never
+    interpreted as input magnetic state.
+    """
+    arrays = _frame_arrays(structure)
+    atom_count = len(structure)
+
+    if "spin" in arrays:
+        raw = arrays["spin"]
+        try:
+            current = np.asarray(raw)
+        except Exception as exc:
+            if strict:
+                raise ValueError("spin must be a finite numeric N x 3 array") from exc
+            return MagneticState(spin=None, source="none")
+        if (
+            current.shape != (atom_count, 3)
+            or not np.issubdtype(current.dtype, np.number)
+            or not np.isfinite(current).all()
+        ):
+            if strict:
+                raise ValueError("spin must be a finite numeric N x 3 array")
+            return MagneticState(spin=None, source="none")
+        return MagneticState(spin=np.asarray(current, dtype=np.float64), source="spin")
+
+    if allow_initial_magmoms and "initial_magmoms" in arrays:
+        raw = arrays["initial_magmoms"]
+        try:
+            current = np.asarray(raw)
+        except Exception as exc:
+            if strict:
+                raise ValueError(
+                    "initial_magmoms must be a finite numeric N or N x 3 array"
+                ) from exc
+            return MagneticState(spin=None, source="none")
+        if (
+            current.shape not in {(atom_count,), (atom_count, 3)}
+            or not np.issubdtype(current.dtype, np.number)
+            or not np.isfinite(current).all()
+        ):
+            if strict:
+                raise ValueError(
+                    "initial_magmoms must be a finite numeric N or N x 3 array"
+                )
+            return MagneticState(spin=None, source="none")
+        if current.ndim == 2 and current.shape == (atom_count, 3):
+            return MagneticState(
+                spin=np.asarray(current, dtype=np.float64),
+                source="initial_magmoms",
+            )
+    return MagneticState(spin=None, source="none")
+
+
+def extract_magnetic_labels(
+    structure: Any,
+    *,
+    strict: bool = True,
+) -> MagneticLabels:
+    """Extract supervised ``mforce`` / ``force_mag`` labels in ``float64``.
+
+    Input magnetic moments (``spin`` / ``initial_magmoms``) are never returned
+    as supervised labels.
+    """
+    arrays = _frame_arrays(structure)
+    atom_count = len(structure)
+    extracted: dict[str, np.ndarray | None] = {"mforce": None, "force_mag": None}
+    for key in ("mforce", "force_mag"):
+        if key not in arrays:
+            continue
+        raw = arrays[key]
+        try:
+            current = np.asarray(raw)
+        except Exception as exc:
+            if strict:
+                raise ValueError(f"{key} array shape/finiteness mismatch") from exc
+            continue
+        if (
+            current.shape != (atom_count, 3)
+            or not np.issubdtype(current.dtype, np.number)
+            or not np.isfinite(current).all()
+        ):
+            if strict:
+                raise ValueError(f"{key} array shape/finiteness mismatch: {current.shape}")
+            continue
+        extracted[key] = np.asarray(current, dtype=np.float64)
+    return MagneticLabels(
+        mforce=extracted["mforce"],
+        force_mag=extracted["force_mag"],
+    )
+
+
+def structure_to_ase(frame: Any, *, copy: bool = False) -> Atoms:
+    """Losslessly convert a NepTrainKit ``Structure`` or ASE ``Atoms`` to ``Atoms``.
+
+    Preserves the full 3x3 cell, per-axis 3-element ``pbc``, Cartesian
+    coordinates, atomic numbers, canonical 3D ``spin`` (synchronized via
+    :func:`set_initial_magmoms_safe`), ``float64`` magnetic-force labels
+    (``mforce`` / ``force_mag``), ``virial``, ``neptrain_virial_order``, and
+    other per-atom/frame metadata.
+    """
+    if isinstance(frame, Atoms) or (
+        hasattr(frame, "set_constraint") and hasattr(frame, "arrays")
+    ):
+        state = extract_magnetic_state(frame)
+        labels = extract_magnetic_labels(frame)
+        spin_synced = state.spin is None or (
+            "spin" in frame.arrays
+            and "initial_magmoms" in frame.arrays
+            and np.asarray(frame.arrays["spin"]).dtype == np.float64
+            and np.asarray(frame.arrays["initial_magmoms"]).dtype == np.float64
+            and np.array_equal(frame.arrays["spin"], state.spin)
+            and np.array_equal(frame.arrays["initial_magmoms"], state.spin)
+        )
+        labels_float64 = (
+            labels.mforce is None or np.asarray(frame.arrays["mforce"]).dtype == np.float64
+        ) and (
+            labels.force_mag is None or np.asarray(frame.arrays["force_mag"]).dtype == np.float64
+        )
+        if not copy and spin_synced and labels_float64:
+            return frame
+        atoms = frame.copy()
+        if state.spin is not None:
+            set_initial_magmoms_safe(atoms, state.spin)
+        if labels.mforce is not None:
+            atoms.arrays.pop("mforce", None)
+            atoms.set_array("mforce", np.array(labels.mforce, dtype=np.float64, copy=True))
+        if labels.force_mag is not None:
+            atoms.arrays.pop("force_mag", None)
+            atoms.set_array("force_mag", np.array(labels.force_mag, dtype=np.float64, copy=True))
+        return atoms
+
+    atomic_props = getattr(frame, "atomic_properties", None)
+    if atomic_props is None:
+        raise TypeError(f"Incompatible frame type: {type(frame).__name__}")
+    additional = _frame_info(frame)
+
+    positions = np.asarray(atomic_props["pos"], dtype=np.float64).reshape(-1, 3)
+    if "numbers" in atomic_props:
+        numbers = np.asarray(atomic_props["numbers"], dtype=int).reshape(-1)
+    else:
+        numbers = np.asarray(frame.numbers, dtype=int).reshape(-1)
+    raw_cell = getattr(frame, "cell", None)
+    if raw_cell is None:
+        raw_cell = frame.lattice
+    cell = np.asarray(getattr(raw_cell, "array", raw_cell), dtype=np.float64).reshape(3, 3)
+    pbc = tuple(bool(flag) for flag in structure_pbc_flags(frame))
+
+    atoms = Atoms(
+        numbers=numbers,
+        positions=positions,
+        cell=cell,
+        pbc=pbc,
+    )
+
+    state = extract_magnetic_state(frame)
+    if state.spin is not None:
+        set_initial_magmoms_safe(atoms, state.spin)
+    elif "initial_magmoms" in atomic_props:
+        raw_mag = np.asarray(atomic_props["initial_magmoms"])
+        if (
+            raw_mag.shape == (len(atoms),)
+            and np.issubdtype(raw_mag.dtype, np.number)
+            and np.isfinite(raw_mag).all()
+        ):
+            set_initial_magmoms_safe(atoms, np.asarray(raw_mag, dtype=np.float64))
+
+    labels = extract_magnetic_labels(frame)
+    if labels.mforce is not None:
+        atoms.set_array("mforce", np.array(labels.mforce, dtype=np.float64, copy=True))
+    if labels.force_mag is not None:
+        atoms.set_array("force_mag", np.array(labels.force_mag, dtype=np.float64, copy=True))
+
+    handled_arrays = {
+        "pos",
+        "positions",
+        "numbers",
+        "species",
+        "species_id",
+        "spin",
+        "initial_magmoms",
+        "mforce",
+        "force_mag",
+    }
+    for key, value in atomic_props.items():
+        if key in handled_arrays or value is None:
+            continue
+        arr = np.asarray(value)
+        if arr.ndim == 0 or arr.shape[0] != len(atoms):
+            continue
+        copied_arr = (
+            np.array(arr, dtype=np.float64, copy=True)
+            if arr.dtype.kind == "f"
+            else np.array(arr, copy=True)
+        )
+        if key == "initial_charges" and copied_arr.ndim == 1:
+            atoms.set_initial_charges(copied_arr)
+        else:
+            atoms.set_array(key, copied_arr)
+
+    for key, value in additional.items():
+        if key in {"pbc", "type_map"}:
+            continue
+        if key in {"virial", "stress"} and value is not None:
+            try:
+                atoms.info[key] = np.array(value, dtype=np.float64, copy=True)
+            except (TypeError, ValueError):
+                atoms.info[key] = deepcopy(value)
+        elif (
+            key in {"energy", "energy_original"}
+            and isinstance(value, (int, float, np.number))
+            and not isinstance(value, (bool, np.bool_))
+        ):
+            atoms.info[key] = float(np.float64(value))
+        elif isinstance(value, np.ndarray):
+            atoms.info[key] = value.copy()
+        elif isinstance(value, (dict, list, set)):
+            atoms.info[key] = deepcopy(value)
+        else:
+            atoms.info[key] = value
+
+    return atoms
 
 
 def existing_moments(atoms: Atoms) -> np.ndarray | None:
@@ -373,6 +676,8 @@ def set_initial_magmoms_safe(
 
 def prepare_magnetic_extxyz_export(atoms: Atoms) -> Atoms:
     """Return an EXTXYZ view using canonical ``spin`` without ASE aliases."""
+    from NepTrainKit.core.structure import sanitize_ase_atoms_info
+
     arrays = getattr(atoms, "arrays", {}) or {}
     spin = existing_moments(atoms) if "spin" in arrays else None
     if spin is None and "initial_magmoms" in arrays:
@@ -381,6 +686,7 @@ def prepare_magnetic_extxyz_export(atoms: Atoms) -> Atoms:
             spin = legacy
     exported = atoms.copy()
     exported.info.pop("_response_manifest_record", None)
+    sanitize_ase_atoms_info(exported)
     # Tangents are derived from grouped spin(coordinate) curves.  Keeping a
     # stale per-frame tangent would turn a preprocessing quantity into an
     # apparent DFT label, so production exports always remove it.

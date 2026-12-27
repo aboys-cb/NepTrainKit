@@ -379,59 +379,7 @@ class SuperCellCard(MakeDataCard):
         data["params"] = params_to_dict(self.get_params())
         return data
 
-    @staticmethod
-    def _migrate_behavior(behavior_type: int) -> tuple[str, str]:
-        behavior = int(behavior_type)
-        return (
-            "enumerate" if behavior == 1 else "single",
-            "at_least" if behavior == 2 else "at_most",
-        )
-
     def from_dict(self, data_dict):
         """Restore current parameters and migrate legacy behavior/radio fields."""
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        if raw_params:
-            legacy_output, legacy_policy = self._migrate_behavior(
-                raw_params.get("behavior_type", 0)
-            )
-            params = SuperCellParams(
-                mode=raw_params.get("mode", "scale"),
-                output_mode=raw_params.get("output_mode", legacy_output),
-                target_policy=raw_params.get("target_policy", legacy_policy),
-                super_scale=tuple(raw_params.get("super_scale", [3, 3, 3])),
-                target_cell=tuple(raw_params.get("target_cell", [20.0, 20.0, 20.0])),
-                max_atoms=raw_params.get("max_atoms", 100),
-                fixed_axis_flags=tuple(raw_params.get("fixed_axis_flags", [False, False, False])),
-                fixed_axis_scale=tuple(raw_params.get("fixed_axis_scale", [1, 1, 1])),
-            )
-        else:
-            legacy_output, legacy_policy = self._migrate_behavior(
-                data_dict.get("super_cell_type", data_dict.get("behavior_type", 0))
-            )
-            mode = data_dict.get("mode")
-            if mode not in {"scale", "cell", "max_atoms"}:
-                if data_dict.get("super_cell_radio_button", False):
-                    mode = "cell"
-                elif data_dict.get("max_atoms_radio_button", False):
-                    mode = "max_atoms"
-                else:
-                    mode = "scale"
-            raw_max_atoms = data_dict.get("max_atoms_condition", [100])
-            max_atoms = raw_max_atoms[0] if isinstance(raw_max_atoms, (list, tuple)) else raw_max_atoms
-            params = SuperCellParams(
-                mode=mode,
-                output_mode=data_dict.get("output_mode", legacy_output),
-                target_policy=data_dict.get("target_policy", legacy_policy),
-                super_scale=tuple(data_dict.get("super_scale_condition", data_dict.get("super_scale", [3, 3, 3]))),
-                target_cell=tuple(
-                    data_dict.get(
-                        "super_cell_condition",
-                        data_dict.get("target_cell", [20.0, 20.0, 20.0]),
-                    )
-                ),
-                max_atoms=data_dict.get("max_atoms", max_atoms),
-                fixed_axis_flags=tuple(data_dict.get("fixed_axis_flags", [False, False, False])),
-                fixed_axis_scale=tuple(data_dict.get("fixed_axis_scale", [1, 1, 1])),
-            )
-        self.set_params(params)
+        self.restore_params_from_dict(SuperCellParams, data_dict)

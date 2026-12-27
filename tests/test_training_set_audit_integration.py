@@ -113,6 +113,7 @@ def test_audit_restarts_when_data_changes_during_analysis(monkeypatch):
     current = object()
     jobs[1]["on_finished"](current)
     window.training_set_audit_interface.set_result.assert_called_once_with(current)
+    window._show_training_set_audit_surface.assert_called_once_with()
     assert window._audited_result_signature == window._training_set_audit_signature(data)
 
 
@@ -231,6 +232,7 @@ class TestTrainingSetAuditIntegration(unittest.TestCase):
         widget.export_selected_action = object()
         widget.export_removed_action = object()
         widget.export_current_action = object()
+        widget.export_descriptor_action = object()
 
         ShowNepWidget.showEvent(widget, None)
         self.assertEqual(
@@ -240,14 +242,32 @@ class TestTrainingSetAuditIntegration(unittest.TestCase):
                 widget.export_selected_action,
                 widget.export_removed_action,
                 widget.export_current_action,
+                widget.export_descriptor_action,
             ],
         )
 
         ShowNepWidget.showEvent(widget, None)
-        self.assertEqual(len(save_menu.actions), 4)
+        self.assertEqual(len(save_menu.actions), 5)
 
         ShowNepWidget.hideEvent(widget, None)
         self.assertEqual(save_menu.actions, [])
+
+    def test_toolbar_selection_and_fallback(self):
+        toolbar = NepDisplayGraphicsToolBar()
+        self.assertNotIn("filter", toolbar._actions)
+        self.assertNotIn("export_frames", toolbar._actions)
+        self.assertNotIn("export_descriptor", toolbar._actions)
+        toolbar.set_frame_scope(True, 0)
+        self.assertFalse(toolbar._actions["delete"].isEnabled())
+        toolbar.set_frame_scope(True, 3)
+        self.assertTrue(toolbar._actions["delete"].isEnabled())
+        self.assertIn("3", toolbar._actions["delete"].toolTip())
+        toolbar.set_plot_available(False)
+        toolbar.set_frame_scope(True, 3)
+        toolbar.set_reference_only(False)
+        for key in ("delete", "lasso", "pan", "range", "reset", "find_max_error", "revoke"):
+            self.assertFalse(toolbar._actions[key].isEnabled())
+        self.assertTrue(toolbar._actions["undo_selection"].isEnabled())
 
     def test_result_toolbar_exposes_training_set_check_instead_of_summary(self):
         toolbar = NepDisplayGraphicsToolBar()
@@ -388,7 +408,7 @@ class TestTrainingSetAuditIntegration(unittest.TestCase):
         )
         window.training_set_audit_interface.set_result.assert_called_once_with(audit_result)
         window.training_set_audit_interface.show_distribution_explorer.assert_not_called()
-        self.assertEqual(window.switchTo.call_count, 2)
+        self.assertEqual(window.switchTo.call_count, 1)
         window.switchTo.assert_called_with(
             window.training_set_audit_interface
         )
@@ -930,6 +950,146 @@ class TestTrainingSetAuditIntegration(unittest.TestCase):
         run_mock.assert_called_once()
         self.assertIs(window._make_dataset_handoff_thread, replacement_thread)
         self.assertIsNotNone(window._make_dataset_handoff_token)
+
+    def test_start_phase_analysis_checks_chemical_sro_completion_on_multi_element_dataset(self):
+        from NepTrainKit.core.audit.result import ChemicalSroInventory
+
+        window = main_module.NepTrainKitMainWindow.__new__(main_module.NepTrainKitMainWindow)
+        structure = SimpleNamespace(
+            data=SimpleNamespace(version=1),
+            now_indices=np.array([0, 1], dtype=int),
+            geometry_snapshot=MagicMock(return_value="geometry"),
+        )
+        data = SimpleNamespace(structure=structure)
+        phase = PhaseInventory(
+            schema_version="phase-inventory-v2",
+            method_id="adaptive-cna-ordering-v1",
+            reference_bank_id="aflow-l12-laves-v1",
+            analysis_strategy="all-structures-v1",
+            source_structure_count=2,
+            analyzed_structure_count=2,
+            analyzed_atom_count=32,
+            composition_points=(),
+        )
+        magnetic = MagneticInventory(
+            schema_version="magnetic-inventory-v3",
+            method_id="spin-order-layer-afm-v3",
+            analysis_strategy="all-spin-structures-v1",
+            source_structure_count=2,
+            analyzed_structure_count=0,
+            missing_spin_count=2,
+            composition_points=(),
+        )
+        chem_sro = ChemicalSroInventory(
+            schema_version="chemical-sro-inventory-v1",
+            method_id="warren-cowley-shell-sro-v1",
+            analysis_strategy="all-multi-element-structures-v1",
+            source_structure_count=2,
+            analyzed_structure_count=2,
+            skipped_single_element_count=0,
+            composition_points=(),
+        )
+        # Multi-element dataset with phase + magnetic ready, but chemical_sro still missing -> must run!
+        result_missing_sro = AuditResult(
+            dataset_id="fe_ni.xyz",
+            generated_at="now",
+            inputs={"structure_count": 2},
+            scope=AuditScope(AuditScopeKind.ACTIVE, (0, 1), 2),
+            inventory=DatasetInventory(2, ("Fe", "Ni"), ()),
+            phase_inventory=phase,
+            magnetic_inventory=magnetic,
+            chemical_sro_inventory=None,
+        )
+        window.show_nep_interface = SimpleNamespace(nep_result_data=data, set_phase_inventory=MagicMock())
+        window.training_set_audit_interface = SimpleNamespace(
+            start_phase_analysis=MagicMock(),
+            finish_phase_analysis=MagicMock(),
+            fail_phase_analysis=MagicMock(),
+            phaseAnalysisProgressSignal=SimpleNamespace(emit=MagicMock()),
+        )
+        window._audited_result_data = data
+        window._audited_result = result_missing_sro
+        window._training_set_phase_thread = None
+        window._training_set_phase_result = None
+        window._training_set_phase_token = None
+        window._audited_result_signature = (
+            main_module.NepTrainKitMainWindow._training_set_audit_signature(window, data)
+        )
+
+        with patch.object(main_module, "run_in_thread", return_value="phase-thread") as run_mock:
+            main_module.NepTrainKitMainWindow._start_training_set_phase_analysis(
+                window, data, result_missing_sro
+            )
+        run_mock.assert_called_once()
+
+        # Once chemical_sro_inventory is present too -> should short-circuit without spawning a thread.
+        result_complete = replace(result_missing_sro, chemical_sro_inventory=chem_sro)
+        window._audited_result = result_complete
+        window._training_set_phase_thread = None
+        with patch.object(main_module, "run_in_thread", return_value="phase-thread") as run_mock:
+            main_module.NepTrainKitMainWindow._start_training_set_phase_analysis(
+                window, data, result_complete
+            )
+        run_mock.assert_not_called()
+
+    def test_audit_topic_send_to_make_dataset_handoff_and_no_ai_dialog(self):
+        audit_result = AuditResult(
+            dataset_id="train.xyz",
+            generated_at="now",
+            inputs={"structure_count": 2},
+            scope=AuditScope(AuditScopeKind.ACTIVE, (0, 1), 2),
+            inventory=DatasetInventory(2, ("Fe", "Ni"), ()),
+            overview_metrics={"structures": 2},
+        )
+        window = main_module.NepTrainKitMainWindow.__new__(main_module.NepTrainKitMainWindow)
+        window._audited_result = audit_result
+        window.training_set_audit_interface = main_module.TrainingSetAuditWidget()
+        window._audit_window_owner = QWidget()
+        window.training_set_audit_host = TrainingSetAuditHost()
+        window.training_set_audit_window = TrainingSetAuditWindow(window._audit_window_owner)
+        window.handle_training_set_audit_selection = MagicMock()
+        window.handle_training_set_audit_send_to_make_dataset = MagicMock()
+        window.open_training_set_audit = MagicMock()
+        window.open_dataset_for_training_set_audit = MagicMock()
+        window._request_training_set_structure_evidence = MagicMock()
+        main_module.NepTrainKitMainWindow._connect_training_set_audit_signals(window)
+
+        # 1. AI prompt-pack dialog/button and signal wiring are completely removed
+        window.training_set_audit_interface.set_result(audit_result)
+        self.assertFalse(hasattr(window.training_set_audit_interface, "ai_prompt_pack_button"))
+        self.assertFalse(hasattr(window.training_set_audit_interface, "create_ai_prompt_pack_dialog"))
+        self.assertFalse(hasattr(window.training_set_audit_interface, "workflowImportRequested"))
+
+        # 2. Topic -> Make Dataset signal reaches MainWindow handler
+        window.training_set_audit_interface.sendToMakeDatasetSignal.emit([0, 1], "High force tail")
+        window.handle_training_set_audit_send_to_make_dataset.assert_called_once_with(
+            [0, 1], "High force tail"
+        )
+
+        # 3. MainWindow.handle_training_set_audit_send_to_make_dataset converts indices to structures
+        s0 = Atoms("Fe", positions=[[0, 0, 0]])
+        s1 = Atoms("Ni", positions=[[1, 0, 0]])
+        shared_data = SimpleNamespace(
+            structure=SimpleNamespace(
+                all_data=[s0, s1],
+                data=SimpleNamespace(version=1),
+                now_indices=np.array([0, 1], dtype=int),
+            )
+        )
+        window2 = main_module.NepTrainKitMainWindow.__new__(main_module.NepTrainKitMainWindow)
+        window2.tr = lambda s: s
+        window2._audited_result_data = shared_data
+        window2._audited_result_signature = (
+            main_module.NepTrainKitMainWindow._training_set_audit_signature(window2, shared_data)
+        )
+        window2.show_nep_interface = SimpleNamespace(nep_result_data=shared_data)
+        window2.open_seed_structures_in_make_dataset = MagicMock()
+        main_module.NepTrainKitMainWindow.handle_training_set_audit_send_to_make_dataset(
+            window2, [1, 0, 1], "High force tail"
+        )
+        window2.open_seed_structures_in_make_dataset.assert_called_once_with(
+            [s0, s1], title="High force tail"
+        )
 
     def test_shipped_chinese_catalog_translates_audit_integration_contexts(self):
         catalog = (

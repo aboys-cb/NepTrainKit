@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: NepTrainKit \n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-15 16:17+0800\n"
+"POT-Creation-Date: 2026-12-25 09:59+0800\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: NepTrainKit documentation team\n"
 "Language: en\n"
@@ -19,100 +19,103 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Generated-By: Babel 2.18.0\n"
 
-#: ../../source/index.rst:104
+#: ../../source/index.rst:107
 msgid "快速开始"
 msgstr "Quick start"
 
-#: ../../source/index.rst:104
+#: ../../source/index.rst:107
 msgid "开始使用"
 msgstr "Getting started"
 
-#: ../../source/index.rst:111
+#: ../../source/index.rst:114
 msgid "工作流总览"
 msgstr "Workflow overview"
 
-#: ../../source/index.rst:111
+#: ../../source/index.rst:114
 msgid "端到端工作流"
 msgstr "End-to-end workflows"
 
-#: ../../source/index.rst:118
+#: ../../source/index.rst:121
 msgid "功能总览"
 msgstr "Feature overview"
 
-#: ../../source/index.rst:118
+#: ../../source/index.rst:121
 msgid "NEP 数据集查看（NEP Dataset Display）"
 msgstr "NEP Dataset Display"
 
-#: ../../source/index.rst:118
+#: ../../source/index.rst:121
 msgid "训练集评估（Training Set Audit）"
 msgstr "Training Set Audit"
 
-#: ../../source/index.rst:118
+#: ../../source/index.rst:121
 msgid "构建数据集（Make Dataset）"
 msgstr "Make Dataset"
 
-#: ../../source/index.rst:118
-msgid "数据管理（Data Management）"
-msgstr "Data management (Data Management)"
+#: ../../source/index.rst:121
+msgid "模型验证（Model Validation）"
+msgstr "Model Validation"
 
-#: ../../source/index.rst:118
+#: ../../source/index.rst:121
+msgid "项目与数据管理（Projects）"
+msgstr "Projects & Data Management"
+
+#: ../../source/index.rst:121
 msgid "设置（Settings）"
 msgstr "Settings"
 
-#: ../../source/index.rst:118
+#: ../../source/index.rst:121
 msgid "功能指南"
 msgstr "Feature guide"
 
-#: ../../source/index.rst:130
+#: ../../source/index.rst:134
 msgid "示例总览"
 msgstr "Examples overview"
 
-#: ../../source/index.rst:130
+#: ../../source/index.rst:134
 msgid "单步操作示例"
 msgstr "Single-task examples"
 
-#: ../../source/index.rst:137
+#: ../../source/index.rst:141
 msgid "参考资料总览"
 msgstr "Reference overview"
 
-#: ../../source/index.rst:137
+#: ../../source/index.rst:141
 msgid "支持格式"
 msgstr "Supported formats"
 
-#: ../../source/index.rst:137
-#
+#: ../../source/index.rst:141
 msgid "引用 NepTrainKit"
 msgstr "Cite NepTrainKit"
 
-#: ../../source/index.rst:137
+#: ../../source/index.rst:141
 msgid "参考资料"
 msgstr "Reference"
 
-#: ../../source/index.rst:146
+#: ../../source/index.rst:150
 msgid "开发者文档总览"
 msgstr "Developer documentation overview"
 
-#: ../../source/index.rst:146
+#: ../../source/index.rst:150
 msgid "自定义卡片开发"
 msgstr "Custom card development"
 
-#: ../../source/index.rst:146
+#: ../../source/index.rst:150
 msgid "卡片文档编写规范"
 msgstr "Card documentation guidelines"
 
-#: ../../source/index.rst:146
+#: ../../source/index.rst:150
 msgid "Python API"
 msgstr "Python API"
 
-#: ../../source/index.rst:146
+#: ../../source/index.rst:150
 msgid "开发者"
 msgstr "Developer"
 
-#: ../../source/index.rst:2 86d8be5649884da08e48ba0dc39c6b50
+#: ../../source/index.rst:2 4e9b558c5ae640bd8460afce26bc5da2
 msgid "NepTrainKit 文档"
 msgstr "NepTrainKit documentation"
 
-#: ../../source/index.rst:4 59dc38284e7345cf86cf65269800aaf7
+#: ../../source/index.rst:4 b904bfff6b1a43d38c4250de6947ca73
 msgid ""
 "NepTrainKit 用于准备、检查和可视化 NEP 训练数据。它负责生成候选结构、检查异常样本、 筛选代表结构和回看训练结果；DFT 标注与 "
 "GPUMD 训练仍在对应软件中完成。"
@@ -123,11 +126,11 @@ msgstr ""
 "labeling and GPUMD training are still carried out in the corresponding "
 "software."
 
-#: ../../source/index.rst:8 2bdf9934eb274476bfd1990f7bb23ca3
+#: ../../source/index.rst:8 7c4e6721e91c4a4eac64931b8138d702
 msgid "从哪里开始"
 msgstr "Where to start"
 
-#: ../../source/index.rst:10 3319642b108f4f11b6cf316c272ac78d
+#: ../../source/index.rst:10 5da41e6974e2423599d57c9a00e5f8c1
 msgid "先按你现在遇到的问题选择入口。第一次使用才需要从“快速开始”按顺序阅读；已经打开软件、 只是看不懂某个页面或参数时，直接进入“功能指南”。"
 msgstr ""
 "Choose an entry point based on what you are trying to do. Only first-time"
@@ -135,164 +138,179 @@ msgstr ""
 " is already open and you need to look up a page or parameter, go straight"
 " to the Feature Guide."
 
-#: ../../source/index.rst:16 6fb19261d94045498b0afcfd4435cfeb
+#: ../../source/index.rst:16 d38c21030de643e9b7a81022f8037539
 msgid "第一次安装和使用"
 msgstr "Install and use NepTrainKit for the first time"
 
-#: ../../source/index.rst:20 9d2bdbbfd34f4fad9175a1171208308e
+#: ../../source/index.rst:20 624eeee00e874856be9e08a227f6231d
 msgid "从安装、启动、生成第一批候选结构，一直走到清洗前的检查。"
 msgstr ""
 "Go from installation and launch to generating your first candidate "
 "structures and checking them before cleaning."
 
-#: ../../source/index.rst:22 213d7568a2bf43f4acec5519561db2ad
+#: ../../source/index.rst:22 f8688b7944a84d93aa227be7851be028
 msgid "软件里的某个功能不会用"
 msgstr "I need help with a feature"
 
-#: ../../source/index.rst:26 0f151ca84b954f2fa75c9630b03fb65f
+#: ../../source/index.rst:26 46e08014e9644df98ba886c036d893d1
 msgid "按桌面软件页面顺序查按钮、参数、默认行为和输出。"
 msgstr ""
 "Look up buttons, parameters, default behavior, and outputs in the same "
 "order as the desktop interface."
 
-#: ../../source/index.rst:28 da380248446f481ebb7ce62aca32d090
+#: ../../source/index.rst:28 e13492b8bdef4d3290eaada142e5724c
 msgid "我已经有候选结构"
 msgstr "I already have candidate structures"
 
-#: ../../source/index.rst:32 81371cd825dc44c782c069774185bba8
+#: ../../source/index.rst:32 525e026c61f044ee834a74ac29b85ca8
 msgid "在 ``NEP 数据集查看`` 中检查异常，再做代表性采样并送去 DFT。"
 msgstr ""
 "Inspect them in ``NEP Dataset Display``, select representative samples, "
 "and send those samples to DFT."
 
-#: ../../source/index.rst:34 d07c007d1ec7419b93141d215f3568f1
+#: ../../source/index.rst:34 424c4da6108942c2a673cebe8d2ed5f7
 msgid "我想复盘训练结果"
 msgstr "I want to review training results"
 
-#: ../../source/index.rst:38 a324d340e6904c54b97009e41a3bb89d
+#: ../../source/index.rst:38 09cd27e5777e484d8e561fb09637b043
 msgid "从误差和异常结构追到数据缺口，组织下一轮补数据。"
 msgstr ""
 "Trace errors and anomalous structures back to gaps in the dataset, then "
 "plan the next round of data generation."
 
-#: ../../source/index.rst:40 c02ddf4622e741178c7aa5ba09191a9f
+#: ../../source/index.rst:40 24c0f339a3344e5397fd6ce540439277
 msgid "软件报错或没有输出"
 msgstr "The application reports an error or produces no output"
 
-#: ../../source/index.rst:44 b81d4b68aac0495eb8d6b90329af1414
+#: ../../source/index.rst:44 6685ff77ee334b428f226c7fd0f218f6
 msgid "按“导入失败、卡片无输出、CUDA 不可用”等症状直接排查。"
 msgstr ""
 "Troubleshoot directly by symptom, such as an import failure, an empty "
 "card output, or unavailable CUDA."
 
-#: ../../source/index.rst:46 e3f03ae84ff94098b49370d8a519878f
+#: ../../source/index.rst:46 a1b4b907e38d475c8128a3500a61175a
 msgid "看不懂术语或字段"
 msgstr "I do not understand a term or field"
 
-#: ../../source/index.rst:50 155b6e6d52014ae9bf08e959a58ff891
+#: ../../source/index.rst:50 55d62492cc264bfc94a17696ccc8c221
 msgid "集中查询 ``Config_type``、FPS、GSFE、virial 和 ``spin:R:3``。"
 msgstr "Look up ``Config_type``, FPS, GSFE, virial, and ``spin:R:3`` in one place."
 
-#: ../../source/index.rst:53 42ac49a07a1b45b381ce793d59ca2bce
+#: ../../source/index.rst:53 6865d3dc1f224e8db883ae4c4db84dfd
 msgid "按软件页面查功能"
 msgstr "Find features by application page"
 
-#: ../../source/index.rst:55 f60434fb8a3147d0b6bf7172c96e1e00
+#: ../../source/index.rst:55 a19544bec51b4e2e895d9f5e10dffc5c
 msgid "下面的顺序与 NepTrainKit 左侧导航一致。进入功能页后，左侧目录会继续按该页面的界面顺序展开。"
 msgstr ""
 "The order below matches NepTrainKit's left-hand navigation. After you "
 "open a feature page, its local table of contents continues in the order "
 "of the interface."
 
-#: ../../source/index.rst:61 a92dd3a483484e41808786d35b80ed5e
+#: ../../source/index.rst:61 ba767ac334aa422f9a7357b87a4a9fb2
 msgid "软件页面"
 msgstr "Application page"
 
-#: ../../source/index.rst:62 83409c52369c4810871d651ee6a6d7a8
+#: ../../source/index.rst:62 282c8aca04a4411f940e1e35c4880539
 msgid "什么时候查"
 msgstr "When to use it"
 
-#: ../../source/index.rst:63 c9b2c799be4a41e5a8c951e0f868a425
+#: ../../source/index.rst:63 28b3cae86c4f4a68b49200d9cc15ecbf
 msgid "直接进入"
 msgstr "Open"
 
-#: ../../source/index.rst:64 8be4e86cafd44fb08cf4c9a24e88e84b
+#: ../../source/index.rst:64 06779d439c1c4122938b822f015e3635
 msgid "``NEP 数据集查看``"
 msgstr "``NEP Dataset Display``"
 
-#: ../../source/index.rst:65 c3cbb150bdcb4eb0b9a9b202b469ded8
+#: ../../source/index.rst:65 d2c3e5d4c3ec4efb92e3371b58aebcbc
 msgid "不会打开数据、看图、筛结构、改数据或导出"
 msgstr ""
 "You cannot open data, inspect plots, filter structures, edit data, or "
 "export results"
 
-#: ../../source/index.rst:66 0055f2fde794447bb4c540a2f8eca12e
+#: ../../source/index.rst:66 23f6c0f5240c4cd8bf91551757b80fa9
 msgid ":doc:`module/NEP-dataset-display`"
 msgstr ":doc:`module/NEP-dataset-display`"
 
-#: ../../source/index.rst:67 ae79638f92154d3991e50dd16152f5a1
+#: ../../source/index.rst:67 e0e9052fdf904b1c9624769f465d3af7
 msgid "``训练集评估``"
 msgstr "``Training Set Audit``"
 
-#: ../../source/index.rst:68 6b473f3bf1bd4919b3bb62fa4708a23f
+#: ../../source/index.rst:68 019baaca34304b05b281e7dbe941eddb
 msgid "不清楚训练数据覆盖、质量、结构相或磁类型"
 msgstr ""
 "You need to assess training-data coverage, quality, phases, or magnetic "
 "types"
 
-#: ../../source/index.rst:69 e87849e93cbd47ee937f97a62f6dab82
+#: ../../source/index.rst:69 9a55631ed3ba45da992868e509629dfb
 msgid ":doc:`module/training-set-assessment`"
 msgstr ":doc:`module/training-set-assessment`"
 
-#: ../../source/index.rst:70 ae79638f92154d3991e50dd16152f5a1
+#: ../../source/index.rst:70 e0e9052fdf904b1c9624769f465d3af7
 msgid "``构建数据集``"
 msgstr "``Make Dataset``"
 
-#: ../../source/index.rst:71 7a5a3b97f86d4de79c8239bb58ff3998
+#: ../../source/index.rst:71 b884a069de3045b8926c570cc1046b3c
 msgid "不知道选哪张卡、参数怎么填或卡片如何串联"
 msgstr ""
 "You do not know which card to choose, how to fill in its parameters, or "
 "how to chain cards"
 
-#: ../../source/index.rst:72 4a0853f618c744c6a0d19a7088818503
+#: ../../source/index.rst:72 8f4d910aac934c9fb5fe1afca12d3175
 msgid ":doc:`module/make-dataset`"
 msgstr ":doc:`module/make-dataset`"
 
-#: ../../source/index.rst:73 ae79638f92154d3991e50dd16152f5a1
-msgid "``数据管理``"
-msgstr "``Data Management``"
+#: ../../source/index.rst:73 e0e9052fdf904b1c9624769f465d3af7
+msgid "``模型验证``"
+msgstr "``Model Validation``"
 
-#: ../../source/index.rst:74 075cd0d2ac3048a792819fb67b5fefeb
-msgid "不清楚项目、模型版本和结果路径如何管理"
-msgstr "You need to organize projects, model versions, and result paths"
+#: ../../source/index.rst:74 90c6eed159bc4050a8ea130fa7bfa1d5
+msgid "想把多版 ``nep.txt`` 放在同一批基准上比精度、EOS 或物理响应"
+msgstr ""
+"You want to compare multiple ``nep.txt`` models on the same accuracy, "
+"EOS, or response benchmarks"
 
-#: ../../source/index.rst:75 a1abab85d04347a3a11154fe652e3de6
+#: ../../source/index.rst:75 8f4d910aac934c9fb5fe1afca12d3175
+#, fuzzy
+msgid ":doc:`module/model-validation`"
+msgstr ":doc:`module/settings`"
+
+#: ../../source/index.rst:76 e0e9052fdf904b1c9624769f465d3af7
+msgid "``项目与数据管理``"
+msgstr "``Projects``"
+
+#: ../../source/index.rst:77 f2dde163a172442aacd836540a9a48d6
+msgid "不清楚项目、模型版本和结果路径如何记录与整理"
+msgstr "You want to keep track of projects, model versions, and result paths"
+
+#: ../../source/index.rst:78 8f4d910aac934c9fb5fe1afca12d3175
 msgid ":doc:`module/data-management`"
 msgstr ":doc:`module/data-management`"
 
-#: ../../source/index.rst:76 ae79638f92154d3991e50dd16152f5a1
+#: ../../source/index.rst:79 e0e9052fdf904b1c9624769f465d3af7
 msgid "``设置``"
 msgstr "``Settings``"
 
-#: ../../source/index.rst:77 6543d236e7864fb09d3ead8c9978b099
-msgid "需要调整 NEP 后端、绘图、结构显示或更新行为"
+#: ../../source/index.rst:80 89a0c133c7534c9c91ac1171de7965d7
+msgid "需要调整 NEP 后端、软件 OpenGL、结构显示或更新行为"
 msgstr ""
-"You need to adjust the NEP backend, plotting, structure display, or "
-"update behavior"
+"You need to adjust the NEP backend, software OpenGL, structure display, "
+"or updates"
 
-#: ../../source/index.rst:78 708a82051aa84ba9bfca07156dac7b99
+#: ../../source/index.rst:81 8f4d910aac934c9fb5fe1afca12d3175
 msgid ":doc:`module/settings`"
 msgstr ":doc:`module/settings`"
 
-#: ../../source/index.rst:81 7fea3bec66b249fcb0f07b9708b976f0
+#: ../../source/index.rst:84 2073036d10aa4526b49192611a6bfe3e
 msgid "理解完整数据流"
 msgstr "Understand the complete data flow"
 
-#: ../../source/index.rst:83 c81dc53cd9a84af69f8f9604faa6e4a3
+#: ../../source/index.rst:86 6503989ba91148e68aacb2e650cec6ed
 msgid "NepTrainKit 在训练流程中的位置是："
 msgstr "NepTrainKit fits into the training workflow as follows:"
 
-#: ../../source/index.rst:85 4acb42a484374997a5256d91374f4b19
+#: ../../source/index.rst:88 ee27e4786e34408e8f1cc2461c7e4cbd
 msgid ""
 "构建数据集：生成候选结构\n"
 "→ NEP 数据集查看：检查并清洗异常结构\n"
@@ -308,7 +326,7 @@ msgstr ""
 "→ GPUMD: train the NEP model\n"
 "→ NEP Dataset Display: review errors and start the next iteration"
 
-#: ../../source/index.rst:94 0bea7bb64ac540dba4869190bcafe2a1
+#: ../../source/index.rst:97 770c64c6c1484f5bbd5aea4d3e1bd8d6
 msgid ""
 "如果你是在完成一整段工作，而不是查询单个按钮，进入 :doc:`workflows/index`。 "
 "如果你已经知道具体目标，例如能量平移、最大误差筛选或 DFT-D3 修正，进入 :doc:`example/index`。"
@@ -318,15 +336,18 @@ msgstr ""
 "objective, such as shifting energies, selecting the largest-error "
 "structures, or applying a DFT-D3 correction, open :doc:`example/index`."
 
-#: ../../source/index.rst:99 e36518d6d77c453c91f1d3e73494c114
+#: ../../source/index.rst:102 2077117cb6904a0eb19f2ad2d1770cd5
 msgid "安装与引用"
 msgstr "Installation and citation"
 
-#: ../../source/index.rst:101 ee51da5cf3564fabb2f3c5bd1599f721
+#: ../../source/index.rst:104 68b369b53fc5486b9e301b5229b8b299
 msgid ""
 "安装、运行时后端检查和第一次操作见 :doc:`quickstart`。如果你的研究使用了 NepTrainKit， 请按 "
 ":doc:`reference/citation` 中的格式引用。"
-msgstr "See :doc:`quickstart` for installation, runtime backend checks, and a first run. If NepTrainKit contributes to your research, please cite it as described in :doc:`reference/citation`."
+msgstr ""
+"See :doc:`quickstart` for installation, runtime backend checks, and a "
+"first run. If NepTrainKit contributes to your research, please cite it as"
+" described in :doc:`reference/citation`."
 
 #~ msgid "工作流"
 #~ msgstr "Workflows"
@@ -447,3 +468,6 @@ msgstr "See :doc:`quickstart` for installation, runtime backend checks, and a fi
 #~ " and Zheyong Fan and Gang Tang "
 #~ "and Zhiyong Wang},\n"
 #~ "}"
+
+#~ msgid "数据管理（Data Management）"
+#~ msgstr "Data management (Data Management)"

@@ -12,6 +12,7 @@
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 
+#include "neptrainkit/native/parallel.hpp"
 #include "neptrainkit/native/periodic_neighbors.hpp"
 
 namespace py = pybind11;
@@ -159,27 +160,35 @@ py::tuple translational_order_evidence(
     constexpr double two_pi = 6.283185307179586476925286766559;
     {
         py::gil_scoped_release release;
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static)
-#endif
-        for (int wave = 0; wave < wave_count; ++wave) {
-            const auto& direction = directions[static_cast<std::size_t>(wave / maximum_harmonic)];
-            const int harmonic = wave % maximum_harmonic + 1;
-            double real = 0.0;
-            double imaginary = 0.0;
-            for (const auto& value : fractional) {
-                const double phase = two_pi * harmonic * (
-                    direction[0] * value[0] +
-                    direction[1] * value[1] +
-                    direction[2] * value[2]
-                );
-                real += std::cos(phase);
-                imaginary += std::sin(phase);
-            }
-            const double denominator = static_cast<double>(atom_count) * atom_count;
-            intensities[static_cast<std::size_t>(wave)] =
-                (real * real + imaginary * imaginary) / denominator;
-        }
+        const std::size_t min_chunk = std::max<std::size_t>(
+            1, 4096 / std::max<std::size_t>(1, static_cast<std::size_t>(atom_count))
+        );
+        neptrainkit::native::parallel_for_chunks(
+            static_cast<std::size_t>(wave_count),
+            0,
+            [&](std::size_t begin_wave, std::size_t end_wave) {
+                for (std::size_t wave_idx = begin_wave; wave_idx < end_wave; ++wave_idx) {
+                    const int wave = static_cast<int>(wave_idx);
+                    const auto& direction = directions[static_cast<std::size_t>(wave / maximum_harmonic)];
+                    const int harmonic = wave % maximum_harmonic + 1;
+                    double real = 0.0;
+                    double imaginary = 0.0;
+                    for (const auto& value : fractional) {
+                        const double phase = two_pi * harmonic * (
+                            direction[0] * value[0] +
+                            direction[1] * value[1] +
+                            direction[2] * value[2]
+                        );
+                        real += std::cos(phase);
+                        imaginary += std::sin(phase);
+                    }
+                    const double denominator = static_cast<double>(atom_count) * atom_count;
+                    intensities[wave_idx] =
+                        (real * real + imaginary * imaginary) / denominator;
+                }
+            },
+            min_chunk
+        );
     }
     const double score = *std::max_element(intensities.begin(), intensities.end());
     const double random_limit = std::min(
@@ -412,65 +421,70 @@ py::tuple phase_features(
 
     {
         py::gil_scoped_release release;
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static)
-#endif
-        for (py::ssize_t atom = 0; atom < atom_count; ++atom) {
-            std::vector<Neighbor> neighbors;
-            neighbors.reserve(static_cast<std::size_t>(neighbor_count));
-            for (py::ssize_t slot = 0; slot < neighbor_count; ++slot) {
-                const py::ssize_t offset = atom * neighbor_count + slot;
-                if (!valid[offset]) continue;
-                const float x = vectors[offset * 3];
-                const float y = vectors[offset * 3 + 1];
-                const float z = vectors[offset * 3 + 2];
-                neighbors.push_back({x, y, z, std::sqrt(x * x + y * y + z * z), indices[offset]});
-            }
-            std::stable_sort(
-                neighbors.begin(), neighbors.end(),
-                neighbor_less
-            );
-            if (neighbors.empty()) continue;
-            const int scale_count = std::min(6, static_cast<int>(neighbors.size()));
-            float scale = 0.0f;
-            for (int index = 0; index < scale_count; ++index) scale += neighbors[index].distance;
-            scale /= scale_count;
+        neptrainkit::native::parallel_for_chunks(
+            static_cast<std::size_t>(atom_count),
+            0,
+            [&](std::size_t begin_atom, std::size_t end_atom) {
+                for (std::size_t atom_idx = begin_atom; atom_idx < end_atom; ++atom_idx) {
+                    const py::ssize_t atom = static_cast<py::ssize_t>(atom_idx);
+                    std::vector<Neighbor> neighbors;
+                    neighbors.reserve(static_cast<std::size_t>(neighbor_count));
+                    for (py::ssize_t slot = 0; slot < neighbor_count; ++slot) {
+                        const py::ssize_t offset = atom * neighbor_count + slot;
+                        if (!valid[offset]) continue;
+                        const float x = vectors[offset * 3];
+                        const float y = vectors[offset * 3 + 1];
+                        const float z = vectors[offset * 3 + 2];
+                        neighbors.push_back({x, y, z, std::sqrt(x * x + y * y + z * z), indices[offset]});
+                    }
+                    std::stable_sort(
+                        neighbors.begin(), neighbors.end(),
+                        neighbor_less
+                    );
+                    if (neighbors.empty()) continue;
+                    const int scale_count = std::min(6, static_cast<int>(neighbors.size()));
+                    float scale = 0.0f;
+                    for (int index = 0; index < scale_count; ++index) scale += neighbors[index].distance;
+                    scale /= scale_count;
 
-            std::vector<float> geometry_row;
-            geometry_row.reserve(static_cast<std::size_t>(geometry_width));
-            for (py::ssize_t slot = 0; slot < neighbor_count; ++slot) {
-                geometry_row.push_back(
-                    slot < static_cast<py::ssize_t>(neighbors.size())
-                        ? std::min(neighbors[slot].distance / scale, 3.0f)
-                        : 3.0f
-                );
-            }
-            for (py::ssize_t slot = 0; slot + 1 < neighbor_count; ++slot) {
-                if (slot + 1 < static_cast<py::ssize_t>(neighbors.size())) {
-                    geometry_row.push_back(std::log(
-                        std::max(neighbors[slot + 1].distance / scale, kEps) /
-                        std::max(neighbors[slot].distance / scale, kEps)
-                    ));
-                } else {
-                    geometry_row.push_back(0.0f);
+                    std::vector<float> geometry_row;
+                    geometry_row.reserve(static_cast<std::size_t>(geometry_width));
+                    for (py::ssize_t slot = 0; slot < neighbor_count; ++slot) {
+                        geometry_row.push_back(
+                            slot < static_cast<py::ssize_t>(neighbors.size())
+                                ? std::min(neighbors[slot].distance / scale, 3.0f)
+                                : 3.0f
+                        );
+                    }
+                    for (py::ssize_t slot = 0; slot + 1 < neighbor_count; ++slot) {
+                        if (slot + 1 < static_cast<py::ssize_t>(neighbors.size())) {
+                            geometry_row.push_back(std::log(
+                                std::max(neighbors[slot + 1].distance / scale, kEps) /
+                                std::max(neighbors[slot].distance / scale, kEps)
+                            ));
+                        } else {
+                            geometry_row.push_back(0.0f);
+                        }
+                    }
+                    append_bond_order(neighbors, geometry_row);
+                    append_topology(neighbors, scale, geometry_row);
+                    append_cosine_histogram(neighbors, geometry_row);
+                    std::copy(
+                        geometry_row.begin(), geometry_row.end(),
+                        geometry_output + atom * geometry_width
+                    );
+
+                    std::vector<float> chemistry_row;
+                    chemistry_row.reserve(chemistry_width);
+                    append_chemistry(neighbors, types[atom], types, scale, chemistry_row);
+                    std::copy(
+                        chemistry_row.begin(), chemistry_row.end(),
+                        chemistry_output + atom * chemistry_width
+                    );
                 }
-            }
-            append_bond_order(neighbors, geometry_row);
-            append_topology(neighbors, scale, geometry_row);
-            append_cosine_histogram(neighbors, geometry_row);
-            std::copy(
-                geometry_row.begin(), geometry_row.end(),
-                geometry_output + atom * geometry_width
-            );
-
-            std::vector<float> chemistry_row;
-            chemistry_row.reserve(chemistry_width);
-            append_chemistry(neighbors, types[atom], types, scale, chemistry_row);
-            std::copy(
-                chemistry_row.begin(), chemistry_row.end(),
-                chemistry_output + atom * chemistry_width
-            );
-        }
+            },
+            16
+        );
     }
     return py::make_tuple(std::move(geometry), std::move(chemistry));
 }
@@ -673,15 +687,20 @@ py::array_t<std::int8_t> adaptive_cna_labels(
     std::int8_t* output = labels.mutable_data();
     {
         py::gil_scoped_release release;
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) if(atom_count >= 256)
-#endif
-        for (py::ssize_t atom = 0; atom < atom_count; ++atom) {
-            const std::vector<Neighbor> neighbors = sorted_neighbors(
-                vectors, indices, valid, atom, neighbor_count
-            );
-            output[atom] = classify_adaptive_cna(neighbors);
-        }
+        neptrainkit::native::parallel_for_chunks(
+            static_cast<std::size_t>(atom_count),
+            0,
+            [&](std::size_t begin_atom, std::size_t end_atom) {
+                for (std::size_t atom_idx = begin_atom; atom_idx < end_atom; ++atom_idx) {
+                    const py::ssize_t atom = static_cast<py::ssize_t>(atom_idx);
+                    const std::vector<Neighbor> neighbors = sorted_neighbors(
+                        vectors, indices, valid, atom, neighbor_count
+                    );
+                    output[atom] = classify_adaptive_cna(neighbors);
+                }
+            },
+            128
+        );
     }
     return labels;
 }
@@ -934,85 +953,112 @@ py::tuple common_prototype_mapping_metrics(
     double finite_rms_sum = 0.0;
     {
         py::gil_scoped_release release;
-        for (py::ssize_t atom = 0; atom < atom_count; ++atom) {
-            int best_score = -1;
-            bool best_geometry = false;
-            bool best_chemistry = false;
-            double best_rms = std::numeric_limits<double>::infinity();
-            for (py::ssize_t row = 0; row < template_count; ++row) {
-                if (template_roles[row] != mapped_roles[atom]) continue;
-                const int coordination = neighbor_counts[row];
-                bool eligible = true;
-                for (int slot = 0; slot < coordination; ++slot) {
-                    if (!valid[atom * neighbor_capacity + slot]) {
-                        eligible = false;
-                        break;
-                    }
-                }
-                bool chemistry = false;
-                bool geometry = false;
-                double rms = std::numeric_limits<double>::infinity();
-                if (eligible) {
-                    int shell_errors = 0;
-                    int start = 0;
-                    for (py::ssize_t shell = 0; shell < shell_capacity; ++shell) {
-                        const int size = shell_sizes[row * shell_capacity + shell];
-                        if (size == 0) continue;
-                        std::vector<int> observed(static_cast<std::size_t>(role_count), 0);
-                        for (int slot = start; slot < start + size; ++slot) {
-                            const std::int32_t source = indices[
-                                atom * neighbor_capacity + slot
-                            ];
-                            ++observed[static_cast<std::size_t>(mapped_roles[source])];
+        struct PrototypeAccum {
+            std::int64_t geometry = 0;
+            std::int64_t chemistry = 0;
+            std::int64_t joint = 0;
+            std::int64_t finite_rms_count = 0;
+            double finite_rms_sum = 0.0;
+        };
+        const std::size_t count = static_cast<std::size_t>(atom_count);
+        const int workers = neptrainkit::native::resolve_worker_count(count, 0, 64);
+        std::vector<PrototypeAccum> partials(static_cast<std::size_t>(workers));
+        neptrainkit::native::parallel_for_chunks(
+            count,
+            workers,
+            [&](std::size_t begin_atom, std::size_t end_atom, int worker) {
+                auto& acc = partials[static_cast<std::size_t>(worker)];
+                std::vector<int> observed(static_cast<std::size_t>(role_count), 0);
+                for (std::size_t atom_idx = begin_atom; atom_idx < end_atom; ++atom_idx) {
+                    const py::ssize_t atom = static_cast<py::ssize_t>(atom_idx);
+                    int best_score = -1;
+                    bool best_geometry = false;
+                    bool best_chemistry = false;
+                    double best_rms = std::numeric_limits<double>::infinity();
+                    for (py::ssize_t row = 0; row < template_count; ++row) {
+                        if (template_roles[row] != mapped_roles[atom]) continue;
+                        const int coordination = neighbor_counts[row];
+                        bool eligible = true;
+                        for (int slot = 0; slot < coordination; ++slot) {
+                            if (!valid[atom * neighbor_capacity + slot]) {
+                                eligible = false;
+                                break;
+                            }
                         }
-                        int current_error = 0;
-                        for (py::ssize_t role = 0; role < role_count; ++role) {
-                            const py::ssize_t expected_offset =
-                                (row * shell_capacity + shell) * role_count + role;
-                            current_error += std::abs(
-                                observed[static_cast<std::size_t>(role)]
-                                - shell_role_counts[expected_offset]
+                        bool chemistry = false;
+                        bool geometry = false;
+                        double rms = std::numeric_limits<double>::infinity();
+                        if (eligible) {
+                            int shell_errors = 0;
+                            int start = 0;
+                            for (py::ssize_t shell = 0; shell < shell_capacity; ++shell) {
+                                const int size = shell_sizes[row * shell_capacity + shell];
+                                if (size == 0) continue;
+                                std::fill(observed.begin(), observed.end(), 0);
+                                for (int slot = start; slot < start + size; ++slot) {
+                                    const std::int32_t source = indices[
+                                        atom * neighbor_capacity + slot
+                                    ];
+                                    ++observed[static_cast<std::size_t>(mapped_roles[source])];
+                                }
+                                int current_error = 0;
+                                for (py::ssize_t role = 0; role < role_count; ++role) {
+                                    const py::ssize_t expected_offset =
+                                        (row * shell_capacity + shell) * role_count + role;
+                                    current_error += std::abs(
+                                        observed[static_cast<std::size_t>(role)]
+                                        - shell_role_counts[expected_offset]
+                                    );
+                                }
+                                shell_errors += current_error / 2;
+                                start += size;
+                            }
+                            const int allowed_errors = std::max(
+                                1,
+                                static_cast<int>(std::floor(
+                                    coordination * maximum_shell_error_fraction
+                                ))
                             );
+                            chemistry = shell_errors <= allowed_errors;
+                            if (chemistry) {
+                                rms = common_prototype_shape_rms(
+                                    vectors,
+                                    neighbor_capacity,
+                                    atom,
+                                    coordination,
+                                    descriptors + row * descriptor_capacity
+                                );
+                                geometry = rms <= shape_threshold;
+                            }
                         }
-                        shell_errors += current_error / 2;
-                        start += size;
+                        const bool joint = geometry && chemistry;
+                        const int score = 4 * static_cast<int>(joint)
+                            + 2 * static_cast<int>(chemistry)
+                            + static_cast<int>(geometry);
+                        if (score > best_score || (score == best_score && rms < best_rms)) {
+                            best_score = score;
+                            best_geometry = geometry;
+                            best_chemistry = chemistry;
+                            best_rms = rms;
+                        }
                     }
-                    const int allowed_errors = std::max(
-                        1,
-                        static_cast<int>(std::floor(
-                            coordination * maximum_shell_error_fraction
-                        ))
-                    );
-                    chemistry = shell_errors <= allowed_errors;
-                    if (chemistry) {
-                        rms = common_prototype_shape_rms(
-                            vectors,
-                            neighbor_capacity,
-                            atom,
-                            coordination,
-                            descriptors + row * descriptor_capacity
-                        );
-                        geometry = rms <= shape_threshold;
+                    acc.geometry += best_geometry;
+                    acc.chemistry += best_chemistry;
+                    acc.joint += best_geometry && best_chemistry;
+                    if (std::isfinite(best_rms)) {
+                        acc.finite_rms_sum += best_rms;
+                        ++acc.finite_rms_count;
                     }
                 }
-                const bool joint = geometry && chemistry;
-                const int score = 4 * static_cast<int>(joint)
-                    + 2 * static_cast<int>(chemistry)
-                    + static_cast<int>(geometry);
-                if (score > best_score || (score == best_score && rms < best_rms)) {
-                    best_score = score;
-                    best_geometry = geometry;
-                    best_chemistry = chemistry;
-                    best_rms = rms;
-                }
-            }
-            geometry_count += best_geometry;
-            chemistry_count += best_chemistry;
-            joint_count += best_geometry && best_chemistry;
-            if (std::isfinite(best_rms)) {
-                finite_rms_sum += best_rms;
-                ++finite_rms_count;
-            }
+            },
+            64
+        );
+        for (const auto& acc : partials) {
+            geometry_count += acc.geometry;
+            chemistry_count += acc.chemistry;
+            joint_count += acc.joint;
+            finite_rms_count += acc.finite_rms_count;
+            finite_rms_sum += acc.finite_rms_sum;
         }
     }
     const double denominator = static_cast<double>(atom_count);
@@ -1095,36 +1141,55 @@ py::tuple l12_refinement_metrics(
 
     {
         py::gil_scoped_release release;
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) reduction(+:geometry_count,chemistry_count,joint_count)
-#endif
-        for (py::ssize_t atom = 0; atom < atom_count; ++atom) {
-            const std::vector<Neighbor> neighbors = sorted_neighbors(
-                vectors, indices, valid, atom, neighbor_count
-            );
-            if (neighbors.size() < 18) continue;
-            const bool geometry = matches_shape_template(
-                neighbors, coordination, templates, template_count, template_width, shape_threshold
-            );
-            int first_shell_a = 0;
-            int second_shell_a = 0;
-            for (int slot = 0; slot < 12; ++slot) {
-                first_shell_a += type_in_group(
-                    types[neighbors[slot].source], a_types, a_type_count
-                );
-            }
-            for (int slot = 12; slot < 18; ++slot) {
-                second_shell_a += type_in_group(
-                    types[neighbors[slot].source], a_types, a_type_count
-                );
-            }
-            const bool center_is_a = type_in_group(types[atom], a_types, a_type_count);
-            const bool chemistry = center_is_a
-                ? first_shell_a == 0 && second_shell_a == 6
-                : first_shell_a == 4 && second_shell_a == 0;
-            geometry_count += geometry;
-            chemistry_count += chemistry;
-            joint_count += geometry && chemistry;
+        struct L12Accum {
+            std::int64_t geometry = 0;
+            std::int64_t chemistry = 0;
+            std::int64_t joint = 0;
+        };
+        const std::size_t count = static_cast<std::size_t>(atom_count);
+        const int workers = neptrainkit::native::resolve_worker_count(count, 0, 32);
+        std::vector<L12Accum> partials(static_cast<std::size_t>(workers));
+        neptrainkit::native::parallel_for_chunks(
+            count,
+            workers,
+            [&](std::size_t begin_atom, std::size_t end_atom, int worker) {
+                auto& acc = partials[static_cast<std::size_t>(worker)];
+                for (std::size_t atom_idx = begin_atom; atom_idx < end_atom; ++atom_idx) {
+                    const py::ssize_t atom = static_cast<py::ssize_t>(atom_idx);
+                    const std::vector<Neighbor> neighbors = sorted_neighbors(
+                        vectors, indices, valid, atom, neighbor_count
+                    );
+                    if (neighbors.size() < 18) continue;
+                    const bool geometry = matches_shape_template(
+                        neighbors, coordination, templates, template_count, template_width, shape_threshold
+                    );
+                    int first_shell_a = 0;
+                    int second_shell_a = 0;
+                    for (int slot = 0; slot < 12; ++slot) {
+                        first_shell_a += type_in_group(
+                            types[neighbors[slot].source], a_types, a_type_count
+                        );
+                    }
+                    for (int slot = 12; slot < 18; ++slot) {
+                        second_shell_a += type_in_group(
+                            types[neighbors[slot].source], a_types, a_type_count
+                        );
+                    }
+                    const bool center_is_a = type_in_group(types[atom], a_types, a_type_count);
+                    const bool chemistry = center_is_a
+                        ? first_shell_a == 0 && second_shell_a == 6
+                        : first_shell_a == 4 && second_shell_a == 0;
+                    acc.geometry += geometry;
+                    acc.chemistry += chemistry;
+                    acc.joint += geometry && chemistry;
+                }
+            },
+            32
+        );
+        for (const auto& acc : partials) {
+            geometry_count += acc.geometry;
+            chemistry_count += acc.chemistry;
+            joint_count += acc.joint;
         }
     }
     const double denominator = static_cast<double>(atom_count);
@@ -1172,49 +1237,72 @@ py::tuple laves_refinement_metrics(
 
     {
         py::gil_scoped_release release;
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) reduction(+:geometry_count,chemistry_count,joint_count,csp_count,b2_count)
-#endif
-        for (py::ssize_t atom = 0; atom < atom_count; ++atom) {
-            const std::vector<Neighbor> neighbors = sorted_neighbors(
-                vectors, indices, valid, atom, neighbor_count
-            );
-            const bool center_is_a = type_in_group(types[atom], a_types, a_type_count);
-            const int coordination = center_is_a ? 16 : 12;
-            if (neighbors.size() < static_cast<std::size_t>(coordination)) continue;
-            const bool geometry = center_is_a
-                ? matches_shape_template(
-                    neighbors, 16, z16_templates, z16_templates_array.shape(0),
-                    z16_width, shape_threshold
-                )
-                : matches_shape_template(
-                    neighbors, 12, z12_templates, z12_templates_array.shape(0),
-                    z12_width, shape_threshold
-                );
-            int a_neighbors = 0;
-            for (int slot = 0; slot < coordination; ++slot) {
-                a_neighbors += type_in_group(
-                    types[neighbors[slot].source], a_types, a_type_count
-                );
-            }
-            const bool chemistry = a_neighbors == (center_is_a ? 4 : 6);
-            geometry_count += geometry;
-            chemistry_count += chemistry;
-            joint_count += geometry && chemistry;
-            if (center_is_a || !geometry || !chemistry) continue;
+        struct LavesAccum {
+            std::int64_t geometry = 0;
+            std::int64_t chemistry = 0;
+            std::int64_t joint = 0;
+            std::int64_t csp = 0;
+            std::int64_t b2 = 0;
+        };
+        const std::size_t count = static_cast<std::size_t>(atom_count);
+        const int workers = neptrainkit::native::resolve_worker_count(count, 0, 32);
+        std::vector<LavesAccum> partials(static_cast<std::size_t>(workers));
+        neptrainkit::native::parallel_for_chunks(
+            count,
+            workers,
+            [&](std::size_t begin_atom, std::size_t end_atom, int worker) {
+                auto& acc = partials[static_cast<std::size_t>(worker)];
+                for (std::size_t atom_idx = begin_atom; atom_idx < end_atom; ++atom_idx) {
+                    const py::ssize_t atom = static_cast<py::ssize_t>(atom_idx);
+                    const std::vector<Neighbor> neighbors = sorted_neighbors(
+                        vectors, indices, valid, atom, neighbor_count
+                    );
+                    const bool center_is_a = type_in_group(types[atom], a_types, a_type_count);
+                    const int coordination = center_is_a ? 16 : 12;
+                    if (neighbors.size() < static_cast<std::size_t>(coordination)) continue;
+                    const bool geometry = center_is_a
+                        ? matches_shape_template(
+                            neighbors, 16, z16_templates, z16_templates_array.shape(0),
+                            z16_width, shape_threshold
+                        )
+                        : matches_shape_template(
+                            neighbors, 12, z12_templates, z12_templates_array.shape(0),
+                            z12_width, shape_threshold
+                        );
+                    int a_neighbors = 0;
+                    for (int slot = 0; slot < coordination; ++slot) {
+                        a_neighbors += type_in_group(
+                            types[neighbors[slot].source], a_types, a_type_count
+                        );
+                    }
+                    const bool chemistry = a_neighbors == (center_is_a ? 4 : 6);
+                    acc.geometry += geometry;
+                    acc.chemistry += chemistry;
+                    acc.joint += geometry && chemistry;
+                    if (center_is_a || !geometry || !chemistry) continue;
 
-            std::array<Neighbor, 6> b_vectors;
-            int b_count = 0;
-            for (const Neighbor& neighbor : neighbors) {
-                if (!type_in_group(types[neighbor.source], a_types, a_type_count)) {
-                    b_vectors[b_count++] = neighbor;
-                    if (b_count == 6) break;
+                    std::array<Neighbor, 6> b_vectors;
+                    int b_count = 0;
+                    for (const Neighbor& neighbor : neighbors) {
+                        if (!type_in_group(types[neighbor.source], a_types, a_type_count)) {
+                            b_vectors[b_count++] = neighbor;
+                            if (b_count == 6) break;
+                        }
+                    }
+                    if (b_count == 6) {
+                        ++acc.csp;
+                        acc.b2 += normalized_csp(b_vectors) > csp_threshold;
+                    }
                 }
-            }
-            if (b_count == 6) {
-                ++csp_count;
-                b2_count += normalized_csp(b_vectors) > csp_threshold;
-            }
+            },
+            32
+        );
+        for (const auto& acc : partials) {
+            geometry_count += acc.geometry;
+            chemistry_count += acc.chemistry;
+            joint_count += acc.joint;
+            csp_count += acc.csp;
+            b2_count += acc.b2;
         }
     }
     const double denominator = static_cast<double>(atom_count);

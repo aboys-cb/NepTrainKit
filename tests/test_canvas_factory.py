@@ -13,8 +13,10 @@ os.environ["LOCALAPPDATA"] = str(Path(__file__).resolve().parent / "_localappdat
 
 from NepTrainKit.config import Config
 from NepTrainKit.core.io.base import NepPlotData
-from NepTrainKit.core.types import Brushes, CanvasMode, Pens
+from NepTrainKit.core.types import CanvasMode
+from NepTrainKit.ui.plot_style import Brushes, Pens
 import NepTrainKit.ui.canvas.canvas_factory as canvas_factory
+import NepTrainKit.ui.canvas.distribution_factory as distribution_factory
 import NepTrainKit.ui.canvas.vispy.canvas as vispy_canvas
 import NepTrainKit.ui.canvas.vispy.structure as vispy_structure
 
@@ -51,38 +53,162 @@ class TestCanvasFactory(unittest.TestCase):
     def setUpClass(cls):
         cls._app = QApplication.instance() or QApplication([])
 
-    def test_create_result_canvas_pyqtgraph_default(self):
-        canvas, fallback = canvas_factory.create_result_canvas(CanvasMode.PYQTGRAPH, None)
-        self.assertEqual(type(canvas).__name__, "PyqtgraphCanvas")
+    def test_normalize_canvas_type_handles_enums_legacy_and_invalid_values(self):
+        class _BrokenStr:
+            def __str__(self):
+                raise RuntimeError("unprintable")
+
+        self.assertIs(canvas_factory._normalize_canvas_type, canvas_factory.normalize_canvas_type)
+        cases = [
+            CanvasMode.VISPY,
+            "auto",
+            "  AUTO  ",
+            "CanvasMode.AUTO",
+            "canvasmode.auto",
+            "vispy",
+            "VISPY",
+            "CanvasMode.VISPY",
+            "pyqtgraph",
+            "CanvasMode.PYQTGRAPH",
+            "",
+            None,
+            "unknown-backend",
+            123,
+            _BrokenStr(),
+        ]
+        for raw in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(canvas_factory.normalize_canvas_type(raw), "vispy")
+
+    def test_distribution_factory_and_nep_view_use_shared_canvas_normalizer(self):
+        from NepTrainKit.ui.views.nep import NepResultPlotWidget
+
+        self.assertEqual(NepResultPlotWidget._canvas_mode_value("CanvasMode.VISPY"), "vispy")
+        self.assertEqual(NepResultPlotWidget._canvas_mode_value("CanvasMode.AUTO"), "vispy")
+        self.assertEqual(NepResultPlotWidget._canvas_mode_value("invalid"), "vispy")
+
+        with patch.object(
+            distribution_factory,
+            "normalize_canvas_type",
+            wraps=canvas_factory.normalize_canvas_type,
+        ) as normalizer:
+            adapter, fallback = distribution_factory.create_distribution_plot_adapter(
+                CanvasMode.VISPY, None
+            )
+        normalizer.assert_called_once_with(CanvasMode.VISPY)
+        self.assertEqual(type(adapter).__name__, "QPainterDistributionPlot")
         self.assertFalse(fallback)
 
-    def test_create_result_canvas_auto_defaults_to_pyqtgraph(self):
-        canvas, fallback = canvas_factory.create_result_canvas(CanvasMode.AUTO, None)
-        self.assertEqual(type(canvas).__name__, "PyqtgraphCanvas")
-        self.assertFalse(fallback)
+        for mode in (CanvasMode.VISPY, "auto", "pyqtgraph"):
+            with self.subTest(mode=mode):
+                other, other_fallback = distribution_factory.create_distribution_plot_adapter(mode, None)
+                self.assertEqual(type(other).__name__, "QPainterDistributionPlot")
+                self.assertFalse(other_fallback)
 
-    def test_create_result_canvas_unknown_defaults_to_pyqtgraph(self):
-        canvas, fallback = canvas_factory.create_result_canvas("unknown-backend", None)
-        self.assertEqual(type(canvas).__name__, "PyqtgraphCanvas")
-        self.assertFalse(fallback)
+    def test_create_result_canvas_uses_vispy_for_all_modes(self):
+        self.assertFalse(hasattr(canvas_factory, "_create_pyqtgraph_result_canvas"))
+        for mode in (CanvasMode.VISPY, "auto", "pyqtgraph", "unknown-backend"):
+            with self.subTest(mode=mode):
+                canvas, fallback = canvas_factory.create_result_canvas(mode, None)
+                self.assertIsInstance(canvas, vispy_canvas.VispyCanvas)
+                self.assertFalse(fallback)
+                canvas.close()
 
-    def test_create_result_canvas_vispy_failure_falls_back_to_pyqtgraph(self):
-        sentinel = object()
-        with patch.object(canvas_factory, "_create_vispy_result_canvas", side_effect=RuntimeError("boom")), patch.object(
-            canvas_factory, "_create_pyqtgraph_result_canvas", return_value=sentinel
+    def test_create_result_canvas_vispy_failure_falls_back_to_qt_placeholder(self):
+        with patch.object(
+            canvas_factory,
+            "_create_vispy_result_canvas",
+            side_effect=RuntimeError("OpenGL unavailable"),
         ):
             canvas, fallback = canvas_factory.create_result_canvas(CanvasMode.VISPY, None)
-        self.assertIs(canvas, sentinel)
         self.assertTrue(fallback)
+        self.assertIsInstance(canvas, canvas_factory.ResultCanvasPlaceholder)
+        self.assertIsInstance(canvas, QWidget)
+        self.assertIs(canvas_factory.resolve_canvas_host_widget(canvas), canvas)
+        self.assertEqual(canvas.detail_label.text(), "OpenGL unavailable")
+        canvas.init_axes(2)
+        canvas.set_nep_result_data(SimpleNamespace(datasets=[]))
+        canvas.plot_nep_result()
+        canvas.plot_current_point(1)
+        canvas.set_search_highlight([0])
+        canvas.apply_overlay_groups([0], [0])
+        canvas.auto_range()
+        canvas.close()
 
-    def test_create_structure_plot_vispy_failure_falls_back_to_pyqtgraph(self):
+    def test_create_structure_plot_uses_vispy_for_all_modes(self):
+        self.assertFalse(hasattr(canvas_factory, "_create_pyqtgraph_structure_plot"))
+
         sentinel = object()
-        with patch.object(canvas_factory, "_create_vispy_structure_plot", side_effect=RuntimeError("boom")), patch.object(
-            canvas_factory, "_create_pyqtgraph_structure_plot", return_value=sentinel
-        ):
-            canvas, fallback = canvas_factory.create_structure_plot(CanvasMode.VISPY, None)
-        self.assertIs(canvas, sentinel)
-        self.assertTrue(fallback)
+        for mode in (CanvasMode.VISPY, "auto", "pyqtgraph", "unknown-backend"):
+            with self.subTest(mode=mode):
+                with patch.object(
+                    canvas_factory, "_create_vispy_structure_plot", return_value=sentinel
+                ) as create_vispy:
+                    plot, fallback = canvas_factory.create_structure_plot(mode, None)
+                create_vispy.assert_called_once_with(None)
+                self.assertIs(plot, sentinel)
+                self.assertFalse(fallback)
+
+        plot, fallback = canvas_factory.create_structure_plot(CanvasMode.VISPY, None)
+        self.assertIsInstance(plot, vispy_structure.StructurePlotWidget)
+        self.assertFalse(fallback)
+        plot.close()
+
+    def test_create_structure_plot_vispy_failure_falls_back_to_qt_placeholder(self):
+        import sys
+
+        for mode in (CanvasMode.VISPY, "auto", "pyqtgraph"):
+            with self.subTest(mode=mode):
+                with patch.object(
+                    canvas_factory,
+                    "_create_vispy_structure_plot",
+                    side_effect=RuntimeError("OpenGL unavailable"),
+                ):
+                    plot, fallback = canvas_factory.create_structure_plot(mode, None)
+
+                self.assertTrue(fallback)
+                self.assertIsInstance(plot, canvas_factory.StructurePlotPlaceholder)
+                self.assertIsInstance(plot, QWidget)
+                self.assertIs(canvas_factory.resolve_canvas_host_widget(plot), plot)
+                self.assertFalse(canvas_factory.supports_structure_arrows(plot))
+                self.assertEqual(plot.detail_label.text(), "OpenGL unavailable")
+                self.assertNotIn("pyqtgraph", sys.modules)
+
+                fake_structure = SimpleNamespace(formula="Fe2")
+                plot.show_structure(fake_structure)
+                self.assertIs(plot.structure, fake_structure)
+                plot.set_show_bonds(True)
+                self.assertTrue(plot.show_bond_flag)
+                plot.set_projection(True)
+                self.assertTrue(plot.ortho)
+                plot.set_auto_view(True)
+                self.assertTrue(plot.auto_view)
+                plot.reset_camera_fit()
+                plot.apply_style_from_config()
+                plot.show_arrow("spin", 1.0, "viridis", "Spin")
+                plot.clear_arrow()
+                self.assertIsNone(plot.atom_index_at((10, 10)))
+                plot.set_hover_atom(0)
+                plot.close()
+
+    def test_show_nep_widget_handles_structure_placeholder_without_crash(self):
+        from NepTrainKit.ui.pages.show_nep import ShowNepWidget
+
+        with patch.object(
+            canvas_factory,
+            "_create_vispy_structure_plot",
+            side_effect=RuntimeError("no GL context"),
+        ), patch("NepTrainKit.ui.pages.show_nep.MessageManager.send_warning_message"):
+            viewer = ShowNepWidget(None)
+        try:
+            self.assertIsInstance(
+                viewer.show_struct_widget, canvas_factory.StructurePlotPlaceholder
+            )
+            viewer.show_struct_widget.show_structure(SimpleNamespace(formula="Si"))
+            viewer.show_struct_widget.apply_style_from_config()
+        finally:
+            viewer.close()
+            viewer.deleteLater()
 
     def test_resolve_canvas_host_widget_prefers_native(self):
         plain = QWidget()
@@ -96,79 +222,23 @@ class TestCanvasFactory(unittest.TestCase):
         self.assertTrue(canvas_factory.supports_structure_arrows(_ArrowCapable()))
         self.assertFalse(canvas_factory.supports_structure_arrows(_ArrowMissing()))
 
-    def test_pyqtgraph_canvas_apply_overlay_groups_recolors_points(self):
-        canvas, fallback = canvas_factory.create_result_canvas(CanvasMode.PYQTGRAPH, None)
-        self.assertFalse(fallback)
-
-        dataset = NepPlotData(
-            np.array(
-                [
-                    [0.0, 0.0],
-                    [1.0, 1.0],
-                    [2.0, 2.0],
-                ],
-                dtype=np.float32,
-            ),
-            index_list=np.array([0, 1, 2], dtype=np.int32),
-            title="descriptor",
-        )
-        dataset.display_title = "Training Overlay"
-        dataset.x_label = "PC1"
-        dataset.y_label = "PC2"
-        dataset.parity_mode = False
-        dataset.show_rmse = False
-        dataset.base_brush = Brushes.TrainingOverlay
-        dataset.base_pen = Pens.TrainingOverlay
-        result_data = SimpleNamespace(datasets=[dataset], select_index=set(), reject_index=set())
-
-        canvas.init_axes(1)
-        canvas.set_nep_result_data(result_data)
-        canvas.plot_nep_result()
-        canvas.apply_overlay_groups([1, 2], [2])
-
-        plot = canvas.axes_list[0]
-        brushes = plot._scatter.data["brush"]
-        self.assertEqual(brushes[0].color().rgba(), Brushes.TrainingOverlay.color().rgba())
-        self.assertEqual(brushes[1].color().rgba(), Brushes.LoadedOverlay.color().rgba())
-        self.assertEqual(brushes[2].color().rgba(), Brushes.Selected.color().rgba())
-
-        canvas.apply_overlay_groups([], [])
-        brushes = plot._scatter.data["brush"]
-        self.assertEqual(brushes[0].color().rgba(), Brushes.TrainingOverlay.color().rgba())
-        self.assertEqual(brushes[1].color().rgba(), Brushes.TrainingOverlay.color().rgba())
-        self.assertEqual(brushes[2].color().rgba(), Brushes.TrainingOverlay.color().rgba())
-
-    def test_unlabelled_mforce_uses_prediction_coordinates_in_both_canvases(self):
+    def test_unlabelled_mforce_uses_frame_and_prediction_in_vispy_canvas(self):
         predictions = np.arange(9, dtype=np.float32).reshape(3, 3)
         dataset = NepPlotData(
             np.column_stack([predictions, np.full_like(predictions, np.nan)]),
             group_list=[2, 1],
             title="mforce",
         )
-        canvas = canvas_factory._create_pyqtgraph_result_canvas(None)
-        canvas.init_axes(1)
-        canvas.set_nep_result_data(SimpleNamespace(datasets=[dataset], select_index=set(), reject_index=set()))
-        canvas.plot_nep_result()
-        plot = canvas.axes_list[0]
-        np.testing.assert_array_equal(plot._scatter.data["x"], predictions.ravel())
-        np.testing.assert_array_equal(plot._scatter.data["y"], predictions.ravel())
-        self.assertIn("Predicted magnetic force", plot.getAxis("bottom").labelText)
-        self.assertEqual(plot.getAxis("bottom").labelText, plot.getAxis("left").labelText)
-        self.assertEqual(plot.text.toPlainText(), "")
-        canvas.plot_current_point(1)
-        np.testing.assert_array_equal(plot.current_point.getData(), [predictions[2]] * 2)
-
         vispy = canvas_factory._create_vispy_result_canvas(None)
         x, y, groups = vispy._dataset_cache.arrays(dataset)
-        np.testing.assert_array_equal(x, predictions.ravel())
-        np.testing.assert_array_equal(y, x)
+        np.testing.assert_array_equal(x, groups)
+        np.testing.assert_array_equal(y, predictions.ravel())
         np.testing.assert_array_equal(groups, [0] * 6 + [1] * 3)
         positions = vispy._overlay_positions_for_indices(dataset, {1})
-        np.testing.assert_array_equal(positions, np.column_stack([predictions[2]] * 2))
+        np.testing.assert_array_equal(positions, np.column_stack([np.ones(3), predictions[2]]))
 
-    def test_pyqtgraph_replot_can_preserve_selection_for_backend_switch(self):
-        canvas, fallback = canvas_factory.create_result_canvas(CanvasMode.PYQTGRAPH, None)
-        self.assertFalse(fallback)
+    def test_full_replot_clears_selection_through_notifying_data_api(self):
+        canvas = canvas_factory._create_vispy_result_canvas(None)
         dataset = NepPlotData(
             np.array([[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]], dtype=np.float32),
             index_list=np.array([0, 1, 2], dtype=np.int32),
@@ -179,98 +249,15 @@ class TestCanvasFactory(unittest.TestCase):
             datasets=[dataset],
             select_index={1},
             reject_index=set(),
+            clear_selection=MagicMock(),
             clear_selection_history=MagicMock(),
         )
-
-        canvas.init_axes(1)
-        canvas.set_nep_result_data(result_data)
-        canvas.plot_nep_result(preserve_selection=True)
-
-        self.assertEqual(result_data.select_index, {1})
-        result_data.clear_selection_history.assert_not_called()
-        brushes = canvas.axes_list[0]._scatter.data["brush"]
-        self.assertEqual(brushes[1].color().rgba(), Brushes.Selected.color().rgba())
-
-    def test_full_replot_clears_selection_through_notifying_data_api(self):
-        for make in (lambda: canvas_factory.create_result_canvas(CanvasMode.PYQTGRAPH, None)[0],
-                     lambda: canvas_factory._create_vispy_result_canvas(None)):
-            canvas = make()
-            dataset = NepPlotData(
-                np.array([[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]], dtype=np.float32),
-                index_list=np.array([0, 1, 2], dtype=np.int32),
-                title="descriptor",
-            )
-            dataset.show_rmse = False
-            result_data = SimpleNamespace(
-                datasets=[dataset],
-                select_index={1},
-                reject_index=set(),
-                clear_selection=MagicMock(),
-                clear_selection_history=MagicMock(),
-            )
-            canvas.init_axes(1)
-            canvas.set_nep_result_data(result_data)
-            canvas.plot_nep_result()
-            # The status bar listens to the data API; a raw set.clear() skips it.
-            result_data.clear_selection.assert_called_once_with()
-            result_data.clear_selection_history.assert_not_called()
-
-    def test_pyqtgraph_inverse_select_from_empty_refreshes_all_points(self):
-        canvas, fallback = canvas_factory.create_result_canvas(CanvasMode.PYQTGRAPH, None)
-        self.assertFalse(fallback)
-        dataset = NepPlotData(
-            np.array([[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]], dtype=np.float32),
-            index_list=np.array([0, 1, 2], dtype=np.int32),
-            title="energy",
-        )
-        dataset.show_rmse = False
-        result_data = _InverseSelectionData([dataset])
-
         canvas.init_axes(1)
         canvas.set_nep_result_data(result_data)
         canvas.plot_nep_result()
-        canvas.inverse_select()
-
-        self.assertEqual(result_data.select_index, {0, 1, 2})
-        brushes = canvas.axes_list[0]._scatter.data["brush"]
-        self.assertTrue(all(brush.color().rgba() == Brushes.Selected.color().rgba() for brush in brushes))
-
-    def test_pyqtgraph_auto_range_ignores_empty_highlight_layer(self):
-        canvas = canvas_factory._create_pyqtgraph_result_canvas(None)
-        canvas.init_axes(1)
-        plot = canvas.axes_list[0]
-        plot.title = "energy"
-        plot.scatter(np.array([20.0, 30.0]), np.array([40.0, 50.0]))
-
-        canvas.auto_range(plot)
-
-        x_range, y_range = plot.viewRange()
-        self.assertGreater(x_range[0], 10.0)
-        self.assertGreater(y_range[0], 10.0)
-        self.assertLessEqual(x_range[0], 20.0)
-        self.assertGreaterEqual(x_range[1], 50.0)
-        self.assertLessEqual(y_range[0], 20.0)
-        self.assertGreaterEqual(y_range[1], 50.0)
-
-    def test_pyqtgraph_auto_range_keeps_large_negative_finite_values(self):
-        canvas = canvas_factory._create_pyqtgraph_result_canvas(None)
-        canvas.init_axes(1)
-        plot = canvas.axes_list[0]
-        plot.parity_mode = False
-        plot.title = "descriptor"
-        plot.scatter(
-            np.array([-20000.0, 30.0, np.nan]),
-            np.array([40.0, 50.0, 60000.0]),
-        )
-
-        canvas.auto_range(plot)
-
-        x_range, y_range = plot.viewRange()
-        self.assertLessEqual(x_range[0], -20000.0)
-        self.assertGreaterEqual(x_range[1], 30.0)
-        self.assertLessEqual(y_range[0], 40.0)
-        self.assertGreaterEqual(y_range[1], 50.0)
-        self.assertLess(y_range[1], 60000.0)
+        # The status bar listens to the data API; a raw set.clear() skips it.
+        result_data.clear_selection.assert_called_once_with()
+        result_data.clear_selection_history.assert_not_called()
 
     def test_vispy_set_view_layout_single_axis_uses_nonzero_col_span(self):
         canvas = canvas_factory._create_vispy_result_canvas(None)
@@ -281,7 +268,7 @@ class TestCanvasFactory(unittest.TestCase):
 
         canvas.set_view_layout()
 
-        canvas.grid.add_widget.assert_called_once_with(plot, row=0, col=0, row_span=6, col_span=1)
+        canvas.grid.add_widget.assert_called_once_with(plot, row=0, col=0, row_span=7, col_span=1)
 
     def test_vispy_axis_labels_can_be_cleared_after_being_shown(self):
         canvas = canvas_factory._create_vispy_result_canvas(None)
@@ -304,7 +291,10 @@ class TestCanvasFactory(unittest.TestCase):
         self.assertIsNotNone(canvas.axes_list[0].xaxis)
         self.assertIsNotNone(canvas.axes_list[1].xaxis)
         self.assertIsNotNone(canvas.axes_list[2].xaxis)
-        self.assertTrue(canvas.axes_list[1].xaxis.visible)
+        self.assertTrue(canvas.axes_list[0].xaxis.visible)
+        self.assertTrue(canvas.axes_list[0].yaxis.visible)
+        self.assertFalse(canvas.axes_list[1].xaxis.visible)
+        self.assertFalse(canvas.axes_list[1].yaxis.visible)
         self.assertFalse(canvas.axes_list[1].text.visible)
         self.assertEqual(
             type(canvas.axes_list[1].xaxis.axis.ticker).__name__,
@@ -320,19 +310,11 @@ class TestCanvasFactory(unittest.TestCase):
 
         self.assertIsNotNone(canvas.axes_list[2].xaxis)
         self.assertTrue(canvas.axes_list[0].xaxis.visible)
+        self.assertTrue(canvas.axes_list[0].yaxis.visible)
         self.assertTrue(canvas.axes_list[0].text.visible)
+        self.assertFalse(canvas.axes_list[2].xaxis.visible)
+        self.assertFalse(canvas.axes_list[2].yaxis.visible)
         self.assertFalse(canvas.axes_list[2].text.visible)
-
-    def test_pyqtgraph_thumbnail_hides_minor_tick_labels(self):
-        canvas = canvas_factory._create_pyqtgraph_result_canvas(None)
-
-        canvas.init_axes(3)
-
-        self.assertEqual(canvas.axes_list[0].getAxis("bottom").style["maxTextLevel"], 2)
-        self.assertEqual(canvas.axes_list[0].getAxis("left").style["maxTextLevel"], 2)
-        for plot in canvas.axes_list[1:]:
-            self.assertEqual(plot.getAxis("bottom").style["maxTextLevel"], 0)
-            self.assertEqual(plot.getAxis("left").style["maxTextLevel"], 0)
 
     def test_vispy_layout_switch_keeps_numeric_grid_stretch(self):
         canvas = canvas_factory._create_vispy_result_canvas(None)
@@ -366,9 +348,12 @@ class TestCanvasFactory(unittest.TestCase):
 
         self.assertIsNotNone(main_plot.xaxis)
         self.assertIsNotNone(thumbnail.xaxis)
-        self.assertTrue(thumbnail.xaxis.visible)
+        self.assertTrue(main_plot.xaxis.visible)
+        self.assertFalse(thumbnail.xaxis.visible)
+        self.assertFalse(thumbnail.yaxis.visible)
         self.assertFalse(thumbnail.text.visible)
         self.assertIsNotNone(thumbnail._diagonal)
+        self.assertTrue(thumbnail._diagonal.visible)
 
         canvas.set_current_axes(thumbnail)
         canvas.set_view_layout()
@@ -908,27 +893,6 @@ class TestCanvasFactory(unittest.TestCase):
         overlay = plot._overlays["selected"].positions
         np.testing.assert_array_equal(overlay[:, :2], np.array([[2.0, 3.0], [3.0, 4.0]], dtype=np.float32))
 
-    def test_pyqtgraph_search_highlight_replaces_previous_preview(self):
-        canvas = canvas_factory._create_pyqtgraph_result_canvas(None)
-        canvas.init_axes(1)
-        dataset = NepPlotData(
-            np.array([[0.0, 0.1], [1.0, 1.1], [2.0, 2.1]], dtype=np.float32),
-            index_list=np.array([0, 1, 2], dtype=np.int32),
-            title="energy",
-        )
-        dataset.show_rmse = False
-        canvas.nep_result_data = SimpleNamespace(datasets=[dataset], select_index=set(), reject_index=set())
-        canvas.plot_nep_result()
-
-        canvas.set_search_highlight([0, 1])
-        canvas.set_search_highlight([2])
-
-        overlay = canvas.axes_list[0].search_highlight.data
-        self.assertEqual(canvas._search_highlight_indices, {2})
-        np.testing.assert_allclose(overlay["x"], np.array([2.1], dtype=np.float32))
-        canvas.clear_search_highlight()
-        self.assertEqual(len(canvas.axes_list[0].search_highlight.data), 0)
-
     def test_vispy_search_highlight_replaces_and_coexists_with_selection(self):
         canvas = canvas_factory._create_vispy_result_canvas(None)
         canvas.init_axes(1)
@@ -1187,16 +1151,146 @@ class TestCanvasFactory(unittest.TestCase):
         self.assertIs(plot._atom_meshdata, atom_meshdata)
         self.assertIs(plot.lattice_item, lattice_item)
         self.assertIs(plot.axes, axes)
+        plot.close()
 
-    def test_pyqtgraph_set_view_layout_single_axis_does_not_reserve_subplot_space(self):
-        canvas = canvas_factory._create_pyqtgraph_result_canvas(None)
-        plot = SimpleNamespace(rmse_size=None)
-        canvas.axes_list = [plot]
-        canvas.current_axes = plot
-        canvas.ci = SimpleNamespace(clear=MagicMock(), layout=SimpleNamespace(setRowStretchFactor=MagicMock()))
-        canvas.addItem = MagicMock()
+    def test_canvas_factories_fall_back_before_vispy_when_gl_probe_fails(self):
+        from NepTrainKit.ui.canvas import gl_probe
 
-        canvas.set_view_layout()
+        failed_probe = gl_probe.GLProbeResult(
+            available=False,
+            version="1.1.0",
+            renderer="GDI Generic",
+            is_software=True,
+            fbo_ok=False,
+            reason="OpenGL version 1.1 is below required 2.1.",
+        )
+        with (
+            patch.object(gl_probe, "probe_opengl", return_value=failed_probe),
+            patch.object(
+                canvas_factory,
+                "_create_vispy_result_canvas",
+                side_effect=AssertionError("must not create VispyCanvas when GL probe fails"),
+            ),
+            patch.object(
+                canvas_factory,
+                "_create_vispy_structure_plot",
+                side_effect=AssertionError("must not create StructurePlotWidget when GL probe fails"),
+            ),
+        ):
+            result_canvas, result_fallback = canvas_factory.create_result_canvas(CanvasMode.VISPY, None)
+            struct_plot, struct_fallback = canvas_factory.create_structure_plot(CanvasMode.VISPY, None)
 
-        canvas.addItem.assert_called_once_with(plot, row=0, col=0, colspan=1)
-        canvas.ci.layout.setRowStretchFactor.assert_called_once_with(0, 1)
+        try:
+            self.assertTrue(result_fallback)
+            self.assertIsInstance(result_canvas, canvas_factory.ResultCanvasPlaceholder)
+            self.assertEqual(result_canvas.detail_label.text(), failed_probe.reason)
+            self.assertTrue(struct_fallback)
+            self.assertIsInstance(struct_plot, canvas_factory.StructurePlotPlaceholder)
+            self.assertEqual(struct_plot.detail_label.text(), failed_probe.reason)
+        finally:
+            result_canvas.close()
+            struct_plot.close()
+
+    def test_vispy_structure_plot_handles_zero_cell_without_nans(self):
+        plot = canvas_factory._create_vispy_structure_plot(None)
+        try:
+            molecule = SimpleNamespace(
+                numbers=np.array([6, 1], dtype=np.int32),
+                positions=np.array([[0.0, 0.0, 0.0], [1.1, 0.0, 0.0]], dtype=np.float32),
+                cell=np.zeros((3, 3), dtype=np.float32),
+                atomic_properties={},
+                get_bad_bond_pairs=MagicMock(return_value=[]),
+                get_bond_pairs=MagicMock(return_value=[]),
+            )
+            plot.show_structure(molecule)
+            self.assertIsNotNone(plot.axes)
+            for axis_dir, expected in zip(plot.axes.directions, np.eye(3)):
+                self.assertTrue(np.all(np.isfinite(axis_dir)))
+                np.testing.assert_allclose(axis_dir, expected, atol=1e-7)
+
+            slab = SimpleNamespace(
+                numbers=np.array([6, 1], dtype=np.int32),
+                positions=np.array([[0.0, 0.0, 0.0], [1.1, 0.0, 0.0]], dtype=np.float32),
+                cell=np.array([[5.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 0.0]], dtype=np.float32),
+                atomic_properties={},
+                get_bad_bond_pairs=MagicMock(return_value=[]),
+                get_bond_pairs=MagicMock(return_value=[]),
+            )
+            plot.show_lattice(slab)
+            for axis_dir, expected in zip(plot.axes.directions, np.eye(3)):
+                self.assertTrue(np.all(np.isfinite(axis_dir)))
+                np.testing.assert_allclose(axis_dir, expected, atol=1e-7)
+        finally:
+            plot.close()
+
+    def test_vispy_structure_plot_vectorized_bonds_and_batched_halos(self):
+        plot = canvas_factory._create_vispy_structure_plot(None)
+        try:
+            n_atoms = 40
+            positions = np.column_stack(
+                [
+                    np.arange(n_atoms, dtype=np.float32) * 1.5,
+                    np.zeros(n_atoms, dtype=np.float32),
+                    (np.arange(n_atoms, dtype=np.float32) % 2) * 1.5,
+                ]
+            )
+            # Include a vertical bond and a coincident-atom degenerate pair.
+            positions[3] = positions[2] + np.array([0.0, 0.0, 2.0], dtype=np.float32)
+            positions[5] = positions[4]
+            bond_pairs = [(0, 1), (2, 3), (4, 5), (6, 7)]
+            bad_pairs = [(i, i + 1) for i in range(0, 30, 2)]
+
+            structure = SimpleNamespace(
+                numbers=np.full(n_atoms, 26, dtype=np.int32),
+                positions=positions,
+                cell=np.eye(3, dtype=np.float32) * 20.0,
+                atomic_properties={},
+                get_bad_bond_pairs=MagicMock(return_value=bad_pairs),
+                get_bond_pairs=MagicMock(return_value=bond_pairs),
+            )
+            plot.show_bond_flag = True
+            plot.scale_factor = 0.6
+            plot.show_structure(structure)
+
+            # Bonds are merged into a single mesh with precomputed finite normals.
+            self.assertEqual(len(plot.bond_items), 1)
+            self.assertIsInstance(plot._bond_meshdata, vispy_structure._ReusableSphereMeshData)
+            bond_verts = plot._bond_meshdata.get_vertices()
+            bond_norms = plot._bond_meshdata.get_vertex_normals()
+            self.assertTrue(np.all(np.isfinite(bond_verts)))
+            self.assertTrue(np.all(np.isfinite(bond_norms)))
+            # 3 valid bonds (pair (4, 5) is coincident) * 2 halves * base vertex count.
+            base_cyl_verts = plot.cylinder_meshdata.get_vertices().shape[0]
+            self.assertEqual(bond_verts.shape[0], 3 * 2 * base_cyl_verts)
+
+            # Short-contact halos are batched into a single _ReusableSphereMeshData mesh.
+            self.assertIsNotNone(plot._highlight_halo_mesh)
+            self.assertIsInstance(
+                plot._highlight_halo_meshdata, vispy_structure._ReusableSphereMeshData
+            )
+            sphere_verts = plot.sphere_meshdata.get_vertices().shape[0]
+            self.assertEqual(
+                plot._highlight_halo_meshdata.get_vertices().shape[0],
+                30 * sphere_verts,
+            )
+            scene_children_many = len(plot.view.scene.children)
+
+            # Highlighting fewer atoms reuses the single halo mesh node.
+            halo_mesh_ref = plot._highlight_halo_mesh
+            with patch.object(plot, "update", wraps=plot.update) as update_many:
+                plot.highlight_atoms(range(30), replace=True)
+                calls_many = update_many.call_count
+            with patch.object(plot, "update", wraps=plot.update) as update_two:
+                plot.highlight_atoms([0, 1], replace=True)
+                calls_two = update_two.call_count
+
+            self.assertIs(plot._highlight_halo_mesh, halo_mesh_ref)
+            self.assertEqual(len(plot.view.scene.children), scene_children_many)
+            self.assertEqual(calls_many, calls_two)
+
+            plot.reset_atom(0)
+            plot.reset_atom(1)
+            self.assertIsNone(plot._highlight_halo_mesh)
+            self.assertEqual(plot._highlighted_atoms, set())
+        finally:
+            plot.close()

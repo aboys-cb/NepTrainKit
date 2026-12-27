@@ -28,12 +28,15 @@ from NepTrainKit.logging_config import (
     set_log_level,
 )
 from NepTrainKit.runtime_package import MANAGED_RUNTIME_SPEC
+from NepTrainKit.ui.canvas import gl_probe
+from NepTrainKit.ui.canvas.canvas_factory import normalize_canvas_type
+from NepTrainKit.ui.dialogs import run_native_file_dialog
 from NepTrainKit.ui.messages import MessageManager
+from NepTrainKit.ui.threads import run_in_thread
 from NepTrainKit.ui.widgets import MyComboBoxSettingCard, DoubleSpinBoxSettingCard, LineEditSettingCard
 from NepTrainKit.ui.widgets import ColorSettingCard
 from NepTrainKit.core.types import (
     ForcesMode,
-    CanvasMode,
     NepBackend,
     get_configured_nep_backend,
     DataPrecision,
@@ -65,8 +68,6 @@ class SettingsWidget(ScrollArea):
         Parent container that hosts the settings page.
     """
 
-    canvasModeChanged = Signal(str)
-
     def __init__(self,parent):
         """Initialise setting groups, cards, and default values.
 
@@ -78,6 +79,10 @@ class SettingsWidget(ScrollArea):
 
         super().__init__(parent)
         self.setObjectName('SettingsWidget')
+        self._library_usage_token = None
+        self._library_usage_thread = None
+        self._library_usage_scan_root = None
+        self._cached_library_usage = None
         self.scrollWidget = QWidget()
 
         self.expand_layout = ExpandLayout(self.scrollWidget)
@@ -111,20 +116,24 @@ class SettingsWidget(ScrollArea):
             default=default_forces,
             parent=self.personal_group
         )
-        canvas_type = Config.get("widget","canvas_type",str(CanvasMode.AUTO.value))
+        raw_canvas_type = Config.get("widget", "canvas_type", None)
+        if raw_canvas_type is not None:
+            canvas_type = normalize_canvas_type(raw_canvas_type)
+            if str(raw_canvas_type).strip() != canvas_type:
+                Config.set("widget", "canvas_type", canvas_type)
 
-        self.canvas_card = MyComboBoxSettingCard(
-            OptionsConfigItem("canvas","canvas",CanvasMode(canvas_type),OptionsValidator(CanvasMode), EnumSerializer(CanvasMode)),
+        opengl_software = bool(Config.getboolean("widget", "opengl_software", False))
+        self.opengl_software_card = SwitchSettingCard(
             FluentIcon.BRUSH,
-            self.tr('Canvas Engine'),
-            self.tr("Choose GPU with vispy"),
-            texts=[
-             mode.value for mode in    CanvasMode
-
-            ],
-            default=canvas_type,
-            parent=self.personal_group
+            self.tr("Software OpenGL rendering"),
+            self.tr(
+                "Use software OpenGL fallback for remote desktop or unsupported GPUs (restart required)"
+            ),
+            parent=self.plot_group,
         )
+        self.opengl_software_card.setValue(opengl_software)
+        self._opengl_probe = None
+        self._refresh_opengl_status_content()
 
         language_config = normalize_language(Config.get("ui", "language", "auto"))
         self.language_card = SettingCard(
@@ -335,7 +344,6 @@ class SettingsWidget(ScrollArea):
         current_color = Config.get("plot", "current_color", palette.PLOT_CURRENT)
         structure_bg_color = Config.get("widget", "structure_bg_color", "#FFFFFF")
         structure_lattice_color = Config.get("widget", "structure_lattice_color", "#000000")
-        pg_size = Config.getint("widget", "pg_marker_size", 7) or 7
         vispy_size = Config.getint("widget", "vispy_marker_size", 6) or 6
         vispy_aa = Config.getfloat("widget", "vispy_marker_antialias", 0.5) or 0.5
         current_size = Config.getint("plot", "current_marker_size", 20) or 20
@@ -364,15 +372,6 @@ class SettingsWidget(ScrollArea):
         )
         self.face_alpha_card.setRange(0, 255)
         self.face_alpha_card.setValue(float(face_alpha))
-
-        self.pg_size_card = DoubleSpinBoxSettingCard(
-            FluentIcon.ALBUM,
-            self.tr('PyQtGraph scatter size'),
-            self.tr('Marker size for PyQtGraph canvas'),
-            self.plot_group
-        )
-        self.pg_size_card.setRange(1, 100)
-        self.pg_size_card.setValue(float(pg_size))
 
         self.vispy_size_card = DoubleSpinBoxSettingCard(
             FluentIcon.ALBUM,
@@ -527,12 +526,11 @@ class SettingsWidget(ScrollArea):
 
         self.expand_layout.addWidget(self.personal_group)
         # add plot setting cards into group before adding to layout
-        self.plot_group.addSettingCard(self.canvas_card)
+        self.plot_group.addSettingCard(self.opengl_software_card)
         self.plot_group.addSettingCard(self.optimization_forces_card)
         self.plot_group.addSettingCard(self.edge_color_card)
         self.plot_group.addSettingCard(self.face_color_card)
         self.plot_group.addSettingCard(self.face_alpha_card)
-        self.plot_group.addSettingCard(self.pg_size_card)
         self.plot_group.addSettingCard(self.vispy_size_card)
         self.plot_group.addSettingCard(self.vispy_aa_card)
         self.plot_group.addSettingCard(self.selected_color_card)
@@ -558,7 +556,9 @@ class SettingsWidget(ScrollArea):
         None
             Hooks persist user choices into the ``Config`` store.
         """
-        self.canvas_card.optionChanged.connect(self._on_canvas_mode_changed)
+        self.opengl_software_card.checkedChanged.connect(
+            lambda state: Config.set("widget", "opengl_software", state)
+        )
         self.radius_coefficient_Card.valueChanged.connect(lambda value:Config.set("widget","radius_coefficient",value))
         self.optimization_forces_card.optionChanged.connect(lambda option:Config.set("widget","forces_data",option ))
         self.language_combo.currentIndexChanged.connect(self._on_language_changed)
@@ -586,7 +586,7 @@ class SettingsWidget(ScrollArea):
         self.export_digits_card.valueChanged.connect(lambda value: Config.set("io", "export_significant_digits", int(value)))
         self.default_cfg_type_card.textChanged.connect(lambda v: Config.set("widget", "default_config_type", v))
         # plot settings
-        from NepTrainKit.core.types import Pens, Brushes
+        from NepTrainKit.ui.plot_style import Pens, Brushes
         def refresh_styles():
             Pens.update_from_config()
             Brushes.update_from_config()
@@ -595,7 +595,6 @@ class SettingsWidget(ScrollArea):
         self.face_color_card.colorChanged.connect(lambda v: (Config.set("plot", "marker_face_color", v), refresh_styles()))
         self.face_alpha_card.valueChanged.connect(lambda v: (Config.set("plot", "marker_face_alpha", int(v)), refresh_styles()))
 
-        self.pg_size_card.valueChanged.connect(lambda v: Config.set("widget", "pg_marker_size", int(v)))
         self.vispy_size_card.valueChanged.connect(lambda v: Config.set("widget", "vispy_marker_size", int(v)))
         self.vispy_aa_card.valueChanged.connect(lambda v: Config.set("widget", "vispy_marker_antialias", float(v)))
         self.structure_bg_color_card.colorChanged.connect(lambda v: Config.set("widget", "structure_bg_color", v))
@@ -611,25 +610,123 @@ class SettingsWidget(ScrollArea):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self.refresh_library_usage()
+        self.refresh_library_usage(async_scan=True)
 
-    def refresh_library_usage(self) -> None:
+    def closeEvent(self, event):
+        self._library_usage_token = None
+        thread = self._library_usage_thread
+        if thread is not None and getattr(self.window(), "_thread_shutdown", None) is None:
+            try:
+                if thread.isRunning():
+                    thread.quit()
+                    thread.wait(2000)
+            except RuntimeError:
+                pass
+        super().closeEvent(event)
+
+    def _apply_library_usage_content(self, headline: str, *, env_override: bool) -> None:
+        if env_override:
+            footer = self.tr("Overridden by the NEPTRAINKIT_LIBRARY environment variable")
+        else:
+            footer = self.tr(
+                "Choose a library for models and validation results. Existing files stay in their original library."
+            )
+        text = f"{headline}\n{footer}" if headline else footer
+        self.library_location_card.button.setEnabled(not env_override)
+        self.library_location_card.setContent(text)
+
+    def refresh_library_usage(self, async_scan: bool = False) -> None:
         """Show the library folder and how much disk space it uses."""
-        from NepTrainKit.core.validation.library import ENV_VAR, get_library
+        from NepTrainKit.core.validation.library import ENV_VAR, get_library, resolve_library_root
+
+        env_override = bool(os.environ.get(ENV_VAR))
+        if not async_scan:
+            self._library_usage_token = object()
+            self._library_usage_scan_root = None
+            try:
+                library = get_library()
+                total_bytes = sum(library.usage().values())
+                self._cached_library_usage = (library.root, total_bytes)
+                headline = self.tr("{path} · {size} used").format(
+                    path=library.root, size=_format_bytes(total_bytes)
+                )
+            except Exception as error:  # noqa: BLE001 - show the problem instead of failing the page
+                self._cached_library_usage = None
+                headline = self.tr("Library unavailable: {error}").format(error=error)
+            self._apply_library_usage_content(headline, env_override=env_override)
+            return
+
+        if getattr(getattr(self.window(), "_thread_shutdown", None), "closing", False):
+            return
 
         try:
-            library = get_library()
-            text = self.tr("{path} · {size} used").format(
-                path=library.root, size=_format_bytes(sum(library.usage().values()))
+            root = resolve_library_root().resolve()
+        except Exception:  # noqa: BLE001
+            root = None
+
+        cached = self._cached_library_usage
+        if cached is not None and root is not None and cached[0] == root:
+            headline = self.tr("{path} · {size} used").format(
+                path=cached[0], size=_format_bytes(cached[1])
             )
-        except Exception as error:  # noqa: BLE001 - show the problem instead of failing the page
-            text = self.tr("Library unavailable: {error}").format(error=error)
-        if os.environ.get(ENV_VAR):
-            text += "\n" + self.tr("Overridden by the NEPTRAINKIT_LIBRARY environment variable")
         else:
-            text += "\n" + self.tr("Choose a library for models and validation results. Existing files stay in their original library.")
-        self.library_location_card.button.setEnabled(not bool(os.environ.get(ENV_VAR)))
-        self.library_location_card.setContent(text)
+            headline = str(root) if root is not None else ""
+        self._apply_library_usage_content(headline, env_override=env_override)
+
+        thread = self._library_usage_thread
+        try:
+            scan_running = thread is not None and thread.isRunning()
+        except RuntimeError:
+            self._library_usage_thread = None
+            scan_running = False
+        if scan_running and self._library_usage_scan_root == root:
+            return
+
+        token = object()
+        self._library_usage_token = token
+        self._library_usage_scan_root = root
+
+        def _scan_usage():
+            library = get_library()
+            return library.root, sum(library.usage().values())
+
+        def _apply_result(result) -> None:
+            if self._library_usage_token is not token:
+                return
+            self._library_usage_thread = None
+            self._library_usage_scan_root = None
+            library_root, total_bytes = result
+            self._cached_library_usage = (library_root, total_bytes)
+            try:
+                headline_text = self.tr("{path} · {size} used").format(
+                    path=library_root, size=_format_bytes(total_bytes)
+                )
+                self._apply_library_usage_content(
+                    headline_text, env_override=bool(os.environ.get(ENV_VAR))
+                )
+            except RuntimeError:
+                pass
+
+        def _apply_error(message: str) -> None:
+            if self._library_usage_token is not token:
+                return
+            self._library_usage_thread = None
+            self._library_usage_scan_root = None
+            self._cached_library_usage = None
+            try:
+                headline_text = self.tr("Library unavailable: {error}").format(error=message)
+                self._apply_library_usage_content(
+                    headline_text, env_override=bool(os.environ.get(ENV_VAR))
+                )
+            except RuntimeError:
+                pass
+
+        self._library_usage_thread = run_in_thread(
+            self,
+            _scan_usage,
+            on_finished=_apply_result,
+            on_error=_apply_error,
+        )
 
     def choose_library_location(self) -> None:
         """Store ``validation/library_path``; the library is created there if needed."""
@@ -639,8 +736,11 @@ class SettingsWidget(ScrollArea):
             self.refresh_library_usage()
             return
 
-        path = QFileDialog.getExistingDirectory(
-            self, self.tr("Choose an empty folder or an existing library"), str(resolve_library_root())
+        path = run_native_file_dialog(
+            QFileDialog.getExistingDirectory,
+            self,
+            self.tr("Choose an empty folder or an existing library"),
+            str(resolve_library_root()),
         )
         if not path:
             return
@@ -686,11 +786,6 @@ class SettingsWidget(ScrollArea):
         )
         self.refresh_library_usage()
 
-    def _on_canvas_mode_changed(self, option: str) -> None:
-        """Persist and broadcast canvas changes for live result-view switching."""
-        Config.set("widget", "canvas_type", option)
-        self.canvasModeChanged.emit(str(option))
-
     def _on_language_changed(self, index: int) -> None:
         """Persist the selected UI language."""
         value = self.language_combo.itemData(index)
@@ -707,6 +802,63 @@ class SettingsWidget(ScrollArea):
         Config.set("logging", "level", level)
         set_log_level(level)
 
+    def _format_opengl_status(self, probe: gl_probe.GLProbeResult | None) -> str:
+        """Return a concise localized OpenGL renderer/version summary when available."""
+        if probe is None or getattr(probe, "is_headless", False):
+            return ""
+        renderer = str(getattr(probe, "renderer", "") or "").strip()
+        version = str(getattr(probe, "version", "") or "").strip()
+        if probe.available:
+            mode = (
+                self.tr("software fallback")
+                if probe.is_software
+                else self.tr("hardware")
+            )
+            if renderer and version:
+                return self.tr("Detected OpenGL: {renderer} ({version}, {mode})").format(
+                    renderer=renderer,
+                    version=version,
+                    mode=mode,
+                )
+            if renderer:
+                return self.tr("Detected OpenGL: {renderer} ({mode})").format(
+                    renderer=renderer,
+                    mode=mode,
+                )
+            if version:
+                return self.tr("Detected OpenGL: {version} ({mode})").format(
+                    version=version,
+                    mode=mode,
+                )
+            return self.tr("Detected OpenGL: {mode}").format(mode=mode)
+
+        reason = str(getattr(probe, "reason", "") or "").strip()
+        if renderer and version:
+            detail = f"{renderer} ({version})"
+        else:
+            detail = renderer or version
+        if detail and reason:
+            return self.tr("OpenGL unavailable: {detail} — {reason}").format(
+                detail=detail,
+                reason=reason,
+            )
+        if reason:
+            return self.tr("OpenGL unavailable: {reason}").format(reason=reason)
+        if detail:
+            return self.tr("OpenGL unavailable: {detail}").format(detail=detail)
+        return self.tr("OpenGL unavailable")
+
+    def _refresh_opengl_status_content(self, *, force_refresh: bool = False) -> None:
+        """Update the software-OpenGL setting card subtitle with probe diagnostics."""
+        base_content = self.tr(
+            "Use software OpenGL fallback for remote desktop or unsupported GPUs (restart required)"
+        )
+        probe = gl_probe.get_cached_opengl_probe(force_refresh=force_refresh)
+        self._opengl_probe = probe
+        diagnostic = self._format_opengl_status(probe)
+        content = f"{base_content}\n{diagnostic}" if diagnostic else base_content
+        self.opengl_software_card.setContent(content)
+
     def _runtime_health_description(self, report: RuntimeHealth) -> str:
         """Return a compact localized capability summary."""
         available = self.tr("Available")
@@ -714,7 +866,7 @@ class SettingsWidget(ScrollArea):
         cpu_status = available if report.cpu.available else unavailable
         cuda_status = available if report.cuda.available else unavailable
         adapter_version = report.adapters_version or self.tr("not installed")
-        return self.tr(
+        summary = self.tr(
             "Native helpers: {available}/{total} · nep-adapters: {version} · "
             "CPU: {cpu} · CUDA: {cuda}"
         ).format(
@@ -724,6 +876,20 @@ class SettingsWidget(ScrollArea):
             cpu=cpu_status,
             cuda=cuda_status,
         )
+        probe = getattr(self, "_opengl_probe", None)
+        if probe is not None and not getattr(probe, "is_headless", False):
+            if probe.available:
+                gl_mode = self.tr("Software") if probe.is_software else self.tr("Hardware")
+                gl_detail = probe.version or probe.renderer or gl_mode
+                gl_status = (
+                    f"{gl_detail} ({gl_mode})"
+                    if (probe.version or probe.renderer)
+                    else gl_mode
+                )
+            else:
+                gl_status = unavailable
+            summary = f"{summary} · OpenGL: {gl_status}"
+        return summary
 
     def _refresh_runtime_health_content(self) -> None:
         """Render the latest runtime capability snapshot on the settings card."""
@@ -732,7 +898,8 @@ class SettingsWidget(ScrollArea):
         )
 
     def refresh_runtime_health(self) -> None:
-        """Recheck native helpers and NEP backends without restarting."""
+        """Recheck native helpers, NEP backends, and OpenGL diagnostics without restarting."""
+        self._refresh_opengl_status_content(force_refresh=True)
         self._runtime_health = inspect_runtime_health()
         self._refresh_runtime_health_content()
         if not self._runtime_health.native_complete:

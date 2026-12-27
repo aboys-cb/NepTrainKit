@@ -14,7 +14,7 @@ import math
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Literal, Sequence
 
 import numpy as np
 from ase import Atoms
@@ -224,18 +224,29 @@ def _attach_minimal_metadata(atoms: Atoms, record: ResponseManifestRecord) -> No
 
 @dataclass(frozen=True)
 class LocalMagneticResponseParams:
-    response_kind: str = "Atom pair canting"
+    """Parameters for local spin-rotation and moment-magnitude response scan groups."""
+
+    response_kind: Literal[
+        "Single-spin tilt",
+        "Atom pair canting",
+        "Group pair canting",
+        "Moment magnitude",
+    ] = "Atom pair canting"
     coordinate_scan_deg: str = "-2,-1,0,1,2"
-    target_mode: str = "First eligible atom"
+    target_mode: Literal[
+        "First eligible atom",
+        "All eligible atoms",
+        "Explicit indices",
+    ] = "First eligible atom"
     target_indices: str = ""
-    pair_source: str = "Manual indices"
+    pair_source: Literal["Manual indices", "Auto by neighbor shell"] = "Manual indices"
     pair_left_indices: str = "1"
     pair_right_indices: str = "2"
     pair_shell: int = 1
     pair_shell_tolerance: float = 0.05
     pair_element_filter: str = ""
     pair_group_filter: str = ""
-    bond_filter_mode: str = "Any"
+    bond_filter_mode: Literal["Any", "Near axis", "Near plane"] = "Any"
     bond_filter_axis: tuple[float, float, float] = (0.0, 0.0, 1.0)
     bond_filter_tolerance: float = 20.0
     group_a: str = "A"
@@ -248,10 +259,17 @@ class LocalMagneticResponseParams:
 
 @dataclass(frozen=True)
 class TextureMagneticResponseParams:
-    response_kind: str = "Global anisotropy"
+    """Parameters for global-anisotropy and finite-q magnetic texture response scans."""
+
+    response_kind: Literal[
+        "Global anisotropy",
+        "Bulk / Bloch",
+        "Interfacial / Cycloidal",
+        "General spiral",
+    ] = "Global anisotropy"
     coordinate_scan: str = "-2,-1,0,1,2"
     rotation_axis: tuple[float, float, float] = (0.0, 1.0, 0.0)
-    q_definition: str | None = None
+    q_definition: Literal["Cell reciprocal vector", "Cartesian vector"] | None = None
     q_reciprocal_index: tuple[int, int, int] = (1, 0, 0)
     q_vector_cart: tuple[float, float, float] = (0.0, 0.0, 0.1)
     plane_normal: tuple[float, float, float] = (0.0, 1.0, 0.0)
@@ -261,19 +279,27 @@ class TextureMagneticResponseParams:
     include_time_reversal: bool = False
     require_commensurate: bool = True
     max_outputs: int = 100
-    texture_action: str = "Generate directions"
+    texture_action: Literal["Generate directions", "Rotate input moments"] = "Generate directions"
 
 
 @dataclass(frozen=True)
 class MagnetoelasticResponseParams:
-    structural_mode: str = "Isotropic volume"
+    """Parameters for coupled lattice-deformation and local spin-rotation response grids."""
+
+    structural_mode: Literal[
+        "Isotropic volume",
+        "Uniaxial strain",
+        "Biaxial strain",
+        "Symmetric shear",
+        "Bain / tetragonal",
+    ] = "Isotropic volume"
     structural_scan: str = "-0.02,-0.01,0,0.01,0.02"
     spin_scan_deg: str = "-2,0,2"
     rotation_axis: tuple[float, float, float] = (0.0, 1.0, 0.0)
     target_indices: str = "1"
     strain_axis: tuple[float, float, float] = (0.0, 0.0, 1.0)
     shear_direction: tuple[float, float, float] = (0.0, 1.0, 0.0)
-    bain_axis: str = "c"
+    bain_axis: Literal["a", "b", "c"] = "c"
     max_outputs: int = 100
 
 
@@ -284,6 +310,7 @@ class MagneticResponseScanOperation(StructureOperation):
         self.last_manifest = ResponseManifest()
         self._parent_occurrences: dict[str, int] = {}
 
+    @invalidate_changed_labels
     def run_structure(self, structure: Atoms, params: Any) -> list[Atoms]:
         if isinstance(params, LocalMagneticResponseParams):
             return self.generate_local(structure, params)
@@ -394,6 +421,7 @@ class MagneticResponseScanOperation(StructureOperation):
             raise ValueError(f"generated invalid magnetic response groups: {reasons}")
         return outputs
 
+    @invalidate_changed_labels
     def generate_local(self, structure: Atoms, params: LocalMagneticResponseParams) -> list[Atoms]:
         moments, source_id, parent = self._base(structure)
         outputs: list[Atoms] = []
@@ -694,6 +722,7 @@ class MagneticResponseScanOperation(StructureOperation):
         )
         return self._finish(outputs, records)
 
+    @invalidate_changed_labels
     def generate_magnetoelastic(self, structure: Atoms, params: MagnetoelasticResponseParams) -> list[Atoms]:
         moments, source_id, parent = self._base(structure)
         strains = _parse_scan(params.structural_scan, minimum_points=3)
@@ -758,12 +787,16 @@ class MagneticResponseScanOperation(StructureOperation):
                         mode="constant_volume",
                     ),
                 )
-                geometry = result[0]
-                deformation = geometry.cell.array.T @ np.linalg.inv(structure.cell.array.T)
+                if float(strain) == 0.0:
+                    geometry = structure.copy()
+                    deformation = np.eye(3)
+                else:
+                    geometry = result[0]
+                    deformation = geometry.cell.array.T @ np.linalg.inv(structure.cell.array.T)
                 structural_probe = "strain"
             else:
                 raise ValueError(f"unsupported structural response mode: {params.structural_mode}")
-            if params.structural_mode != "Bain / tetragonal":
+            if params.structural_mode != "Bain / tetragonal" and float(strain) != 0.0:
                 geometry.set_cell(structure.cell.array @ deformation.T, scale_atoms=True)
             frames = []
             for angle in angles:

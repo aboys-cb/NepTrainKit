@@ -302,7 +302,7 @@ QComboBox {
     border-radius: 6px;
     padding: 3px 8px;
     color: #1B1F23;
-    selection-background-color: #009FAA;
+    selection-background-color: #00757D;
     selection-color: #FFFFFF;
 }
 
@@ -348,7 +348,7 @@ QTabBar::tab:hover {
 
 QTabBar::tab:selected {
     background: #F9FBFD;
-    color: #009FAA;
+    color: #00757D;
     border-color: rgba(15, 23, 42, 0.065);
     border-bottom: 2px solid #009FAA;
     font-weight: 600;

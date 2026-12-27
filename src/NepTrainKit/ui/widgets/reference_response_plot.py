@@ -5,6 +5,7 @@ from functools import partial
 from html import escape
 
 from PySide6.QtCore import QCoreApplication
+from PySide6.QtGui import QColor, QPen
 from PySide6.QtWidgets import QFileDialog, QTabWidget, QFrame, QHBoxLayout, QTableWidgetItem, QVBoxLayout
 from qfluentwidgets import CaptionLabel, FluentIcon, PrimaryPushButton, PushButton, TransparentToolButton
 
@@ -15,6 +16,7 @@ from NepTrainKit.ui.widgets.validation_values import TABLE_ICON, show_curve_valu
 from NepTrainKit.ui.widgets.validation_model_picker import default_group_marker
 from NepTrainKit.core.io.atomic import atomic_text_output
 from NepTrainKit.core import MessageManager
+from NepTrainKit.ui.dialogs import run_native_file_dialog
 
 
 def _show_values(panel, summary, selected, entries):
@@ -150,7 +152,13 @@ def _show_values(panel, summary, selected, entries):
     buttons.addWidget(close)
 
     def save():
-        path, _ = QFileDialog.getSaveFileName(dialog, panel.tr("Export response values"), "", "CSV (*.csv)")
+        path, _ = run_native_file_dialog(
+            QFileDialog.getSaveFileName,
+            dialog,
+            panel.tr("Export response values"),
+            "",
+            "CSV (*.csv)",
+        )
         if path:
             try:
                 with atomic_text_output(path) as handle:
@@ -169,7 +177,20 @@ def _show_values(panel, summary, selected, entries):
 
 
 RATIO_AXES = {"moment_ratio": "M/M₀", "volume_ratio": "V/V₀"}
-SCAN_AXES = {**RATIO_AXES, "shear_yz": "γyz", "shear_zx": "γzx", "shear_xy": "γxy"}
+SCAN_AXES = {
+    **RATIO_AXES,
+    "shear_yz": "γyz",
+    "shear_zx": "γzx",
+    "shear_xy": "γxy",
+    "shear_strain": "Shear strain γ",
+    "strain": "Strain",
+    "slip_frac": "Slip fraction",
+    "slip": "Slip",
+    "displacement": "Displacement",
+    "reaction_coord": "Reaction coordinate",
+    "distance": "Distance (Å)",
+    "coord": "Scan coordinate",
+}
 
 
 def is_magnetic_eos(item):
@@ -250,9 +271,14 @@ def _draw_response_curves(panel, benchmark, entries):
     residual = panel._adaptive_layout and panel._eos_residual
     relative = scan and spec["quantity"] == "energy" and panel.relative_checkbox.isChecked() and not residual
     absolute = scan and spec["quantity"] == "energy" and spec["relative"] and not (relative or residual)
+    remove_scan_offset = scan and spec["quantity"] == "energy" and panel.scan_offset_checkbox.isChecked()
     ordinate = "ΔE" if relative or not scan else "E"
     if residual:
-        ordinate = QCoreApplication.translate("ValidationWorkspace", "Residual")
+        ordinate = QCoreApplication.translate("ValidationWorkspace", "Residual (Model − Ref)")
+        if remove_scan_offset:
+            ordinate += " · " + QCoreApplication.translate("ValidationWorkspace", "mean-removed")
+    elif remove_scan_offset:
+        ordinate += " · " + QCoreApplication.translate("ValidationWorkspace", "mean-removed")
 
     def energies(source, key, run=None):
         if not absolute:
@@ -295,15 +321,22 @@ def _draw_response_curves(panel, benchmark, entries):
         is_category = categorical or branch_meta.get("connected") is False or (
             not branch_meta and any(not isinstance(rows[i]["x"], (int, float))
                                     for _, _, indices in batch for i in indices))
-        indexed = is_category and coordinate != "structure" and any(len(indices) > 8 for _, _, indices in batch)
+        max_cat_len = max(
+            (len(str(rows[i]["label"])) for _, _, indices in batch for i in indices if i is not None and i < len(rows)),
+            default=0,
+        )
+        indexed = is_category and coordinate != "structure" and any(
+            len(indices) > 8 or (len(indices) >= 4 and max_cat_len > 8)
+            for _, _, indices in batch
+        )
         if indexed:
-            xlabel = panel.tr("Combination index")
+            xlabel = panel.tr("State index (hover for full label)")
         card = QFrame(panel.grid_container)
         card.setObjectName("magneticScanCard")
         card.setStyleSheet(f"#magneticScanCard {{background:{palette.PLOT_BACKGROUND};border:1px solid {palette.BORDER};border-radius:10px;}}")
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(4, 3, 4, 3)
-        layout.setSpacing(4)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(5)
         if len(batch) == 1:
             key, label, indices = batch[0]
             grouped = panel.eos_current_id is not None
@@ -372,22 +405,73 @@ def _draw_response_curves(panel, benchmark, entries):
             zero = min(value_at(reference, i) for i in indices) if relative and not residual and not spec["relative"] else 0.
             for series_index, (key, name, values) in enumerate(series_values):
                 offset = 0.
-                if scan and spec["quantity"] == "energy" and key is not None and panel.offset_checkbox.isChecked() and (residual or reference is not None):
+                if remove_scan_offset and key is not None and (residual or reference is not None):
                     offset = sum(values[i] if residual else values[i] - reference[i] for i in indices) / len(indices)
                 pen = panel._series_pen(key)
                 shifted = [v + .52 * (series_index - (len(series_values) - 1) / 2) / max(1, len(series_values)) for v in x] if is_category else x
                 y = [value_at(values, i) - zero - offset for i in indices]
-                curve = plot.plot(shifted, y,
-                                  pen=None if is_category else pen, symbol=symbol,
-                                  symbolSize=EOS_POINT_SIZE if panel._adaptive_layout else 5,
-                                  symbolPen=pen.color(), symbolBrush=pen.color(), name=escape(name))
-                curve.setProperty("groupId", branch_key)
-                if is_category:
-                    curve.sample_x = x
-                    curve.point_labels = labels
-                    curve.point_ids = [(branch_key, value) for value in x]
-                    curve.point_index = {value: i for i, value in enumerate(curve.point_ids)}
-                panel._register_curve(key, curve)
+                dense_branch = None
+                if (
+                    key is not None
+                    and scan
+                    and spec["quantity"] == "energy"
+                    and not residual
+                    and not is_category
+                    and getattr(panel, "dense_curve_enabled", False)
+                ):
+                    model_dense = (panel.dense_curves.get(benchmark["id"]) or {}).get(key) or {}
+                    dense_branch = (
+                        model_dense.get(f"{benchmark['id']}::{label}")
+                        or model_dense.get(branch_key)
+                        or (next(iter(model_dense.values())) if len(branches) == len(model_dense) == 1 else None)
+                    )
+                if dense_branch is not None and x and y:
+                    d_xs, d_vals = dense_branch
+                    # Align dense curve vertically to match the evaluated DFT anchor points exactly.
+                    shifts = []
+                    for ax, ay in zip(x, y):
+                        nearest = min(range(len(d_xs)), key=lambda idx: abs(d_xs[idx] - ax))
+                        if abs(d_xs[nearest] - ax) <= 1e-4 * max(1.0, abs(ax)) + 1e-6:
+                            shifts.append(d_vals[nearest] - ay)
+                    align_shift = sum(shifts) / len(shifts) if shifts else (min(d_vals) - min(y))
+                    d_y = [val - align_shift for val in d_vals]
+                    dense_line = plot.plot(d_xs, d_y, pen=pen, symbol=None, name=escape(name), auxiliary=True)
+                    dense_line.setProperty("groupId", branch_key)
+                    dense_line.setProperty("annotation", "dense_curve")
+                    panel._register_curve(key, dense_line)
+                    curve = plot.plot(
+                        shifted,
+                        y,
+                        pen=None,
+                        name=escape(name),
+                        symbol=symbol,
+                        symbolSize=max(5, (EOS_POINT_SIZE if panel._adaptive_layout else 5) - 1),
+                        symbolPen=pen.color(),
+                        symbolBrush=pen.color(),
+                    )
+                    curve.setProperty("groupId", branch_key)
+                    curve.setZValue(5.0)
+                    panel._register_curve(key, curve)
+                else:
+                    if key is None:
+                        ref_pen = QPen(QColor("#1E293B"), 1.8)
+                        ref_pen.setCosmetic(True)
+                        sym_pen, sym_brush = ref_pen, QColor("white")
+                    else:
+                        sym_pen, sym_brush = pen.color(), pen.color()
+                    curve = plot.plot(shifted, y,
+                                      pen=None if is_category else pen, symbol=symbol,
+                                      symbolSize=EOS_POINT_SIZE if panel._adaptive_layout else 6 if key is None else 5,
+                                      symbolPen=sym_pen, symbolBrush=sym_brush, name=escape(name))
+                    curve.setProperty("groupId", branch_key)
+                    if key is None:
+                        curve.setZValue(10.0)
+                    if is_category:
+                        curve.sample_x = x
+                        curve.point_labels = labels
+                        curve.point_ids = [(branch_key, value) for value in x]
+                        curve.point_index = {value: i for i, value in enumerate(curve.point_ids)}
+                    panel._register_curve(key, curve)
                 if scan and spec["quantity"] == "energy" and not residual and y:
                     minimum = min(range(len(y)), key=y.__getitem__)
                     marker = plot.plot([x[minimum]], [y[minimum]], pen=None, symbol="d", symbolSize=13,

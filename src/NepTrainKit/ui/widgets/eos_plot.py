@@ -51,8 +51,25 @@ def _read_eos_point(panel, label, name, reference, predicted, offset, curve, ind
 
 def _eos_canvas(panel, card, layout, reset, residual, relative):
     unit = "meV/atom" if residual or relative else "eV/atom"
-    ylabel = (panel.tr("Residual ΔE (meV/atom)") if residual else
-              panel.tr("Relative energy (meV/atom)") if relative else panel.tr("Energy (eV/atom)"))
+    aligned = panel.offset_checkbox.isChecked()
+    if residual:
+        ylabel = (
+            panel.tr("Residual ΔE · mean-removed (meV/atom)")
+            if aligned
+            else panel.tr("Raw residual ΔE (meV/atom)")
+        )
+    elif relative:
+        ylabel = (
+            panel.tr("Relative energy · mean-aligned (meV/atom)")
+            if aligned
+            else panel.tr("Relative energy (meV/atom)")
+        )
+    else:
+        ylabel = (
+            panel.tr("Energy · mean-aligned (eV/atom)")
+            if aligned
+            else panel.tr("Energy (eV/atom)")
+        )
     return energy_curve_canvas(panel, card, layout, reset, panel.tr("Volume (Å³/atom)"), ylabel,
                                "V = {:.4f} Å³/atom", unit, residual)
 
@@ -109,12 +126,15 @@ def _plot_group(panel, plot, readout, benchmark, entries, residual, relative, *,
     scale = 1000.0 if relative else 1.0
     reference = [(value - zero) * scale for value in summary["energies"]]
     if not residual:
+        ref_marker_pen = QPen(QColor("#1E293B"), 1.8)
+        ref_marker_pen.setCosmetic(True)
         curve = plot.plot(
             summary["volumes"], reference, pen=panel._series_pen(None),
-            symbol=symbol, symbolBrush=palette.PLOT_AXIS, symbolPen=palette.PLOT_AXIS,
-            symbolSize=EOS_POINT_SIZE if panel._adaptive_layout else 5, name=panel.tr("Reference"),
+            symbol=symbol, symbolBrush=QColor("white"), symbolPen=ref_marker_pen,
+            symbolSize=EOS_POINT_SIZE if panel._adaptive_layout else 6, name=panel.tr("Reference"),
         )
         curve.setProperty("groupId", benchmark["id"])
+        curve.setZValue(10.0)
         panel._register_curve(None, curve)
         if panel._adaptive_layout:
             curve.read_point = partial(_read_eos_point, panel, readout, prefix + panel.tr("Reference"),
@@ -139,14 +159,37 @@ def _plot_group(panel, plot, readout, benchmark, entries, residual, relative, *,
         else:
             energies = [(value - zero - offset) * scale for value in predicted]
         pen = panel._series_pen(key)
-        curve = plot.plot(volumes, energies, pen=pen, name=escape(name),
-                          symbol=symbol if panel._adaptive_layout or benchmark["id"] in panel.group_markers else None, symbolSize=EOS_POINT_SIZE if panel._adaptive_layout else 7,
-                          symbolBrush=pen.color(), symbolPen=pen.color())
-        curve.setProperty("groupId", benchmark["id"])
-        panel._register_curve(key, curve)
+        dense_set = panel.dense_curves.get(benchmark["id"], {}) if getattr(panel, "dense_curve_enabled", False) else {}
+        dense_branch = (dense_set.get(key) or {}).get(benchmark["id"]) if not residual else None
+        if dense_branch is not None:
+            d_vols, d_e = dense_branch
+            d_energies = [(value - zero - offset) * scale for value in d_e]
+            dense_line = plot.plot(d_vols, d_energies, pen=pen, name=escape(name), symbol=None, auxiliary=True)
+            dense_line.setProperty("groupId", benchmark["id"])
+            dense_line.setProperty("annotation", "dense_curve")
+            panel._register_curve(key, dense_line)
+            curve = plot.plot(
+                volumes,
+                energies,
+                pen=None,
+                name=escape(name),
+                symbol=symbol if panel._adaptive_layout or benchmark["id"] in panel.group_markers else "o",
+                symbolSize=max(5, (EOS_POINT_SIZE if panel._adaptive_layout else 7) - 1),
+                symbolBrush=pen.color(),
+                symbolPen=pen.color(),
+            )
+            curve.setProperty("groupId", benchmark["id"])
+            curve.setZValue(5.0)
+            panel._register_curve(key, curve)
+        else:
+            curve = plot.plot(volumes, energies, pen=pen, name=escape(name),
+                              symbol=symbol if panel._adaptive_layout or benchmark["id"] in panel.group_markers else None, symbolSize=EOS_POINT_SIZE if panel._adaptive_layout else 7,
+                              symbolBrush=pen.color(), symbolPen=pen.color())
+            curve.setProperty("groupId", benchmark["id"])
+            panel._register_curve(key, curve)
         if panel._adaptive_layout:
             curve.read_point = partial(_read_eos_point, panel, readout, prefix + name, ref, predicted, offset)
-        if not residual:
+        if not residual and dense_branch is None:
             _draw_eos_fit(panel, plot, key, volumes, predicted, details.get("model_fit", {}), zero, offset, scale)
 
 
@@ -164,23 +207,28 @@ def _draw_eos_fit(panel, plot, key, volumes, energies, fit, zero, offset, scale)
     line = plot.plot(x, y, pen=pen, auxiliary=True)
     line.setProperty("annotation", "eos_fit")
     panel._register_curve(key, line)
-    marker = plot.plot([fit["v0"]], [(fit["e0"] - zero - offset) * scale], pen=None,
-                       symbol="d", symbolSize=12, symbolPen=pen.color(), symbolBrush=pen.color(), auxiliary=True)
+    e0_val = (fit["e0"] - zero - offset) * scale
+    marker = plot.plot([fit["v0"]], [e0_val], pen=None,
+                       symbol="d", symbolSize=10, symbolPen=pen.color(), symbolBrush=pen.color(), auxiliary=True)
     marker.setProperty("annotation", "equilibrium")
     panel._register_curve(key, marker)
-    guide = plot.plot([fit["v0"], fit["v0"]], [min(y), max(y)], pen=pen, auxiliary=True)
+    # Compact V0 equilibrium tick instead of a full-height vertical line slashing across curves.
+    y_span = max(1e-6, float(max(y) - min(y)))
+    tick_half = 0.09 * y_span
+    guide = plot.plot([fit["v0"], fit["v0"]], [e0_val - tick_half, e0_val + tick_half], pen=pen, auxiliary=True)
     guide.setProperty("annotation", "equilibrium_volume")
     panel._register_curve(key, guide)
 
 
 def _missing_status(panel, name, run, details):
+    short_name = name.split(" / ")[-1]
     if not run and "previous_version" in details:
         return panel.tr("{name}: v{version} result · double-click the item to update").format(
-            name=name, version=details["previous_version"])
+            name=short_name, version=details["previous_version"])
     if not run:
-        return panel.tr("{name}: not run").format(name=name)
+        return panel.tr("{name}: not run").format(name=short_name)
     if run["status"] != "succeeded" or not details:
-        return panel.tr("{name}: unavailable").format(name=name)
+        return panel.tr("{name}: unavailable").format(name=short_name)
     return ""
 
 
@@ -269,7 +317,8 @@ def _draw_overlay(panel, residual, relative):
     card.setObjectName("eosOverlayCard")
     card.setStyleSheet(f"#eosOverlayCard {{ background: {palette.PLOT_BACKGROUND}; border: 1px solid {palette.BORDER}; border-radius: 10px; }}")
     layout = QVBoxLayout(card)
-    layout.setContentsMargins(4, 3, 4, 3)
+    layout.setContentsMargins(10, 8, 10, 8)
+    layout.setSpacing(5)
     target = next((item for _, item, _ in panel._groups if item["id"] == panel.eos_current_id), panel._groups[0][1])
     strip, reset, values = overlay_header(panel, card, layout, target["id"], target["name"])
     plot, readout = _eos_canvas(panel, card, layout, reset, residual, relative)
@@ -298,7 +347,7 @@ def energy_card_header(panel, card, card_layout, benchmark, key, tag, title_text
     heading = QHBoxLayout()
     card_layout.addLayout(heading)
     current = key == panel.eos_current_id
-    role = panel.tr("Current group") if current else panel.tr("Comparison group")
+    role = panel.tr("Current branch") if current else panel.tr("Comparison branch")
     badge = CaptionLabel(role if grouped else tag, card)
     badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
     badge.setFixedSize(badge.fontMetrics().horizontalAdvance(role) + 12 if grouped else 30, 24)
@@ -308,11 +357,15 @@ def energy_card_header(panel, card, card_layout, benchmark, key, tag, title_text
     symbol = panel.group_markers.get(key, "o")
     if panel._adaptive_layout:
         card.setProperty("groupId", key)
-        marker = GroupMarkerButton(symbol, card)
-        marker.setProperty("groupId", key)
-        marker.markerChanged.connect(lambda value, key=key: panel.markerRequested.emit(key, value))
-        heading.addWidget(marker)
-    heading.addWidget(badge)
+        if grouped:
+            marker = GroupMarkerButton(symbol, card)
+            marker.setProperty("groupId", key)
+            marker.markerChanged.connect(lambda value, key=key: panel.markerRequested.emit(key, value))
+            heading.addWidget(marker)
+    if grouped:
+        heading.addWidget(badge)
+    else:
+        badge.hide()
     heading.setSpacing(4 if panel._adaptive_layout else 8)
     title = BodyLabel(title_text, card)
     title_font = title.font()
@@ -409,20 +462,22 @@ def redraw_eos(panel):
             f"#eosGroupCard {{ background: {palette.PLOT_BACKGROUND}; border: 1px solid {palette.BORDER}; border-radius: 10px; }}"
         )
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(4, 3, 4, 3)
-        card_layout.setSpacing(4)
+        card_layout.setContentsMargins(10, 8, 10, 8)
+        card_layout.setSpacing(5)
         name = benchmark["name"].rsplit(" / ", 1)[-1]
         formula = summary.get("formula")
         group = (benchmark.get("source_ref") or {}).get("eos_group")
         grouped = panel.eos_current_id is not None and bool(group)
         title_text, branch = eos_group_title(str(group["value"]) if grouped else name, formula)
         if not grouped:
-            title_text = formula or name
+            title_text = name or formula or ""
         reset, values = energy_card_header(panel, card, card_layout, benchmark, benchmark["id"], tag,
                                       title_text, grouped, panel._total_groups > 1,
                                       len(panel._groups) == 1 and panel._total_groups > 1)
         status = [panel.tr("{count} volume points").format(count=len(summary["volumes"]))]
-        if branch:
+        if not grouped and formula and formula.lower() not in (title_text or "").lower():
+            status.insert(0, formula)
+        if branch and branch.lower() != (title_text or "").lower():
             status.insert(0, branch.replace("_", " "))
         warnings = list(summary.get("warnings", []))
         if warnings:

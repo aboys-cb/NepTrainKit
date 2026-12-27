@@ -61,7 +61,7 @@ class DistributionExplorerWidget(QWidget):
         self._field_specs: list[Any] = []
         self._field_by_key: dict[str, Any] = {}
         self._metric_by_key: dict[str, dict[str, Any]] = {}
-        self._canvas_type = str(canvas_type or Config.get("widget", "canvas_type", CanvasMode.PYQTGRAPH.value)).strip()
+        self._canvas_type = CanvasMode.VISPY.value
         self._plot_adapter, self._vispy_fallback_warned = create_distribution_plot_adapter(self._canvas_type, self)
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(4, 4, 4, 4)
@@ -168,14 +168,17 @@ class DistributionExplorerWidget(QWidget):
         control_layout.addWidget(self.includeNormCheck, 6, 2)
         control_layout.addWidget(self.analyzeButton, 6, 3)
 
+        self._control_frame = control_frame
         root_layout.addWidget(control_frame)
 
         result_frame = QFrame(self)
+        self._result_frame = result_frame
         result_layout = QVBoxLayout(result_frame)
         result_layout.setContentsMargins(0, 0, 0, 0)
         result_layout.setSpacing(2)
 
         result_selector = QWidget(self)
+        self._result_selector = result_selector
         result_selector_layout = QHBoxLayout(result_selector)
         result_selector_layout.setContentsMargins(0, 0, 0, 0)
         result_selector_layout.setSpacing(6)
@@ -200,10 +203,11 @@ class DistributionExplorerWidget(QWidget):
 
         root_layout.addWidget(result_frame)
 
-        self.setMinimumWidth(720)
+        self.setMinimumWidth(0)
         self._plot_adapter.set_bin_click_callback(self._select_bin)
         self.groupCombo.currentIndexChanged.connect(self._on_group_mode_changed)
-        self.scopeCombo.currentIndexChanged.connect(self._reload_fields)
+        self.scopeCombo.currentIndexChanged.connect(self._on_scope_changed)
+        self.fieldCombo.currentIndexChanged.connect(self._invalidate_stale_analysis)
 
         self._set_advanced_visible(False)
         self._on_group_mode_changed()
@@ -396,18 +400,39 @@ class DistributionExplorerWidget(QWidget):
         self._plot_adapter.clear()
         self._reload_fields()
 
+    def _invalidate_stale_analysis(self) -> None:
+        """Clear previous plot & analysis whenever scope or field changes so clicks never apply stale bins."""
+        if not self._analysis:
+            return
+        self._analysis = {}
+        self._metric_by_key.clear()
+        self.metricCombo.blockSignals(True)
+        self.seriesCombo.blockSignals(True)
+        self.metricCombo.clear()
+        self.seriesCombo.clear()
+        self.metricCombo.blockSignals(False)
+        self.seriesCombo.blockSignals(False)
+        self._plot_adapter.clear()
+        self.plotHintLabel.setText("")
+
+    def _on_scope_changed(self) -> None:
+        self._invalidate_stale_analysis()
+        self._reload_fields()
+
     def _reload_fields(self) -> None:
+        self.fieldCombo.blockSignals(True)
         self.fieldCombo.clear()
         self._field_specs = []
         self._field_by_key.clear()
-        if self._vispy_fallback_warned:
-            self.plotHintLabel.setText(
-                self.tr("Current canvas backend is vispy, but vispy plot failed to initialize; fallback to pyqtgraph.")
-            )
-        else:
-            self.plotHintLabel.setText("")
+        self.plotHintLabel.setText("")
 
         if self._data is None or not hasattr(self._data, "discover_atomic_numeric_fields"):
+            self.fieldCombo.blockSignals(False)
+            self._invalidate_stale_analysis()
+            self._control_frame.setVisible(False)
+            self._result_selector.setVisible(False)
+            self._plot_adapter.widget().setVisible(False)
+            self.statusLabel.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.statusLabel.setText(self.tr("Dataset does not support distribution analysis."))
             return
 
@@ -431,10 +456,18 @@ class DistributionExplorerWidget(QWidget):
             display = f"[{source}] {label} ({shape_text}, unit={unit})"
             self.fieldCombo.addItem(display, userData=key)
             self._field_by_key[key] = spec
+        self.fieldCombo.blockSignals(False)
 
-        if self.fieldCombo.count() == 0:
+        has_fields = self.fieldCombo.count() > 0
+        self._control_frame.setVisible(has_fields)
+        self._result_selector.setVisible(has_fields)
+        self._plot_adapter.widget().setVisible(has_fields)
+        if not has_fields:
+            self._invalidate_stale_analysis()
+            self.statusLabel.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.statusLabel.setText(self.tr("No numeric fields found in current scope."))
         else:
+            self.statusLabel.setAlignment(Qt.AlignmentFlag.AlignLeft)
             self.statusLabel.setText(
                 self.tr("{count} fields ready. Click Analyze.").format(count=self.fieldCombo.count())
             )

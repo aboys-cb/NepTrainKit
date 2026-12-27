@@ -1,0 +1,445 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) 2024, NepTrain Team
+# This file is distributed under the same license as the NepTrainKit
+# package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, 2026.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: NepTrainKit 3.0.1.dev16\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-25 09:59+0800\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: en\n"
+"Language-Team: en <LL@li.org>\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.18.0\n"
+
+#: ../../source/module/model-validation.md:1 79c73bc8541a41c68717f930950e812e
+msgid "模型验证（Model Validation）"
+msgstr "Model Validation"
+
+#: ../../source/module/model-validation.md:3 c7074730e8894e779762c4ce027d0bfa
+msgid ""
+"`模型验证` 用来把不同版本的 `nep.txt` 放在同一批参考数据上做对照。除了常规的能量、力、virial 和磁力误差，这一页也支持 EOS"
+" 状态方程、参考响应扫描、四态交换投影以及不依赖参考标签的物理自洽诊断。"
+msgstr ""
+"`Model Validation` lets you compare different versions of `nep.txt` on "
+"the exact same reference benchmarks. Beyond standard energy, force, "
+"virial, and magnetic-force errors, it supports EOS curves, reference "
+"response scans, four-state exchange projections, and reference-free "
+"derivative consistency checks."
+
+#: ../../source/module/model-validation.md:5 651910badb084c3ea8df615cb008d6d5
+msgid ""
+"和左侧的 [项目与数据管理](data-management.md) 分工明确：你在 `项目` 页登记模型版本，在 `模型验证` "
+"页跑基准、看曲线和比较不同版本之间的退化或改善。"
+msgstr ""
+"It pairs directly with [Projects & Data Management](data-management.md): "
+"you register model versions under `Projects`, then run benchmarks, "
+"inspect curves, and check regressions or improvements under `Model "
+"Validation`."
+
+#: ../../source/module/model-validation.md:6 458d14d8f14845ca8e35d75fae2c2011
+msgid "本页目录"
+msgstr "On this page"
+
+#: ../../source/module/model-validation.md:12 7906d34a130f4ac18c54b35ac6fc1a26
+msgid "快速上手：四步跑完一次模型对比"
+msgstr "Quick workflow: compare models in four steps"
+
+#: ../../source/module/model-validation.md:14 0b4067ce278b47769136d89b82f8ac52
+msgid "在 `项目` 页新建或拖入 `.txt` 权重文件，也可以把模型文件直接拖进 `模型验证` 页做临时对比。"
+msgstr ""
+"Register a `.txt` weight file under `Projects`, or drop a model file "
+"directly onto `Model Validation` for a quick ad-hoc comparison."
+
+#: ../../source/module/model-validation.md:15 600883d4c3d748bb8667f717ca22a12d
+msgid "点击顶部加载菜单，选择对应的参考数据类型（E/F/V/MF 精度、参考响应、EOS 或无参考诊断），导入带标签的 EXTXYZ 并选好所属验证套件。"
+msgstr ""
+"Open the top load menu, pick the benchmark type (E/F/V/MF accuracy, "
+"reference response, EOS, or reference-free diagnostic), import your "
+"labelled EXTXYZ file, and choose a suite."
+
+#: ../../source/module/model-validation.md:16 afe8f46cc0eb4a57ad73915e8c7c866c
+msgid "在顶部模型卡片栏确定“当前势”“基准势”和需要对照的模型；勾选左栏要运行的验证项，核对模型数、验证项数和任务数后点击运行。"
+msgstr ""
+"Set the current, baseline, and comparison potentials in the top model "
+"bar, check the benchmark items you want to run on the left, verify the "
+"model/item/task counts, and click Run."
+
+#: ../../source/module/model-validation.md:17 ac574c0031024e34a819d61920fbbac0
+msgid "先在「套件总览」扫一遍总表和红绿变化，再点具体卡片进入「验证曲线」或「套件图集」逐项复核。"
+msgstr ""
+"Start with the `Suite Overview` scorecard to spot regressions and "
+"improvements at a glance, then open `Validation Curves` or `Suite "
+"Gallery` to inspect individual plots."
+
+#: ../../source/module/model-validation.md:19 7208da7354b7410ea06dd10e86537287
+msgid "运行期间可以继续翻看页面，任务启动时已经固定了本次的模型和验证项范围，不会受浏览操作干扰。如果只想补算某一项里缺少结果或上次失败的模型，直接双击左栏该验证项即可；需要强制重算时，在运行菜单里选择「重新计算所选模型」。"
+msgstr ""
+"You can keep browsing while jobs run—the set of models and items is "
+"locked when the task starts. Double-click any item in the sidebar to "
+"compute only models that are missing or failed on that item, or choose "
+"`Recalculate selected models` from the Run menu to bypass cached results."
+
+#: ../../source/module/model-validation.md:21 5b485eebcd4b4b978f53c029e586e673
+msgid "套件、主题与模型卡片"
+msgstr "Suites, topics, and model cards"
+
+#: ../../source/module/model-validation.md:23 bc28c7fc2f464d2c8b009f2328ae70e7
+msgid ""
+"一般建议按材料体系或课题建一个验证**套件**（例如 `BFO`、`FeNi`），再按 "
+"EOS、MAE、交换响应、剪切等物理性质建**主题**来收纳验证项。同一份参考数据可以放进多个套件，每个套件独立维护自己的主题归属和显示名称。导入整个文件夹时，可以勾选「按来源文件夹建立主题」自动整理。"
+msgstr ""
+"Organize benchmarks by creating a **suite** per material system or study "
+"(such as `BFO` or `FeNi`) and grouping items into **topics** like EOS, "
+"MAE, exchange, or shear. One sealed dataset can belong to multiple "
+"suites, each keeping its own topic assignment and display name. When "
+"importing a folder, enable `Create topics from source folders` to group "
+"items automatically."
+
+#: ../../source/module/model-validation.md:25 f37da2b0c7df46098d8daa40c51e017a
+msgid "**顶部模型卡片**：按加入顺序排列，切基准时卡片位置不会乱跳。点图钉设为套件基准，点眼睛隐藏/显示该势曲线，点叉号移出对比，点模型名左侧色块可以自定义并记住曲线颜色。"
+msgstr ""
+"**Top model cards**: cards stay in the order you added them even when you"
+" change the baseline. Click the pin to mark the suite baseline, the eye "
+"to show or hide a model's curves, the close button to remove it from "
+"comparison, or the color swatch beside the name to set and remember a "
+"custom plot color."
+
+#: ../../source/module/model-validation.md:26 b8e5394bc4ac47548c629e91a62d8fec
+msgid ""
+"**添加势**：点击「添加势」（窄窗口中为 "
+"`+`），按项目名或模型名过滤后，为每个版本选定角色（当前势和基准势各最多一个，对比势可多选）。临时拖入的模型如果值得留档，点「保存势版本到项目」即可正式登记。"
+msgstr ""
+"**Add potentials**: click `Add potential` (`+` on narrow windows), filter"
+" by project or model name, and assign each row a role (at most one "
+"current and one baseline, plus any number of comparison models). If a "
+"temporary drag-and-drop model is worth keeping, click `Save potential to "
+"project`."
+
+#: ../../source/module/model-validation.md:27 94f937e39b0f4fceb9a9f3df877701dc
+msgid "**三种视角切换**：「套件总览」用表格并排对比所有模型与基准的差值；「套件图集」按当前筛选展示每项的第一张小图；点击任意行或小图进入「验证曲线」，切回时保留你刚才调整好的坐标视野。"
+msgstr ""
+"**Three views**: `Suite Overview` compares all models against the "
+"baseline in one table, `Suite Gallery` shows the lead plot for every "
+"filtered item, and clicking any row or thumbnail opens `Validation "
+"Curves` while preserving your zoom and pan state across tab switches."
+
+#: ../../source/module/model-validation.md:28 eacb109ab550458a8593ac9c704cd1a5
+msgid "**编辑与归档**：右键左栏卡片可改名、移动主题、编辑分析版本、移出套件或归档。编辑分析会保存成新版本并替换当前套件里的成员，旧快照和历史评估仍完整保留，其他套件不受影响。「归档」同样不会删除你的原始文件。"
+msgstr ""
+"**Edit and archive**: right-click a sidebar item to rename it, move it to"
+" another topic, edit its analysis recipe, remove it from the suite, or "
+"archive it. Editing saves a new version in the current suite while "
+"leaving the old snapshot, history, and other suites untouched. Archiving "
+"never deletes your original files."
+
+#: ../../source/module/model-validation.md:30 f0a58ee369014edb84650cf395a80cb4
+msgid "E/F/V/MF 标签精度"
+msgstr "E/F/V/MF reference accuracy"
+
+#: ../../source/module/model-validation.md:32 657c890201df4e0fafbcf550b8ba565a
+msgid ""
+"在加载菜单里选择「比较 E/F/V/MF "
+"标签误差」即可导入带参考标签的数据（支持填写分组字段，按构型类别统计误差）。每个模型都会在同一份封存数据上独立调用 NEPAdapters 计算。"
+msgstr ""
+"Choose `Compare E/F/V/MF label errors` in the load menu to import "
+"labelled EXTXYZ data (optionally specifying a grouping field for per-"
+"category statistics). Each model is evaluated independently on the same "
+"sealed snapshot via NEPAdapters."
+
+#: ../../source/module/model-validation.md:7 ca2690687c2e49d49ecff6a77f669f1e
+msgid "物理量"
+msgstr "Quantity"
+
+#: ../../source/module/model-validation.md:7 4989f88575a94949af5d8cc6b9ae0ba2
+msgid "参考输入与显示单位"
+msgstr "Input and display units"
+
+#: ../../source/module/model-validation.md:7 0e4485cbefd94da1bc89628fd78dd137
+msgid "统计口径"
+msgstr "Counted scope"
+
+#: ../../source/module/model-validation.md:7 3a7be16491de4947bccb11b8da4f1ff5
+msgid "能量 E"
+msgstr "Energy (E)"
+
+#: ../../source/module/model-validation.md:7 063372fd5bbe4fd18a6813b1b637f9f6
+msgid "总能量（eV），按原子数归一后显示为 `meV/atom`"
+msgstr "Total energy in eV, normalized per atom and shown in `meV/atom`"
+
+#: ../../source/module/model-validation.md:7 12d4c467381e49b3ad842173f2930699
+msgid "有标签的结构数、原子数与标量数"
+msgstr "Labelled frames, atoms, and scalar values"
+
+#: ../../source/module/model-validation.md:7 be1dc5b2546b40f39de626fd84af7ae2
+msgid "原子力 F"
+msgstr "Atomic forces (F)"
+
+#: ../../source/module/model-validation.md:7 4da1cf7042644b7ca907cd8b16361f39
+msgid "`eV/Å`，显示为 `meV/Å`"
+msgstr "`eV/Å`, shown in `meV/Å`"
+
+#: ../../source/module/model-validation.md:7 519b971496014c0d973fdccb6a692fe6
+#: 96ace84d1aec442e9ff18949140c4ff0
+msgid "有标签的结构数、原子数与三分量数"
+msgstr "Labelled frames, atoms, and 3D vector components"
+
+#: ../../source/module/model-validation.md:7 7f759b3510eb41e69221c211168e8679
+msgid "Virial V"
+msgstr ""
+
+#: ../../source/module/model-validation.md:7 308eda9441cc4176a9ad6517be2ee4df
+msgid "总 virial（eV），按原子数归一后显示为 `meV/atom`"
+msgstr "Total virial in eV, normalized per atom and shown in `meV/atom`"
+
+#: ../../source/module/model-validation.md:7 7982798dcaed4cf2b857d707765bcccf
+msgid "有标签的结构数与六分量数（`xx, yy, zz, xy, yz, zx`）"
+msgstr "Labelled frames and six components (`xx, yy, zz, xy, yz, zx`)"
+
+#: ../../source/module/model-validation.md:7 ab2048884a89486f93f31cdc55368dad
+msgid "磁力 MF"
+msgstr "Magnetic forces (MF)"
+
+#: ../../source/module/model-validation.md:7 1fba5a77c7524bf18a6607e183e10f9f
+msgid "读取 `force_mag` 或 `mforce`（`eV/μB`），显示为 `meV/μB`"
+msgstr "Read from `force_mag` or `mforce` (`eV/μB`), shown in `meV/μB`"
+
+#: ../../source/module/model-validation.md:41 210a4545a3314ba79240b526f34bd3bc
+msgid "统计遵循几条很直白的规则："
+msgstr "Accuracy metrics follow a few straightforward rules:"
+
+#: ../../source/module/model-validation.md:43 9c9ce7465d354585845b727174494447
+msgid ""
+"**缺标签不补零**：某一帧没有力或磁力标签，不影响其他帧，也不会把预测值凑成参考值；真实的零值标签则正常计入。包含 "
+"`NaN/Inf`、形状错误或互相冲突的标签会直接报错。"
+msgstr ""
+"**Missing labels are never zero-filled**: a frame without force or "
+"magnetic-force labels does not affect other frames and never treats "
+"predictions as references, whereas genuine zero labels are counted "
+"normally. `NaN`/`Inf`, shape mismatches, or conflicting labels fail "
+"explicitly."
+
+#: ../../source/module/model-validation.md:44 77ab646ff7e249918f1ebf9256bb192e
+msgid "**固定原子也如实统计**：从当前协议起直接读取参考文件中的原始力，不按磁矩是否为零自动筛掉原子；不输出磁力的模型会把磁力误差显示为不可用，其余有标签的量照常比较。"
+msgstr ""
+"**Fixed atoms are kept as labelled**: raw reference forces are read "
+"directly without silently filtering atoms by zero magnetic moment. Models"
+" that do not predict magnetic forces report MF as unavailable while still"
+" comparing all other labelled quantities."
+
+#: ../../source/module/model-validation.md:45 8f4ceb52c6f94d9ea56dc2680b3eb1fc
+msgid "**逐帧回归与误差对照**：曲线默认按基准误差从大到小排序，直观看出候选模型在哪些帧上改善或退化；切到「误差对照」后，横轴是基准误差、纵轴是候选误差，落在对角线下方就是改善。"
+msgstr ""
+"**Frame-by-frame regression and error comparison**: frames default to "
+"descending baseline error so you immediately see where a candidate "
+"improved or regressed. Switch to `Error comparison` to plot candidate "
+"error against baseline error—points below the diagonal indicate "
+"improvement."
+
+#: ../../source/module/model-validation.md:46 db9ef87ab9af47b9aa4b3b7555130c1e
+msgid "**不把低 RMSE 当外推保证**：数据用途（训练回归、开发验证或独立测试）由你明确标注，软件不会仅凭文件名推断它是不是独立测试集。"
+msgstr ""
+"**Low RMSE is not proof of generalization**: you declare whether a set is"
+" training regression, development validation, or holdout testing; "
+"NepTrainKit never guesses independence from a filename."
+
+#: ../../source/module/model-validation.md:48 07e06a5c671541e486cd623202d69ca9
+msgid "EOS 曲线与残差"
+msgstr "EOS curves and residuals"
+
+#: ../../source/module/model-validation.md:50 5592b62bb6e247529adc9ef3ca5fb573
+msgid ""
+"EOS 导入时会优先识别文件中的 `eos_group` "
+"字段，预览阶段设定的点形会被左栏、曲线和总览表一并沿用。所有二维验证曲线均采用轻量原生绘制，缩放、平移和悬停响应都很流畅。"
+msgstr ""
+"EOS import preselects `eos_group` when present, and markers chosen during"
+" preview carry over to the sidebar, plots, and scorecard. All 2D "
+"validation charts use lightweight native Qt rendering for smooth zooming,"
+" panning, and hover readouts."
+
+#: ../../source/module/model-validation.md:52 bb8125732579428cb04b68894927c287
+msgid "**分图、合并与残差**：默认按组分图，只有一组时自动铺满右侧；点「合并」可共用坐标轴，点「残差」看预测减参考的差值。勾选「去除常数偏移」会按组减去各自的平均偏差，适合对照曲线形状，但不能据此比较不同相之间的绝对能量高低。"
+msgstr ""
+"**Split, overlay, and residual views**: groups plot separately by default"
+" (a single group fills the pane). Toggle `Overlay groups` to share axes "
+"or `Residual` to inspect prediction minus reference. `Remove constant "
+"offset` subtracts each group's mean bias—handy for comparing curve "
+"shapes, but not for comparing absolute energies across phases."
+
+#: ../../source/module/model-validation.md:53 6ea71c1f5d714006a4dc95041e4b2b41
+msgid "**颜色、点形与读数**：模型颜色对应势函数卡片，灰色表示参考值，点形区分结构组。鼠标移到数据点附近即可读出同一体积下各可见曲线的数值，点击可把读数钉在图下。"
+msgstr ""
+"**Colors, markers, and hover readouts**: curve color follows the model "
+"card, gray marks reference data, and marker shape distinguishes structure"
+" groups. Hover near a sample to compare all visible curves at that "
+"volume, or click to pin the readout beneath the plot."
+
+#: ../../source/module/model-validation.md:54 8eb051edbf164665af17b406c2778be1
+msgid "**Birch–Murnaghan 拟合**：能量图在采样范围内叠加拟合曲线，并用菱形和竖线标出平衡体积 $V_0$；无法拟合时直接保留原始采样点。"
+msgstr ""
+"**Birch–Murnaghan fit**: energy curves overlay the fitted line across the"
+" sampled volume range and mark the equilibrium volume $V_0$ with a "
+"diamond and vertical line. When a fit cannot converge, the raw sampled "
+"curve is preserved."
+
+#: ../../source/module/model-validation.md:55 9774893bdcaa4d339dc47b6941645db7
+msgid ""
+"**固定磁态 EOS**：支持普通 NEP "
+"和自旋模型，并会核对不同体积点的输入磁序和磁矩模长是否一致。如果你要扫磁矩模长本身，请使用下面的参考响应分析，不要套用体积 EOS。"
+msgstr ""
+"**Fixed-spin EOS**: works for both standard and spin NEP models and "
+"checks that input magnetic ordering and moment magnitudes stay consistent"
+" across volumes. To scan moment magnitude itself, use reference response "
+"analysis instead of a volume EOS."
+
+#: ../../source/module/model-validation.md:57 3606dff013874894a8ffb5dfca5241be
+msgid "参考响应与四态交换投影"
+msgstr "Reference responses and four-state exchange"
+
+#: ../../source/module/model-validation.md:59 eb4a218044974fe09fba88d64bd6b30f
+msgid ""
+"如果参考数据不是单纯的体积 EOS，而是剪切、角度扫描、磁各向异性能或四态交换能差，从加载菜单选择「参考响应 · 扫描 / 能差 / "
+"组合」。软件会根据文件里的字段给出建议方案，你可以在保存前核对分组字段、参考态和单位换算："
+msgstr ""
+"For shear paths, angle scans, magnetic anisotropy energies, or four-state"
+" exchange differences, choose `Reference response · scan / energy "
+"difference / combination` from the load menu. NepTrainKit proposes a "
+"recipe from the available fields and lets you verify grouping, reference "
+"states, and unit scaling before saving:"
+
+#: ../../source/module/model-validation.md:61 0790d1497cf1427f9d080188bdeb6919
+msgid "**参考扫描曲线**：沿选定的扫描坐标画相对能量或应力曲线（可选第二坐标轴，二维稀疏点自动分片显示）。所有模型统一减去参考曲线的最低点，不各自平移。连续扫描用菱形标出采样最低点，它只代表已有采样里的最低值，不代表连续空间的真实极小值。"
+msgstr ""
+"**Reference scan curves**: plot relative energies or stresses along a "
+"scan coordinate (with an optional second axis that slices sparse 2D "
+"grids). Every model shifts by the same reference minimum rather than its "
+"own. A diamond marks the lowest sampled point—not necessarily the true "
+"continuous minimum."
+
+#: ../../source/module/model-validation.md:62 a97e270fbdd84b408909e9eefce193ac
+msgid "**状态能差**：按一个或多个字段分组，以每组唯一的参考态做差（例如 `direction, plane, angle_deg`）。"
+msgstr ""
+"**State energy differences**: group by one or more fields and subtract "
+"one unique reference state per group (for example `direction, plane, "
+"angle_deg`)."
+
+#: ../../source/module/model-validation.md:63 ca7d9a8767a148e78fda2e54099c2584
+#, python-brace-format
+msgid ""
+"**四态响应 / 交叉响应 / 自定义线性组合**：四态要求两个状态字段分别取 `-1/+1` 且原子几何一致，计算 $E_{++} + "
+"E_{--} - E_{+-} - E_{-+}$；交叉响应取 `0/1`；也可以在「有符号状态组合」里直接填状态与系数，不执行任意脚本表达式。"
+msgstr ""
+"**Four-state, cross, and signed combinations**: four-state responses "
+"require two `-1/+1` state fields on identical atomic geometry to compute "
+"$E_{++} + E_{--} - E_{+-} - E_{-+}$; cross responses use `0/1`; `Signed "
+"state combination` accepts explicit states and coefficients directly "
+"without evaluating arbitrary expressions."
+
+#: ../../source/module/model-validation.md:64 26d07defd6f54f6297849ec3fd8f7c2c
+#, python-brace-format
+msgid ""
+"**四态交换投影**：勾选「提取单位自旋双线性交换投影」后，按 $H = \\sum \\mathbf{e}_i^{\\mathsf T} "
+"\\mathbf{J}_{ij} \\mathbf{e}_j$ "
+"约定填写有序原子对、编号起点和重数。程序会检查两次自旋扰动是否独立、模长和其他自旋是否保持不变，只报告实际采样到的方向投影；配对方向齐全时同时给出对称部分和"
+" D 投影，不会凭空补全未采样的张量分量。"
+msgstr ""
+"**Four-state exchange projection**: enable `Extract unit-spin bilinear "
+"exchange projection` using the $H = \\sum \\mathbf{e}_i^{\\mathsf T} "
+"\\mathbf{J}_{ij} \\mathbf{e}_j$ convention and specify the ordered atom "
+"pair, index base, and multiplicity. NepTrainKit verifies that the two "
+"spin perturbations are independent while magnitudes and spectator spins "
+"stay fixed, reporting only the directions actually sampled (plus "
+"symmetric and D projections when paired directions are present) without "
+"inventing unsampled tensor components."
+
+#: ../../source/module/model-validation.md:65 00383e204f304462b6c6081f7c2bb40e
+msgid ""
+"**元数据补充与批量导入**：分组信息如果只写在文件名或外部表格里，可以通过「导入分组元数据 CSV」按 `frame_index` 或 "
+"`frame_id` 补充映射，不改动原始 XYZ。批量导入支持多选文件或递归扫目录，导入前会在后台预览并提示批内重复结构数量。"
+msgstr ""
+"**External metadata and batch import**: if group or scan fields live "
+"outside the XYZ file, attach a CSV keyed by `frame_index` or `frame_id` "
+"via `Import group metadata CSV` without altering the original XYZ. Batch "
+"import supports multi-file selection or recursive folders, previews every"
+" item in the background, and flags duplicate structures inside the batch."
+
+#: ../../source/module/model-validation.md:67 98f46a7e4e0445b8b0bb466f0ab223d7
+msgid ""
+"离散响应（四态、交叉、组合）在图上会略微错开不同模型的横坐标避免点位重叠，错开的横向位置本身不是新的物理量。点开数值窗口可以核对原始帧编号、组合系数、逐点误差和局部三点曲率，并导出"
+" CSV。"
+msgstr ""
+"Discrete responses (four-state, cross, and linear combinations) offset "
+"models slightly along x so markers do not overlap; that horizontal jitter"
+" is visual only. Open the Values table to inspect original frame indices,"
+" combination weights, point-by-point errors, and local three-point "
+"curvature, or export them to CSV."
+
+#: ../../source/module/model-validation.md:69 c8e97bdc411b4e92a956a8e198051ff9
+msgid "无参考诊断"
+msgstr "Reference-free diagnostics"
+
+#: ../../source/module/model-validation.md:71 f0e033f7043c4b31ac6bc60df57e4d8f
+msgid "无参考诊断不要求 DFT 标签，而是直接沿着位移、应变或自旋微扰扫描势函数，对照解析导数（力或磁力）与有限差分是否自洽。"
+msgstr ""
+"Reference-free diagnostics need no DFT labels: they perturb coordinates, "
+"strain, or spins directly and check whether the potential's analytical "
+"derivatives (forces or magnetic forces) match finite differences."
+
+#: ../../source/module/model-validation.md:73 d53b10d528014711ba0c34a56836599d
+msgid ""
+"视图可统一切换能量响应、能量导数和导数残差，竖线标出初始点。导数图同时画出解析值、全扫描点近似差分以及原点 $h/4$ "
+"差分（残差取解析值减差分）；导数按总能量（eV）和实际扫描坐标计算，能量响应按 `meV/atom` "
+"归一化。自洽检查通过说明势函数求导没有数值毛病，但并不替代参考精度验证。"
+msgstr ""
+"Switch across energy response, energy derivative, and derivative residual"
+" views, with a vertical line marking the unperturbed origin. Derivative "
+"plots compare analytical values against full-scan and origin $h/4$ finite"
+" differences (residual = analytical minus finite difference), computed in"
+" total energy (eV) over the actual scan coordinate while energy response "
+"is normalized in `meV/atom`. Passing self-consistency rules out "
+"derivative bugs, but does not replace accuracy validation against "
+"reference data."
+
+#: ../../source/module/model-validation.md:75 691e1a1e9c85469fb8bfd3a1c70b5d9f
+msgid "预测缓存、分享包与命令行"
+msgstr "Prediction cache, share packages, and CLI"
+
+#: ../../source/module/model-validation.md:77 b8edd70d1ff2497f94a5d929236450fb
+msgid ""
+"**按内容哈希复用缓存**：每次预测都绑定模型 SHA-256、数据 SHA-256、所选帧和运行环境，存在库目录的 "
+"`cache/predictions/` 下。同一模型在同一份数据上换不同分析方案时会自动复用已有预测，不用重复算。旧版 EFV "
+"也可以从运行菜单导入带 `prediction.meta.json` 的 `.out` "
+"缓存，程序会严格核对每个文件的哈希、形状和参考列；对不上时保留原文件并重新计算。"
+msgstr ""
+"**Hash-keyed prediction cache**: predictions are keyed by model SHA-256, "
+"dataset SHA-256, selected frames, and runtime environment under "
+"`cache/predictions/`. Changing the analysis recipe on the same model and "
+"data reuses cached predictions automatically. Legacy EFV items can also "
+"import `.out` caches accompanied by `prediction.meta.json`; NepTrainKit "
+"verifies every file hash, array shape, and reference column and "
+"recalculates if anything mismatches."
+
+#: ../../source/module/model-validation.md:78 e8b1790efdab451f97c57b5229abc8f9
+msgid "**分享包**：导出的分享包包含参考数据、主题归属和分析设置，不含预测结果，方便团队成员用同一套基准验证各自的新模型。"
+msgstr ""
+"**Share packages**: exported packages bundle sealed reference data, topic"
+" structure, and analysis recipes without predictions so collaborators can"
+" evaluate their own models on identical benchmarks."
+
+#: ../../source/module/model-validation.md:79 3b7f39309f9940f58c57dcac2dae65dc
+msgid ""
+"**命令行运行**：所有导入和套件评测都可以不打开图形界面直接在终端或作业脚本里运行，支持 `nepkit validate` 或 "
+"`nepkit-validate`，详见 [命令行使用指南](../workflows/run-workflow-from-cli.md)。"
+msgstr ""
+"**Command-line execution**: every import and suite evaluation also runs "
+"headlessly from a shell or HPC job via `nepkit validate` (or `nepkit-"
+"validate`); see [Command-Line & Script Automation](../workflows/run-"
+"workflow-from-cli.md)."

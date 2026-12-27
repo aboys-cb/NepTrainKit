@@ -14,12 +14,15 @@ from vispy.visuals import Visual
 
 VERT_SHADER = """
 attribute vec2 a_position;
+attribute vec4 a_color;
 uniform float u_size;
 uniform float u_pixel_scale;
+varying vec4 v_color;
 
 void main(void) {
     gl_Position = $transform(vec4(a_position, 0.0, 1.0));
     gl_PointSize = max(1.0, u_size * u_pixel_scale);
+    v_color = a_color;
 }
 """
 
@@ -27,10 +30,12 @@ void main(void) {
 FRAG_SHADER = """
 uniform vec4 u_face_color;
 uniform vec4 u_edge_color;
+uniform float u_use_vertex_color;
 uniform float u_size;
 uniform float u_pixel_scale;
 uniform float u_edge_width;
 uniform float u_antialias;
+varying vec4 v_color;
 
 void main(void) {
     vec2 p = gl_PointCoord.xy - vec2(0.5, 0.5);
@@ -53,7 +58,9 @@ void main(void) {
         float edge_outer = min(0.5, edge_start + aa);
         edge_mix = smoothstep(edge_inner * edge_inner, edge_outer * edge_outer, r2);
     }
-    vec4 color = mix(u_face_color, u_edge_color, edge_mix);
+    vec4 face = mix(u_face_color, v_color, u_use_vertex_color);
+    vec4 edge = mix(u_edge_color, vec4(v_color.rgb * 0.72, v_color.a), u_use_vertex_color);
+    vec4 color = mix(face, edge, edge_mix);
     color.a *= coverage;
     if (color.a <= 0.0) {
         discard;
@@ -79,14 +86,18 @@ class FastScatterVisual(Visual):
 
     def __init__(self, **_kwargs):
         self._pos_vbo = gloo.VertexBuffer()
+        self._color_vbo = gloo.VertexBuffer()
         self._index_buffer_obj = None
+        self._index_count = None
         self._pos = np.empty((0, 2), dtype=np.float32)
+        self._point_colors = None
         self._face_color = (1.0, 1.0, 1.0, 1.0)
         self._edge_color = (1.0, 1.0, 1.0, 1.0)
         self._edge_width = 1.0
         self._antialias = 1.0
         self._size = 6.0
         self._pos_changed = True
+        self._color_changed = True
         self._style_changed = True
         super().__init__(vcode=VERT_SHADER, fcode=FRAG_SHADER)
         self._draw_mode = "points"
@@ -100,6 +111,10 @@ class FastScatterVisual(Visual):
     @property
     def positions(self):
         return self._pos
+
+    @property
+    def index_count(self):
+        return self._index_count
 
     def _rgba(self, color, fallback=(1.0, 1.0, 1.0, 1.0)):
         if color is None:
@@ -120,6 +135,7 @@ class FastScatterVisual(Visual):
         edge_width=1.0,
         antialias=1.0,
         symbol=None,
+        point_colors=None,
         **_kwargs,
     ):
         t0 = time.perf_counter()
@@ -129,12 +145,26 @@ class FastScatterVisual(Visual):
         if pos.ndim != 2 or pos.shape[1] not in (2, 3):
             raise ValueError("FastScatterVisual pos must have shape (N, 2) or (N, 3)")
         self._pos = np.ascontiguousarray(pos[:, :2], dtype=np.float32)
+        if point_colors is not None:
+            colors = np.asarray(point_colors, dtype=np.float32)
+            if colors.ndim == 2 and colors.shape[0] == self._pos.shape[0] and colors.shape[1] == 4:
+                self._point_colors = np.ascontiguousarray(colors, dtype=np.float32)
+            else:
+                logger.warning(
+                    "FastScatterVisual ignored invalid point_colors shape {} for {} points",
+                    colors.shape,
+                    self._pos.shape[0],
+                )
+                self._point_colors = None
+        else:
+            self._point_colors = None
         self._size = float(size or 1)
         self._face_color = self._rgba(face_color)
         self._edge_color = self._rgba(edge_color, fallback=self._face_color)
         self._edge_width = max(0.0, float(edge_width or 0.0))
         self._antialias = max(0.0, float(antialias or 0.0))
         self._pos_changed = True
+        self._color_changed = True
         self._style_changed = True
         self.update()
         _perf_log(
@@ -148,11 +178,13 @@ class FastScatterVisual(Visual):
         t0 = time.perf_counter()
         if indices is None:
             self._index_buffer_obj = None
+            self._index_count = None
             count = 0
         else:
-            indices = np.asarray(indices, dtype=np.uint32)
-            self._index_buffer_obj = gloo.IndexBuffer(np.ascontiguousarray(indices))
+            indices = np.ascontiguousarray(indices, dtype=np.uint32)
             count = int(indices.size)
+            self._index_count = count
+            self._index_buffer_obj = gloo.IndexBuffer(indices) if count > 0 else None
         self._index_buffer = self._index_buffer_obj
         self.update()
         _perf_log(
@@ -165,7 +197,7 @@ class FastScatterVisual(Visual):
         view.view_program.vert["transform"] = view.transforms.get_transform()
 
     def _prepare_draw(self, view=None):
-        if self._pos.size == 0:
+        if self._pos.size == 0 or self._index_count == 0:
             return False
         total_t0 = time.perf_counter()
         upload_ms = 0.0
@@ -176,10 +208,22 @@ class FastScatterVisual(Visual):
             self.shared_program["a_position"] = self._pos_vbo
             self._pos_changed = False
             upload_ms = (time.perf_counter() - t0) * 1000
+        if self._color_changed:
+            if self._point_colors is not None:
+                self._color_vbo.set_data(self._point_colors)
+                self.shared_program["a_color"] = self._color_vbo
+                self.shared_program["u_use_vertex_color"] = 1.0
+            else:
+                self.shared_program["a_color"] = self._face_color
+                self.shared_program["u_use_vertex_color"] = 0.0
+            self._color_changed = False
         if self._style_changed:
             t0 = time.perf_counter()
             self.shared_program["u_face_color"] = self._face_color
             self.shared_program["u_edge_color"] = self._edge_color
+            if self._point_colors is None:
+                self.shared_program["a_color"] = self._face_color
+                self.shared_program["u_use_vertex_color"] = 0.0
             self.shared_program["u_size"] = self._size
             self.shared_program["u_edge_width"] = self._edge_width
             self.shared_program["u_antialias"] = self._antialias

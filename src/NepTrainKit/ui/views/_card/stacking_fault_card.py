@@ -99,17 +99,4 @@ class StackingFaultCard(MakeDataCard):
 
     def from_dict(self, data_dict):
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        if raw_params:
-            params = StackingFaultParams(
-                hkl=raw_params.get("hkl", [1, 1, 1]),
-                step=raw_params.get("step", [0.0, 1.0, 0.5]),
-                layers=raw_params.get("layers", 1),
-            )
-        else:
-            params = StackingFaultParams(
-                hkl=data_dict.get("hkl", [1, 1, 1]),
-                step=data_dict.get("step", [0.0, 1.0, 0.5]),
-                layers=data_dict.get("layers", [1])[0],
-            )
-        self.set_params(params)
+        self.restore_params_from_dict(StackingFaultParams, data_dict)

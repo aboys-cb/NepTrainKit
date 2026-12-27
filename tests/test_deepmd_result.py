@@ -234,11 +234,86 @@ def test_deepmd_alignment_mismatch_recalculates_without_touching_imported_output
     result.load()
 
     assert result.load_flag
+    assert not result.uses_imported_predictions
+    assert result.prediction_fallback_to_nep is True
+    assert result.prediction_source == "nep_fallback"
+    assert result.prediction_model_path == result.nep_txt_path
+    assert result.prediction_fallback_reason and "e_peratom" in result.prediction_fallback_reason
     assert warnings and "will recalculate them in memory" in warnings[0]
+    assert "NEP" in warnings[0]
     assert {name: (tmp_path / name).read_bytes() for name in outputs} == outputs
     assert result.mforce is None
     np.testing.assert_allclose(result.energy.all_data, [[1, 1.2], [2, 2.4]])
     np.testing.assert_allclose(result.descriptor.all_data, np.ones((2, 2)))
+
+
+def test_deepmd_missing_outputs_fallback_marks_nep_provenance_and_warns(tmp_path: Path, monkeypatch):
+    structures = [
+        _labeled_structure(1.0, [[1.0, 2.0, 3.0]]),
+        _labeled_structure(2.0, [[4.0, 5.0, 6.0]]),
+    ]
+    data = tmp_path / "data"
+    data.mkdir()
+    result = DeepmdResultData.from_path(data, structures=structures)
+    result.set_cache_outputs_override(False)
+    result.calculator_factory = lambda _: SimpleNamespace(
+        descriptors=lambda frames, **kwargs: np.ones((len(frames), 2), dtype=np.float32),
+        predict=lambda _: SimpleNamespace(
+            energy=[1.5, 2.5], forces=np.zeros((2, 3)), structure_virials=np.zeros((2, 9))
+        ),
+    )
+    warnings: list[str] = []
+    statuses: list[str] = []
+    monkeypatch.setattr(MessageManager, "send_warning_message", warnings.append)
+    result.predictionStatusSignal.connect(statuses.append)
+
+    result.load()
+
+    assert result.load_flag
+    assert not result.uses_imported_predictions
+    assert result.prediction_fallback_to_nep is True
+    assert result.prediction_source == "nep_fallback"
+    assert result.prediction_model_path == result.nep_txt_path
+    assert result.prediction_model_name == "NEP89"
+    assert result.prediction_fallback_reason
+    assert warnings and "falling back to NEP (NEP89)" in warnings[0]
+    assert statuses and any("NEP89" in msg for msg in statuses)
+    np.testing.assert_allclose(result.energy.all_data, [[1.0, 1.5], [2.0, 2.5]])
+
+
+def test_deepmd_partial_mismatched_energy_output_rejects_stale_descriptor_and_pca(tmp_path: Path, monkeypatch):
+    structures = [
+        _labeled_structure(1.0, [[1.0, 2.0, 3.0]]),
+        _labeled_structure(2.0, [[4.0, 5.0, 6.0]]),
+    ]
+    data = tmp_path / "data"
+    data.mkdir()
+    (tmp_path / "test_result.e_peratom.out").write_text("2 91\n1 92\n", encoding="utf-8")
+    stale_desc = np.arange(12, dtype=np.float32).reshape(2, 6)
+    np.savetxt(tmp_path / "descriptor.out", stale_desc, fmt="%.6g")
+    np.save(tmp_path / "descriptor.pca2.npy", np.array([[99.0, 99.0], [88.0, 88.0]], dtype=np.float32))
+
+    fresh_desc = np.array(
+        [[1.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 2.0, 0.0, 0.0, 0.0, 0.0]],
+        dtype=np.float32,
+    )
+    result = DeepmdResultData.from_path(data, structures=structures)
+    result.calculator_factory = lambda _: SimpleNamespace(
+        descriptors=lambda frames, **kwargs: fresh_desc,
+        predict=lambda _: SimpleNamespace(
+            energy=[1.1, 2.2], forces=np.zeros((2, 3)), structure_virials=np.zeros((2, 9))
+        ),
+    )
+    warnings: list[str] = []
+    monkeypatch.setattr(MessageManager, "send_warning_message", warnings.append)
+
+    result.load()
+
+    assert result.load_flag
+    assert result.prediction_fallback_to_nep is True
+    assert result.prediction_source == "nep_fallback"
+    assert warnings and "will recalculate them in memory" in warnings[0]
+    assert not np.allclose(result.descriptor.all_data, [[99.0, 99.0], [88.0, 88.0]])
 
 
 def test_deepmd_explicit_model_uses_its_predictions_and_preserves_imported_evaluation(tmp_path: Path):
@@ -268,6 +343,9 @@ def test_deepmd_explicit_model_uses_its_predictions_and_preserves_imported_evalu
     imported.calculator_factory = calculator
     imported.load()
     assert imported.load_flag and imported.uses_imported_predictions
+    assert imported.prediction_source == "deepmd_imported"
+    assert imported.prediction_fallback_to_nep is False
+    assert imported.prediction_model_path is None
     assert imported.energy.y[0] == 91
     assert not called
 
@@ -277,8 +355,127 @@ def test_deepmd_explicit_model_uses_its_predictions_and_preserves_imported_evalu
         result.set_cache_outputs_override(True)
         result.load()
         assert result.load_flag and not result.uses_imported_predictions
+        assert result.prediction_source == "nep"
+        assert result.prediction_fallback_to_nep is False
+        assert result.prediction_model_path == model
+        assert result.prediction_model_name == model.name
         assert result.energy.y[0] == expected
         assert result.mforce is None
         np.testing.assert_allclose(result.descriptor.all_data, [[1, 1]])
     assert called == list(models)
     assert {name: (tmp_path / name).read_bytes() for name in outputs} == outputs
+
+
+def test_deepmd_raw_shares_vectors_and_norm_syncs_aux_datasets(tmp_path: Path):
+    from NepTrainKit.config import Config
+    from NepTrainKit.core.types import ForcesMode
+
+    for name, text in {
+        "test_result.e_peratom.out": "1.0 1.1\n2.0 2.1\n",
+        "test_result.fr.out": "1 2 3 1 2 3\n4 5 6 4 5 6\n7 8 9 7 8 9\n",
+        "test_result.v_peratom.out": "0 0 0 0 0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 0 0 0 0 0\n",
+        "test_result.fm.out": "1 0 0 1 0 0\n0 1 0 0 1 0\n0 0 1 0 0 1\n",
+    }.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+
+    def _make_result():
+        res = DeepmdResultData(
+            tmp_path / "nep.txt",
+            tmp_path,
+            tmp_path / "test_result.e_peratom.out",
+            tmp_path / "test_result.fr.out",
+            tmp_path / "test_result.v_peratom.out",
+            tmp_path / "descriptor.out",
+            spin_out_path=tmp_path / "test_result.fm.out",
+            cached_outputs_only=True,
+        )
+        res._atoms_dataset = StructureData([_structure(1), _structure(2)])
+        res.atoms_num_list = np.array([1, 2], dtype=np.int64)
+        res._descriptor_dataset = res._energy_dataset = None
+        res._descriptor_dataset = res._result_plot_data_class()(np.zeros((2, 2)), title="descriptor")
+        res._load_dataset()
+        return res
+
+    prev_mode = Config.get("widget", "forces_data", ForcesMode.Raw)
+    try:
+        Config.set("widget", "forces_data", ForcesMode.Raw)
+        raw_res = _make_result()
+        assert raw_res.force is raw_res._force_vector_dataset
+        assert raw_res.mforce is raw_res._mforce_vector_dataset
+        raw_res.remove(0)
+        raw_res.remove(1)
+        raw_res.revoke()
+        assert raw_res.structure.now_indices.tolist() == [1]
+        assert raw_res.force.num == 2
+        assert raw_res.mforce.num == 2
+
+        Config.set("widget", "forces_data", ForcesMode.Norm)
+        norm_res = _make_result()
+        assert norm_res.force is not norm_res._force_vector_dataset
+        assert norm_res.mforce is not norm_res._mforce_vector_dataset
+        assert "force_vector" in norm_res.STRUCTURE_SYNC_RULES
+        assert "stress" not in norm_res.STRUCTURE_SYNC_RULES
+
+        norm_res.remove(0)
+        assert norm_res.force.num == 1
+        assert norm_res._force_vector_dataset.num == 2
+        assert norm_res._mforce_vector_dataset.num == 2
+        norm_res.revoke()
+        assert norm_res.force.num == 2
+        assert norm_res._force_vector_dataset.num == 3
+        assert norm_res._mforce_vector_dataset.num == 3
+
+        # Syncing force updates both norm force dataset and raw _force_vector_dataset
+        norm_res.structure.all_data[0].forces = np.array([[3.0, 4.0, 0.0]], dtype=np.float32)
+        norm_res.sync_structures("force", [0])
+        np.testing.assert_allclose(
+            norm_res._force_vector_dataset.all_data[0, norm_res._force_vector_dataset.x_cols],
+            [3.0, 4.0, 0.0],
+        )
+    finally:
+        Config.set("widget", "forces_data", prev_mode if prev_mode is not None else ForcesMode.Raw)
+
+
+def test_deepmd_save_energy_active_atoms_and_export_empty_removed_and_dp_descriptor_export(tmp_path: Path):
+    from NepTrainKit.core.io.exporter import export_descriptor_data
+
+    s0 = _labeled_structure(2.0, [[1.0, 0.0, 0.0]])
+    s1 = _labeled_structure(8.0, [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    s0.additional_fields["pbc"] = "T T T"
+    s1.additional_fields["pbc"] = "T T T"
+    res = DeepmdResultData(
+        tmp_path / "nep.txt",
+        tmp_path,
+        tmp_path / "e.out",
+        tmp_path / "f.out",
+        tmp_path / "v.out",
+        tmp_path / "descriptor.out",
+        cached_outputs_only=True,
+    )
+    res._atoms_dataset = StructureData([s0, s1])
+    res.atoms_num_list = np.array([1, 2], dtype=np.int64)
+    res._energy_dataset = res._result_plot_data_class()(np.array([[2.0, 20.0], [4.0, 40.0]]), title="energy")
+    res._force_dataset = res._result_plot_data_class()(np.zeros((3, 6)), group_list=res.atoms_num_list, title="force")
+    res._virial_dataset = res._result_plot_data_class()(np.zeros((2, 12)), title="virial")
+    res._descriptor_dataset = res._result_plot_data_class()(np.array([[1.0, 2.0], [3.0, 4.0]]), title="descriptor")
+
+    # Export descriptor data must read DPPlotData reference energy (x_cols = col 0), NOT predicted col 1
+    desc_out = tmp_path / "dp_desc.out"
+    export_descriptor_data({0, 1}, res.descriptor, desc_out, energy=res.energy)
+    loaded_desc = np.loadtxt(desc_out, delimiter="\t")
+    np.testing.assert_allclose(loaded_desc, [[1.0, 2.0, 2.0], [3.0, 4.0, 4.0]])
+
+    # Exporting with empty remove_data must succeed without ValueError
+    export_dir = tmp_path / "exported_empty_removed"
+    export_dir.mkdir()
+    res.mark_dirty()
+    res.export_model_xyz(export_dir)
+    assert (export_dir / "export_good_model").is_dir()
+    assert not (export_dir / "export_remove_model").exists()
+    assert res.is_dirty is False
+
+    # Removing structure 0 then calling _save_energy_data must slice atoms_num_list by now_indices
+    res.remove(0)
+    saved = res._save_energy_data(np.array([10.0], dtype=np.float64))
+    assert saved.shape == (1, 2)
+    np.testing.assert_allclose(saved, [[4.0, 5.0]])

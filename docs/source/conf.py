@@ -66,7 +66,6 @@ autodoc_mock_imports = [
     'qfluentwidgets',
     'qframelesswindow',
     'vispy',
-    'pyqtgraph',
 ]
 napoleon_google_docstring = True
 napoleon_numpy_docstring = True

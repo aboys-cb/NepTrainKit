@@ -4,7 +4,6 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass, field
 from itertools import combinations_with_replacement
-from math import sqrt
 from typing import Iterable
 
 import numpy as np
@@ -26,15 +25,6 @@ class _PairStats:
     b_exposed: int = 0
     normalized_distances: list[float] = field(default_factory=list)
     detail_saturated: bool = False
-
-
-def _pair_probability(count_a: int, count_b: int, atom_count: int, *, same_element: bool) -> float:
-    if atom_count < 2:
-        return 0.0
-    denominator = atom_count * (atom_count - 1)
-    if same_element:
-        return count_a * (count_a - 1) / denominator
-    return 2.0 * count_a * count_b / denominator
 
 
 def _quantile(values: Iterable[float], fraction: float) -> float | None:
@@ -67,85 +57,6 @@ class PairContactCollector:
             ],
             dtype=np.uint8,
         )
-
-    def observe(
-        self,
-        structure_index: int,
-        symbols: tuple[str, ...],
-        centers: np.ndarray,
-        neighbors: np.ndarray,
-        distances: np.ndarray,
-        cutoff_matrices: dict[str, np.ndarray],
-    ) -> None:
-        self._present.update(symbols)
-        atom_count = len(symbols)
-        if atom_count == 0:
-            return
-        atom_types = np.asarray([self._element_indices[symbol] for symbol in symbols], dtype=np.intp)
-        counts = np.bincount(atom_types, minlength=len(self._elements))
-        same_parent = centers == neighbors
-
-        for scope, cutoff_matrix in cutoff_matrices.items():
-            for first, second in self._pairs:
-                first_index = self._element_indices[first]
-                second_index = self._element_indices[second]
-                first_count = int(counts[first_index])
-                second_count = int(counts[second_index])
-                same_element = first == second
-                co_occurring = first_count >= (2 if same_element else 1) and second_count >= 1
-                stats = self._stats[(scope, first, second)]
-                if not co_occurring:
-                    continue
-                stats.co_occurring[structure_index] = None
-
-                cutoff = float(cutoff_matrix[first_index, second_index])
-                geometric = distances < cutoff
-                if not same_element:
-                    geometric &= ~same_parent
-                nonself_opportunities = int(np.count_nonzero(geometric & ~same_parent))
-                self_opportunities = int(np.count_nonzero(geometric & same_parent))
-                stats.opportunity_edges += nonself_opportunities + self_opportunities
-                expected = nonself_opportunities * _pair_probability(
-                    first_count, second_count, atom_count, same_element=same_element
-                )
-                if same_element and self_opportunities:
-                    expected += self_opportunities * first_count / atom_count
-                stats.expected_edges += expected
-
-                center_types = atom_types[centers]
-                neighbor_types = atom_types[neighbors]
-                if same_element:
-                    actual = geometric & (center_types == first_index) & (neighbor_types == first_index)
-                    first_centers = atom_types == first_index
-                    exposed_first = np.zeros(atom_count, dtype=np.bool_)
-                    exposed_first[centers[actual]] = True
-                    stats.a_centers += int(np.count_nonzero(first_centers))
-                    stats.a_exposed += int(np.count_nonzero(exposed_first))
-                else:
-                    actual = geometric & (
-                        ((center_types == first_index) & (neighbor_types == second_index))
-                        | ((center_types == second_index) & (neighbor_types == first_index))
-                    )
-                    first_centers = atom_types == first_index
-                    second_centers = atom_types == second_index
-                    first_exposed = np.zeros(atom_count, dtype=np.bool_)
-                    second_exposed = np.zeros(atom_count, dtype=np.bool_)
-                    first_exposed[centers[geometric & (center_types == first_index) & (neighbor_types == second_index)]] = True
-                    second_exposed[centers[geometric & (center_types == second_index) & (neighbor_types == first_index)]] = True
-                    stats.a_centers += int(np.count_nonzero(first_centers))
-                    stats.b_centers += int(np.count_nonzero(second_centers))
-                    stats.a_exposed += int(np.count_nonzero(first_exposed))
-                    stats.b_exposed += int(np.count_nonzero(second_exposed))
-
-                observed = int(np.count_nonzero(actual))
-                stats.contact_edges += observed
-                if observed:
-                    stats.contact_structures[structure_index] = None
-                    if not stats.detail_saturated:
-                        stats.normalized_distances.extend((distances[actual] / cutoff).tolist())
-                if stats.contact_edges >= 20 and len(stats.contact_structures) >= 3:
-                    stats.detail_saturated = True
-                    stats.normalized_distances.clear()
 
     def observe_batch(
         self,

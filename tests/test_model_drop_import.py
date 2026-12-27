@@ -7,6 +7,8 @@ from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
+from test_validation_ui import _wait_until
+
 from NepTrainKit.core.validation import Library, ValidationService
 from NepTrainKit.core.validation.service import find_model_files
 from NepTrainKit.ui.pages import data_manager
@@ -51,16 +53,16 @@ def test_find_models_prefers_valid_nep_then_detects_other_txt_headers(tmp_path):
     assert find_model_files(tmp_path) == [first]
     second = write_model(tmp_path / "second.txt", "nep4_spin 1 Fe\n")
     assert find_model_files(tmp_path) == [first, second]
-    assert data_manager._dropped_models(mime_for(tmp_path, first)) == [first, second]
+    assert data_manager._discover_drop([tmp_path, first], False) == ([first, second], [], False)
 
 
 @pytest.fixture
 def model_page(tmp_path, monkeypatch):
     library = Library(tmp_path / "library")
     monkeypatch.setenv("NEPTRAINKIT_LIBRARY", str(library.root))
-    monkeypatch.setattr(data_manager, "seed_nep_data_git", lambda *args: None)
     monkeypatch.setattr(data_manager.MessageManager, "send_success_message", lambda *args: None)
     page = data_manager.DataManagerWidget()
+    assert page.open_library()
     yield page, ValidationService(library)
     page.close()
     page.deleteLater()
@@ -109,7 +111,7 @@ def test_valid_drop_is_prefilled_and_one_confirmation_saves_snapshot(
     page.dropEvent(event)
     returned_from_drop = True
     assert event.isAccepted()
-    QCoreApplication.sendPostedEvents(page, QEvent.Type.MetaCall)
+    assert _wait_until(lambda: bool(service.models()))
     saved, = service.models()
     assert saved["name"] == "training-run" and saved["dataset_ref"] == {}
     assert all(saved[key] is None for key in ("energy", "force", "virial", "data_size"))
@@ -139,7 +141,7 @@ def test_import_project_dropdown_selects_an_existing_project_and_allows_typing(m
     page.show()
     mime = mime_for(path)
     event = QDropEvent(QPointF(1, 1), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
-    page.validation_page.dropEvent(event)
+    page.dropEvent(event)
     assert event.isAccepted() and page.findChild(ImportModelDialog) is None
     QCoreApplication.sendPostedEvents(page, QEvent.Type.MetaCall)
     dialog = page.findChild(ImportModelDialog)
@@ -173,6 +175,20 @@ def test_import_project_dropdown_selects_an_existing_project_and_allows_typing(m
         assert service.model_file(saved["id"]).read_bytes() == path.read_bytes()
     finally:
         page.close()
+
+
+def test_validation_page_drop_adds_temporary_comparison(model_page, tmp_path):
+    page, service = model_page
+    path = write_model(tmp_path / "weights.txt")
+    mime = mime_for(path)
+    page.library_widget.refresh()
+    event = QDropEvent(QPointF(1, 1), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+    page.validation_page.dropEvent(event)
+    QApplication.processEvents()
+    assert event.isAccepted() and page.findChild(ImportModelDialog) is None
+    model, = service.models()
+    assert model["project_id"] is None and not service.projects()
+    assert model["id"] in page.library_widget.selected_model_ids()
 
 
 def test_multiple_candidates_require_selection_and_update_model_information(tmp_path):

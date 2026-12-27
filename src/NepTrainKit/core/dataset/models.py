@@ -13,6 +13,11 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship,
 from sqlalchemy import String, Integer, DateTime, ForeignKey, Text, JSON, Boolean, Float, select, func, CTE, Index
 class Base(DeclarativeBase):
     pass
+
+
+def _utcnow_naive() -> dt.datetime:
+    """Return a timezone-naive UTC timestamp compatible with SQLite DateTime columns."""
+    return dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
 class StorageRef(Base):
     __tablename__ = "storage_refs"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -22,7 +27,7 @@ class StorageRef(Base):
     size: Mapped[int | None] = mapped_column(Integer)
     mtime: Mapped[dt.datetime | None] = mapped_column(DateTime)
     exist_flag: Mapped[bool] = mapped_column(Boolean, default=True)
-    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=dt.datetime.utcnow)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow_naive)
 class Tag(Base):
     __tablename__ = "tags"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -31,7 +36,7 @@ class Tag(Base):
     )
     color: Mapped[str] = mapped_column(String(9), default="#D1E9FF")
     notes: Mapped[str] = mapped_column(Text, default="")
-    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=dt.datetime.utcnow)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow_naive)
     models: Mapped[set["ModelVersion"]] = relationship(
         "ModelVersion",
         secondary="model_version_tags",
@@ -49,7 +54,7 @@ class ModelVersionTag(Base):
         ForeignKey("tags.id", ondelete="CASCADE"),
         primary_key=True
     )
-    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=dt.datetime.utcnow)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow_naive)
     __table_args__ = (
         Index("ix_mvt_tag_id", "tag_id"),
     )
@@ -74,7 +79,7 @@ class ModelVersion(Base):
         ForeignKey("model_versions.id", ondelete="CASCADE"),
         index=True
     )
-    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=dt.datetime.utcnow)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow_naive)
     # Validation library: immutable snapshot (library object) of the model file.
     content_hash: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
     model_kind: Mapped[str] = mapped_column(String(40), default="")  # nep4, nep4_zbl, nep4_spin ...
@@ -83,7 +88,7 @@ class ModelVersion(Base):
     dataset_ref: Mapped[dict] = mapped_column(JSON, default=dict)  # Explicitly supplied training data only
     starred: Mapped[bool] = mapped_column(Boolean, default=False)
     auto_captured: Mapped[bool] = mapped_column(Boolean, default=False)
-    last_seen_at: Mapped[dt.datetime] = mapped_column(DateTime, default=dt.datetime.utcnow)
+    last_seen_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow_naive)
     project: Mapped["Project | None"] = relationship(
         back_populates="model_versions",
         foreign_keys=[project_id],
@@ -116,9 +121,9 @@ class Project(Base):
     #     ForeignKey("model_versions.id", ondelete="SET NULL"),
     #     nullable=True
     # )
-    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=dt.datetime.utcnow)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow_naive)
     updated_at: Mapped[dt.datetime] = mapped_column(
-        DateTime, default=dt.datetime.utcnow, onupdate=dt.datetime.utcnow
+        DateTime, default=_utcnow_naive, onupdate=_utcnow_naive
     )
     parent_id: Mapped[int | None] = mapped_column(
         ForeignKey("projects.id", ondelete="CASCADE"),
@@ -159,7 +164,7 @@ class Event(Base):
     entity_id: Mapped[int] = mapped_column(Integer)
     action: Mapped[str] = mapped_column(String(50))
     payload_json: Mapped[dict] = mapped_column(JSON, default=dict)
-    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=dt.datetime.utcnow)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow_naive)
     actor: Mapped[str] = mapped_column(String(80), default="system")
 
 
@@ -177,7 +182,7 @@ class BenchmarkSet(Base):
     provenance: Mapped[dict] = mapped_column(JSON, default=dict)
     summary: Mapped[dict] = mapped_column(JSON, default=dict)
     archived: Mapped[bool] = mapped_column(Boolean, default=False)
-    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=dt.datetime.utcnow)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow_naive)
 
 
 class BenchmarkSuite(Base):
@@ -191,7 +196,7 @@ class BenchmarkSuite(Base):
         ForeignKey("model_versions.id", ondelete="SET NULL"), nullable=True
     )
     baseline_note: Mapped[str] = mapped_column(Text, default="")
-    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=dt.datetime.utcnow)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow_naive)
 
 
 class BenchmarkSuiteGroup(Base):
@@ -233,4 +238,4 @@ class BenchmarkRun(Base):
     error: Mapped[str] = mapped_column(Text, default="")
     environment: Mapped[dict] = mapped_column(JSON, default=dict)
     elapsed_seconds: Mapped[float] = mapped_column(Float, default=0.0)
-    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=dt.datetime.utcnow)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow_naive)

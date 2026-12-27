@@ -12,7 +12,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import combinations
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from ase import Atoms
@@ -152,7 +152,7 @@ class RandomDopingParams:
     """Parameters for random site doping."""
 
     rules: list[dict[str, Any]] = field(default_factory=list)
-    doping_type: str = "Random"
+    doping_type: Literal["Random", "Exact"] = "Random"
     max_structures: int = 1
     use_seed: bool = False
     seed: int = 0
@@ -770,7 +770,7 @@ class CompositionSweepParams:
 
     elements: str = "Co,Cr,Ni"
     order: str = "2,3"
-    method: str = "Grid"
+    method: Literal["Grid", "Sobol"] = "Grid"
     step: float = 0.1
     n_points: int = 50
     min_fraction: float = 0.0
@@ -778,7 +778,7 @@ class CompositionSweepParams:
     use_seed: bool = False
     seed: int = 0
     max_outputs: int = 500
-    budget_mode: str = "Equal+Reflow"
+    budget_mode: Literal["Equal+Reflow", "Capacity-weighted", "Equal (legacy)"] = "Equal+Reflow"
 
 
 class CompositionSweepOperation(StructureOperation):
@@ -1224,7 +1224,7 @@ class CompositionSweepOperation(StructureOperation):
 class OrderedAlloyPrototypeParams:
     """Parameters for ordered-alloy prototype generation."""
 
-    prototype: str = "L12/A3B"
+    prototype: Literal["A1/fcc", "A2/bcc", "A3/hcp", "L12/A3B", "B2/AB", "L10/AB"] = "L12/A3B"
     a_range: tuple[float, float, float] = (3.75, 3.75, 0.1)
     covera: float = 1.0
     sublattice_elements: str = "A:Cu,B:Au"
@@ -1711,7 +1711,10 @@ class FiniteCellAlloyOccupancyOperation(StructureOperation):
                 atoms.set_chemical_symbols(symbols.tolist())
 
                 if atoms.get_chemical_symbols() != structure.get_chemical_symbols():
-                    _invalidate_species_change_labels(atoms)
+                    _invalidate_species_change_labels(
+                        atoms,
+                        clear_species_initialization=True,
+                    )
 
                 arrangement_id = self._arrangement_id(assignments, spaces)
                 metadata = {
@@ -2141,12 +2144,14 @@ class FiniteCellAlloyOccupancyOperation(StructureOperation):
 
 @dataclass(frozen=True)
 class CompositionGradientParams:
+    """Parameters for composition-gradient site assignment along a lattice axis."""
+
     elements: str = "Ni,Co"
     start_composition: str = "Ni:1,Co:0"
     end_composition: str = "Ni:0,Co:1"
-    axis: str = "a"
+    axis: Literal["a", "b", "c"] = "a"
     bins: int = 8
-    target_mode: str = "all"
+    target_mode: Literal["all", "listed"] = "all"
     target_elements: str = ""
     samples: int = 1
     use_seed: bool = False
@@ -2269,7 +2274,10 @@ class CompositionGradientOperation(StructureOperation):
                 symbols[np.asarray(indices, dtype=int)] = assigned
             atoms.set_chemical_symbols(symbols.tolist())
             if atoms.get_chemical_symbols() != structure.get_chemical_symbols():
-                _invalidate_species_change_labels(atoms)
+                _invalidate_species_change_labels(
+                    atoms,
+                    clear_species_initialization=True,
+                )
             append_config_tag(atoms, f"CompGrad(ax={self._axis_name(axis_idx)},b={len(groups)}{seed_tag})")
             outputs.append(atoms)
         return outputs
@@ -2345,9 +2353,9 @@ class CompositionGradientOperation(StructureOperation):
 class RandomOccupancyParams:
     """Parameters for random occupancy assignment."""
 
-    source: str = "Auto (Comp tag)"
+    source: Literal["Auto (Comp tag)", "Manual"] = "Auto (Comp tag)"
     manual: str = ""
-    mode: str = "Exact"
+    mode: Literal["Exact", "Random"] = "Exact"
     samples: int = 1
     group_filter: str = ""
     use_seed: bool = False
@@ -2941,7 +2949,7 @@ class ConditionalReplaceParams:
     replacements: str = ""
     condition: str = "all"
     seed: int = 0
-    mode: int = 0
+    mode: Literal[0, 1] = 0
 
 
 class ConditionalReplaceOperation(StructureOperation):
@@ -3185,7 +3193,10 @@ def replace_atoms_with_conditions(
         new_symbols[int(idx)] = str(elem)
     new_structure.set_chemical_symbols(new_symbols)
     if new_symbols != list(symbols):
-        _invalidate_species_change_labels(new_structure)
+        _invalidate_species_change_labels(
+            new_structure,
+            clear_species_initialization=True,
+        )
     return new_structure, len(shuffled)
 
 
@@ -3218,22 +3229,24 @@ CONC_TOLERANCE = 1e-6
 
 @dataclass(frozen=True)
 class InterfaceLayerMixParams:
-    axis: str = "auto"
+    """Parameters for bilayer interface intermixing across adjacent atomic layers."""
+
+    axis: Literal["auto", "a", "b", "c"] = "auto"
     auto_position: bool = True
     interface_position: float = 0.5
     layer_tolerance: float = 0.25
     left_layers: int = 2
     right_layers: int = 2
-    mode: str = "fixed"
+    mode: Literal["fixed", "gradient"] = "fixed"
     concentration: float = 0.5
     gradient_start: float = 0.0
     gradient_end: float = 1.0
     num_structures: int = 1
     use_seed: bool = False
     seed: int = 0
-    pair_selection: str = "all"
+    pair_selection: Literal["all", "selected"] = "all"
     exchange_pairs: tuple[tuple[str, str], ...] = ()
-    pair_distribution: str = "random"
+    pair_distribution: Literal["random", "equal"] = "random"
     layer_pair_counts: tuple[int, ...] = ()
 
 

@@ -346,6 +346,186 @@ def test_descriptor_pca_cache_reuses_matching_file(tmp_path):
             Config.set("io", "cache_outputs", previous_cache)
 
 
+def test_descriptor_pca_cache_rejects_same_shape_different_content(tmp_path):
+    data = _build_dummy_result()
+    data.set_cache_outputs_override(True)
+    model = tmp_path / "nep.txt"
+    model.write_text("nep4 model A\n", encoding="utf8")
+    data.nep_txt_path = model
+    data.descriptor_path = tmp_path / "descriptor.out"
+    data.descriptor_path.write_text("placeholder", encoding="utf8")
+
+    desc_a = np.arange(30, dtype=np.float32).reshape(5, 6)
+    desc_b = desc_a.copy()
+    desc_b[0, 0] = 999.0
+    reduced_a = np.full((5, 2), 1.0, dtype=np.float32)
+    reduced_b = np.full((5, 2), 2.0, dtype=np.float32)
+
+    with patch("NepTrainKit.core.io.base.pca", side_effect=[reduced_a, reduced_b]) as pca_mock:
+        first = data._load_or_compute_descriptor_pca(desc_a)
+        second = data._load_or_compute_descriptor_pca(desc_b)
+
+    assert pca_mock.call_count == 2
+    np.testing.assert_allclose(first, reduced_a)
+    np.testing.assert_allclose(second, reduced_b)
+
+
+def test_descriptor_pca_cache_rejects_model_switch_and_hits_same_model(tmp_path):
+    data = _build_dummy_result()
+    data.set_cache_outputs_override(True)
+    model_a = tmp_path / "nep_a.txt"
+    model_b = tmp_path / "nep_b.txt"
+    model_a.write_text("nep4 weights A\n", encoding="utf8")
+    model_b.write_text("nep4 weights B\n", encoding="utf8")
+    data.nep_txt_path = model_a
+    data.descriptor_path = tmp_path / "descriptor.out"
+    data.descriptor_path.write_text("placeholder", encoding="utf8")
+
+    descriptors = np.arange(30, dtype=np.float32).reshape(5, 6)
+    reduced_a = np.full((5, 2), 3.0, dtype=np.float32)
+    reduced_b = np.full((5, 2), 4.0, dtype=np.float32)
+
+    with patch("NepTrainKit.core.io.base.pca", side_effect=[reduced_a, reduced_b]) as pca_mock:
+        first = data._load_or_compute_descriptor_pca(descriptors)
+        same_model_hit = data._load_or_compute_descriptor_pca(descriptors)
+        data.nep_txt_path = model_b
+        switched = data._load_or_compute_descriptor_pca(descriptors)
+        switched_hit = data._load_or_compute_descriptor_pca(descriptors)
+
+    assert pca_mock.call_count == 2
+    np.testing.assert_allclose(first, reduced_a)
+    np.testing.assert_allclose(same_model_hit, reduced_a)
+    np.testing.assert_allclose(switched, reduced_b)
+    np.testing.assert_allclose(switched_hit, reduced_b)
+
+
+@pytest.mark.parametrize("mode", ["cache_disabled", "readonly_write_error"])
+def test_descriptor_pca_cache_never_reuses_stale_disk_pca_on_memory_recompute(tmp_path, mode):
+    data = _build_dummy_result()
+    model = tmp_path / "nep.txt"
+    model.write_text("nep4 weights\n", encoding="utf8")
+    data.nep_txt_path = model
+    data.descriptor_path = tmp_path / "descriptor.out"
+    old_desc = np.arange(12, dtype=np.float32).reshape(2, 6)
+    np.savetxt(data.descriptor_path, old_desc, fmt="%.6g")
+
+    stale_pca = np.array([[100.0, 200.0], [300.0, 400.0]], dtype=np.float32)
+    data.set_cache_outputs_override(True)
+    with patch("NepTrainKit.core.io.base.pca", return_value=stale_pca):
+        data._load_descriptors()
+    cache_path, meta_path = data._descriptor_pca_cache_paths()
+    assert cache_path.exists() and meta_path.exists()
+    original_pca_bytes = cache_path.read_bytes()
+    original_meta_bytes = meta_path.read_bytes()
+
+    # Reject disk descriptors and force in-memory recomputation with the same shape.
+    fresh_desc = np.arange(12, dtype=np.float32).reshape(2, 6) + 50.0
+    fresh_pca = np.array([[-1.0, -2.0], [-3.0, -4.0]], dtype=np.float32)
+    data._cached_descriptors_are_usable = lambda: False
+    data.nep_calc = type("Calc", (), {"descriptors": lambda self, frames, **kw: fresh_desc})()
+    if mode == "cache_disabled":
+        data.set_cache_outputs_override(False)
+        savetxt_patch = patch("NepTrainKit.core.io.base.np.savetxt", side_effect=AssertionError("must not write"))
+    else:
+        data.set_cache_outputs_override(True)
+        savetxt_patch = patch("NepTrainKit.core.io.base.np.savetxt", side_effect=PermissionError("read-only dir"))
+
+    with savetxt_patch, patch("NepTrainKit.core.io.base.pca", return_value=fresh_pca) as pca_mock:
+        data._load_descriptors()
+
+    pca_mock.assert_called_once()
+    assert data._descriptor_origin == "memory"
+    assert data.descriptor_source == "nep"
+    np.testing.assert_allclose(data.descriptor.all_data, fresh_pca)
+    assert cache_path.read_bytes() == original_pca_bytes
+    assert meta_path.read_bytes() == original_meta_bytes
+
+
+def test_descriptor_pca_cache_safely_recomputes_on_legacy_or_corrupt_metadata(tmp_path):
+    import json
+
+    data = _build_dummy_result()
+    data.set_cache_outputs_override(True)
+    model = tmp_path / "nep.txt"
+    model.write_text("nep4 weights\n", encoding="utf8")
+    data.nep_txt_path = model
+    data.descriptor_path = tmp_path / "descriptor.out"
+    desc = np.arange(12, dtype=np.float32).reshape(2, 6)
+    np.savetxt(data.descriptor_path, desc, fmt="%.6g")
+    stat = data.descriptor_path.stat()
+
+    cache_path, meta_path = data._descriptor_pca_cache_paths()
+    np.save(cache_path, np.array([[9.0, 9.0], [8.0, 8.0]], dtype=np.float32))
+    # Legacy v1 metadata missing cache_version, descriptor_content_hash, descriptor_model_id.
+    meta_path.write_text(
+        json.dumps(
+            {
+                "descriptor_path": data.descriptor_path.name,
+                "descriptor_size": int(stat.st_size),
+                "descriptor_mtime_ns": int(stat.st_mtime_ns),
+                "descriptor_shape": [2, 6],
+                "atoms_num_hash": "legacy",
+            }
+        ),
+        encoding="utf8",
+    )
+
+    recomputed = np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32)
+    with patch("NepTrainKit.core.io.base.pca", return_value=recomputed) as pca_mock:
+        first = data._load_or_compute_descriptor_pca(desc)
+        second = data._load_or_compute_descriptor_pca(desc)
+
+    pca_mock.assert_called_once()
+    np.testing.assert_allclose(first, recomputed)
+    np.testing.assert_allclose(second, recomputed)
+    upgraded = json.loads(meta_path.read_text(encoding="utf8"))
+    assert upgraded["cache_version"] == ResultData._DESCRIPTOR_PCA_CACHE_VERSION
+    assert upgraded["descriptor_content_hash"] == ResultData._descriptor_content_hash(desc)
+    assert upgraded["descriptor_model_id"].startswith("sha256:")
+
+    # Corrupt JSON must not crash either.
+    meta_path.write_text("{corrupt json", encoding="utf8")
+    with patch("NepTrainKit.core.io.base.pca", return_value=recomputed) as pca_mock:
+        recovered = data._load_or_compute_descriptor_pca(desc)
+    pca_mock.assert_called_once()
+    np.testing.assert_allclose(recovered, recomputed)
+
+
+def test_custom_calculator_factory_failure_does_not_silently_fallback_to_nep(tmp_path):
+    from NepTrainKit.core import MessageManager
+
+    model = tmp_path / "custom_model.pt"
+    model.write_text("custom weights\n", encoding="utf8")
+    data = _build_dummy_result()
+    data.nep_txt_path = model
+    data.descriptor_path = tmp_path / "descriptor.out"
+    data.set_structures(data.structure.all_data.tolist())
+
+    def broken_factory(_model_path: str):
+        raise ValueError("custom backend init failed")
+
+    data.calculator_factory = broken_factory
+
+    errors: list[str] = []
+    statuses: list[str] = []
+    finished: list[bool] = []
+    data.predictionStatusSignal.connect(statuses.append)
+    data.loadFinishedSignal.connect(lambda: finished.append(True))
+
+    with (
+        patch("NepTrainKit.core.io.base.NepCalculator", side_effect=AssertionError("must not fall back to NepCalculator")) as nep_calc_cls,
+        patch.object(MessageManager, "send_error_message", side_effect=errors.append),
+    ):
+        data.load()
+
+    nep_calc_cls.assert_not_called()
+    assert data.load_flag is False
+    assert data.nep_calc is None
+    assert finished == [True]
+    assert errors and "custom backend init failed" in errors[0]
+    assert statuses and "custom backend init failed" in statuses[0]
+
+
 def test_export_model_xyz_reads_export_digits_once(tmp_path):
     previous_digits = Config.get("io", "export_significant_digits", None)
     try:
@@ -1173,3 +1353,15 @@ def test_structure_filter_evaluates_atomic_element_and_all_fe_condition():
     ),))
     assert data.search_structures(spec).indices == (1, 3, 5)
     assert not data.select_index
+
+
+def test_distribution_field_cache_distinguishes_selections_with_same_endpoints():
+    frames = [_make_structure_with_numeric_props(["Fe"], "A", base=i) for i in range(4)]
+    frames[1].atomic_properties["spin"] = np.ones((1, 3))
+    frames[2].atomic_properties["mforce"] = np.ones((1, 3))
+    data = _DummyResultData(frames)
+    data.apply_selection([0, 1, 3], "replace")
+    assert "atomic:spin" in {s.key for s in data.discover_atomic_numeric_fields("selected")}
+    data.apply_selection([0, 2, 3], "replace")
+    fields = {s.key for s in data.discover_atomic_numeric_fields("selected")}
+    assert "atomic:mforce" in fields and "atomic:spin" not in fields

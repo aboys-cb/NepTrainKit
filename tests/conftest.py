@@ -42,6 +42,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 if os.environ["QT_QPA_PLATFORM"] in {"offscreen", "minimal"}:
     from vispy import config as _vispy_config
 
+    # The Windows offscreen plugin needs a font directory for real glyph metrics.
+    if sys.platform == "win32":
+        os.environ.setdefault("QT_QPA_FONTDIR", str(Path(os.environ["WINDIR"]) / "Fonts"))
+
     # Headless macOS reports a zero-sized screen to Vispy's physical DPI probe.
     _vispy_config["dpi"] = 96
 

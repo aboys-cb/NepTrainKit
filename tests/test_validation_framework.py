@@ -690,6 +690,93 @@ def test_energy_only_suite_can_complete_without_force_metrics(make_service, mode
     assert all(row["complete"] and row["comparison_complete"] for row in rows)
 
 
+@pytest.mark.parametrize(("kind", "analysis"), [("efv", None), ("response", {"mode": "slices"})])
+def test_fixed_atoms_score_raw_reference_forces_and_replace_old_scores(kind, analysis, make_service, model_file, tmp_path):
+    from ase.constraints import FixAtoms
+    from NepTrainKit.core.dataset.models import BenchmarkRun, BenchmarkSet
+
+    service = make_service()
+    frames = efv_frames(1)
+    frames[0].set_constraint(FixAtoms(indices=[0]))
+    assert np.linalg.norm(frames[0].arrays["_ref_forces"][0]) > 0
+    path = write_xyz(tmp_path / "constrained.xyz", frames)
+    benchmark = service.import_set(path, name="fixed", protocol=kind, analysis=analysis, provenance={})
+    assert service.set_frames(benchmark["id"])[0].constraints
+    model = service.capture_model(model_file)
+    suite = service.create_suite("fixed", [benchmark["id"]])
+    run = service.evaluate(model["id"], benchmark["id"])
+    assert run["metrics"]["force_rmse"] == pytest.approx(0)
+    version = run["protocol_version"]
+    with service.db.write_session() as session:
+        previous = session.get(BenchmarkRun, run["id"])
+        previous.protocol_version = version - 1
+        previous.metrics = dict(previous.metrics, force_rmse=400)
+        session.get(BenchmarkSet, benchmark["id"]).protocol_version = version - 1
+    cells = service.scorecard(suite["id"])["rows"][0]["cells"]
+    assert all(cell["status"] == "missing" and cell["previous_version"] == version - 1 for cell in cells)
+    refreshed = service.evaluate(model["id"], benchmark["id"])
+    assert refreshed["id"] != run["id"] and refreshed["protocol_version"] == version
+    assert refreshed["metrics"]["force_rmse"] == pytest.approx(0)
+    assert service.get_set(benchmark["id"])["protocol_version"] == version
+
+
+@pytest.mark.parametrize(("kind", "analysis"), [("efv", None), ("response", {"mode": "slices"})])
+def test_virial_only_scorecard_and_cli_gate(kind, analysis, make_service, model_file, tmp_path, monkeypatch, capsys):
+    from NepTrainKit.core.dataset.models import BenchmarkRun
+
+    service = make_service()
+    frames = efv_frames(1)
+    frames[0].calc = None
+    frames[0].info["virial"] = np.zeros(9)
+    path = tmp_path / "virial.xyz"
+    write(path, frames, format="extxyz")
+    benchmark = service.import_set(path, name="virial", protocol=kind, analysis=analysis, provenance={})
+    baseline = service.capture_model(model_file)
+    model_file.write_text(MODEL_HEADER + "new")
+    candidate = service.capture_model(model_file)
+
+    class UnitVirial(FakePredictor):
+        def predict(self, structures):
+            prediction = super().predict(structures)
+            prediction.structure_virials[:] = 1
+            return prediction
+
+    service.predictor_factory = lambda path, _: UnitVirial() if path.name == candidate["content_hash"] else FakePredictor()
+    suite = service.create_suite("virial", [benchmark["id"]])
+    service.set_baseline(suite["id"], baseline["id"])
+    monkeypatch.setattr("NepTrainKit.core.validation.cli._service", lambda _: service)
+
+    def exit_codes(model_id, suite_name):
+        args = ["run", str(model_id), "--suite", suite_name]
+        text_result = cli_main(args)
+        capsys.readouterr()
+        json_result = cli_main(["--json", *args])
+        assert json.loads(capsys.readouterr().out)["suite"]["name"] == suite_name
+        return text_result, json_result
+
+    assert exit_codes(candidate["id"], "virial") == (2, 2)  # unevaluated baseline
+    assert exit_codes(baseline["id"], "virial") == (0, 0)
+    assert exit_codes(candidate["id"], "virial") == (1, 1)
+    card = service.scorecard(suite["id"], [candidate["id"]])
+    assert [column["metric"] for column in card["columns"]] == ["virial_rmse"]
+    assert card["rows"][0]["cells"][0]["verdict"] == "worse"
+    assert card["rows"][0]["regressions"] == 1 and card["rows"][0]["comparison_complete"]
+    with service.db.write_session() as session:
+        for row in card["rows"]:
+            session.get(BenchmarkRun, row["cells"][0]["run_id"]).metrics = {"virial_rmse": None}
+    assert all(not row["complete"] and not row["comparison_complete"]
+               for row in service.scorecard(suite["id"])["rows"])
+    model_file.write_text("nep4 1 H\n")
+    assert exit_codes(service.capture_model(model_file)["id"], "virial") == (2, 2)
+    service.create_suite("empty")
+    assert exit_codes(baseline["id"], "empty") == (2, 2)
+    def unavailable(*_):
+        raise ValueError("backend unavailable")
+
+    monkeypatch.setattr(service, "predictor_factory", unavailable)
+    assert exit_codes(candidate["id"], "virial") == (2, 2)
+
+
 def test_old_nonfinite_success_is_not_compared_or_reused(make_service, model_file, tmp_path):
     from NepTrainKit.core.dataset.models import BenchmarkRun
 
@@ -774,6 +861,38 @@ def test_cli_round_trip(tmp_path, model_file, capsys, monkeypatch):
     assert json.loads(capsys.readouterr().out)["root"] == str(library.resolve())
 
 
+@pytest.mark.parametrize("as_json", [False, True])
+@pytest.mark.parametrize("race", ["replace_before_run", "replace_before_report", "delete_before_report"])
+def test_cli_reports_model_removed_or_replaced(make_service, model_file, tmp_path, monkeypatch, capsys, as_json, race):
+    service = make_service()
+    model = service.capture_model(model_file)
+    benchmark = _import(service, tmp_path, efv_frames(), "efv")
+    suite = service.create_suite("suite", [benchmark["id"]])
+    run_suite = service.run_suite
+
+    def interrupted(*args, **kwargs):
+        if race != "replace_before_run":
+            runs = run_suite(*args, **kwargs)
+        ModelService(service.db).remove_model(model["id"])
+        if race != "delete_before_report":
+            model_file.write_text(MODEL_HEADER + "different weights")
+            assert service.capture_model(model_file)["id"] == model["id"]
+        if race == "replace_before_run":
+            return run_suite(*args, **kwargs)
+        return runs
+
+    monkeypatch.setattr("NepTrainKit.core.validation.cli._service", lambda _: service)
+    monkeypatch.setattr(service, "run_suite", interrupted)
+    flags = ["--json"] if as_json else []
+    assert cli_main([*flags, "run", str(model_file), "--suite", suite["name"]]) == 2
+    out, err = capsys.readouterr()
+    assert "model" in err.lower()
+    if as_json:
+        assert json.loads(out) == {"error": err.strip()}
+    else:
+        assert not out
+
+
 def test_viewer_open_does_not_capture_model_or_dataset(tmp_path, model_file, monkeypatch):
     from NepTrainKit.config import Config
     from NepTrainKit.ui.pages.show_nep import ShowNepWidget
@@ -811,3 +930,93 @@ def test_garbage_collection_ignores_foreign_files_in_objects(make_service):
     assert all(name != stray.name for name, _ in service.library.iter_objects())
     assert service.collect_garbage(dry_run=False)["objects"] == 0
     assert stray.exists()
+
+
+def test_run_suite_reuses_predictor_across_sets_and_closes_once(make_service, model_file, tmp_path):
+    service = make_service()
+    model = service.capture_model(model_file)
+    s1 = _import(service, tmp_path, efv_frames(2), "efv1")
+    s2 = _import(service, tmp_path, efv_frames(3), "efv2")
+    s3 = _import(service, tmp_path, eos_frames(), "eos1", protocol="eos")
+    suite = service.create_suite("MultiSet", [s1["id"], s2["id"], s3["id"]])
+
+    created: list[FakePredictor] = []
+
+    def counting_factory(*_args):
+        pred = FakePredictor()
+        pred.close_count = 0
+        orig_close = pred.close
+
+        def tracked_close():
+            pred.close_count += 1
+            orig_close()
+
+        pred.close = tracked_close
+        created.append(pred)
+        return pred
+
+    service.predictor_factory = counting_factory
+    FakePredictor.calls = 0
+    runs = service.run_suite(model["id"], suite["id"])
+    assert len(runs) == 3 and all(r["status"] == "succeeded" for r in runs)
+    assert len(created) == 1
+    assert FakePredictor.calls == 3
+    assert created[0].closed and created[0].close_count == 1
+
+    # Unexpected evaluation failure inside a session closes and evicts the broken predictor
+    fail_once = {"flag": True}
+
+    class FlakyPredictor(FakePredictor):
+        def predict(self, frames):
+            if fail_once["flag"]:
+                fail_once["flag"] = False
+                raise RuntimeError("transient gpu error")
+            return super().predict(frames)
+
+    flaky_created: list[FlakyPredictor] = []
+    service.predictor_factory = lambda *_: flaky_created.append(FlakyPredictor()) or flaky_created[-1]
+    flaky_runs = service.run_suite(model["id"], suite["id"], force=True)
+    assert flaky_runs[0]["status"] == "failed"
+    assert flaky_runs[1]["status"] == "succeeded"
+    assert flaky_runs[2]["status"] == "succeeded"
+    assert len(flaky_created) == 2
+    assert all(p.closed for p in flaky_created)
+
+
+def test_default_nep_cache_hit_skips_predictor_allocation(tmp_path, monkeypatch):
+    from NepTrainKit.core.validation import adapters as adapters_module
+
+    service = ValidationService(Library(tmp_path / "lib"), backend="cpu")
+    model = service.capture_model(DATA / "nep.txt")
+    s1 = _import(service, tmp_path, efv_frames(2), "efv_cached")
+    s2 = _import(service, tmp_path, eos_frames(), "eos_cached", protocol="eos")
+    suite = service.create_suite("CachedSuite", [s1["id"], s2["id"]])
+
+    allocations = 0
+
+    def fake_create_predictor(self, model_path, backend):
+        nonlocal allocations
+        allocations += 1
+        pred = FakePredictor()
+        pred.backend = "cpu"
+        return pred
+
+    monkeypatch.setattr(adapters_module.NepModelAdapter, "create_predictor", fake_create_predictor)
+
+    first_runs = service.run_suite(model["id"], suite["id"])
+    assert all(r["status"] == "succeeded" for r in first_runs)
+    assert allocations == 1
+
+    # Subsequent single evaluate and full run_suite hit cache with ZERO predictor allocations
+    hit = service.evaluate(model["id"], s1["id"])
+    assert hit["id"] == first_runs[0]["id"]
+    assert allocations == 1
+
+    second_runs = service.run_suite(model["id"], suite["id"])
+    assert [r["id"] for r in second_runs] == [r["id"] for r in first_runs]
+    assert allocations == 1
+
+    # force=True still allocates and re-evaluates cleanly
+    forced = service.evaluate(model["id"], s1["id"], force=True)
+    assert forced["id"] != first_runs[0]["id"]
+    assert allocations == 2

@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import stat
 import tempfile
 from dataclasses import asdict, dataclass
@@ -103,7 +104,10 @@ class FileRef:
 
 
 def default_library_root() -> Path:
-    return get_user_config_path() / "library"
+    try:
+        return get_user_config_path(create=False) / "library"
+    except TypeError:
+        return get_user_config_path() / "library"
 
 
 def resolve_library_root(explicit: str | Path | None = None) -> Path:
@@ -115,10 +119,9 @@ def resolve_library_root(explicit: str | Path | None = None) -> Path:
     try:
         from NepTrainKit.config import Config
 
-        if Config._instance is not None:
-            configured = Config.get(CONFIG_SECTION, CONFIG_LIBRARY_PATH)
-            if configured:
-                return Path(str(configured)).expanduser()
+        configured = Config.get(CONFIG_SECTION, CONFIG_LIBRARY_PATH)
+        if configured:
+            return Path(str(configured)).expanduser()
     except Exception:
         pass
     return default_library_root()
@@ -151,7 +154,10 @@ class Library:
     def _initialize(self) -> None:
         marker = self.root / "library.json"
         if marker.exists():
-            layout = json.loads(marker.read_text(encoding="utf-8")).get("layout", 0)
+            manifest = json.loads(marker.read_text(encoding="utf-8"))
+            if not isinstance(manifest, dict) or type(manifest.get("layout", 0)) is not int:
+                raise ValueError(f"Invalid library layout in {marker}.")
+            layout = manifest.get("layout", 0)
             if layout > LAYOUT_VERSION:
                 raise RuntimeError(
                     f"Library {self.root} was written by a newer NepTrainKit (layout {layout})."
@@ -172,7 +178,7 @@ class Library:
         legacy = get_user_config_path()
         legacy_db = legacy / "mlpman.db"
         if legacy_db.exists() and not self.db_path.exists():
-            shutil.copy2(legacy_db, self.db_path)
+            _backup_sqlite_file(legacy_db, self.db_path)
         legacy_cas = legacy / "cas"
         if legacy_cas.is_dir():
             for item in legacy_cas.iterdir():
@@ -296,6 +302,40 @@ def _write_atomic(target: Path, data: bytes, *, read_only: bool = False) -> None
         _publish(temporary, target, read_only=read_only)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _backup_sqlite_file(source: Path, target: Path) -> None:
+    """Copy a SQLite database safely via ``sqlite3.Connection.backup`` + atomic replace."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        dir=target.parent,
+        prefix=".legacy-db-",
+        suffix=".tmp",
+        delete=False,
+    ) as handle:
+        temporary = Path(handle.name)
+    src_conn: sqlite3.Connection | None = None
+    dst_conn: sqlite3.Connection | None = None
+    try:
+        src_conn = sqlite3.connect(str(source), timeout=5.0)
+        src_conn.execute("PRAGMA busy_timeout=5000;")
+        dst_conn = sqlite3.connect(str(temporary), timeout=5.0)
+        src_conn.backup(dst_conn)
+        dst_conn.commit()
+    except BaseException:
+        if dst_conn is not None:
+            dst_conn.close()
+        if src_conn is not None:
+            src_conn.close()
+        temporary.unlink(missing_ok=True)
+        raise
+    else:
+        dst_conn.close()
+        src_conn.close()
+        try:
+            os.replace(temporary, target)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 _default_library: Library | None = None

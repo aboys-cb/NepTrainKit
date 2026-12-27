@@ -1,7 +1,5 @@
 """Card for stochastic site doping based on user-defined rules."""
 
-import json
-
 from PySide6.QtCore import QCoreApplication
 from qfluentwidgets import CaptionLabel, CheckBox
 
@@ -301,27 +299,4 @@ class RandomDopingCard(MakeDataCard):
             Serialized configuration previously produced by ``to_dict``.
         """
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        if raw_params:
-            params = RandomDopingParams(
-                rules=raw_params.get("rules", []),
-                doping_type=raw_params.get("doping_type", "Random"),
-                max_structures=raw_params.get("max_structures", 1),
-                use_seed=raw_params.get("use_seed", False),
-                seed=raw_params.get("seed", 0),
-            )
-        else:
-            rules = data_dict.get("rules", "")
-            if isinstance(rules, str):
-                try:
-                    rules = json.loads(rules)
-                except Exception:
-                    rules = []
-            params = RandomDopingParams(
-                rules=rules,
-                doping_type=data_dict.get("doping_type", "Exact"),
-                max_structures=data_dict.get("max_atoms_condition", [1])[0],
-                use_seed=data_dict.get("use_seed", False),
-                seed=data_dict.get("seed", [0])[0],
-            )
-        self.set_params(params)
+        self.restore_params_from_dict(RandomDopingParams, data_dict)

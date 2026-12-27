@@ -42,7 +42,6 @@ class ToolbarHost(QWidget):
 def toolbar(scored, monkeypatch):
     keep_created_styles_alive()
     monkeypatch.setattr(manager_module, "get_library", lambda: scored.service.library)
-    monkeypatch.setattr(manager_module, "seed_nep_data_git", lambda *_: None)
     monkeypatch.setattr(manager_module, "ValidationWorkspace", lambda parent: ValidationWorkspace(parent, scored.service))
     host = ToolbarHost()
     page = manager_module.DataManagerWidget(host)
@@ -62,14 +61,16 @@ def toolbar(scored, monkeypatch):
 def test_top_actions_dispatch_and_detach_on_page_and_tab_changes(toolbar, monkeypatch):
     host, page, library = toolbar.host, toolbar.page, toolbar.library
     calls = []
-    monkeypatch.setattr(library, "import_benchmark", lambda: calls.append("import"))
+    monkeypatch.setattr(library, "import_benchmark", lambda *, accuracy=False: calls.append("accuracy" if accuracy else "import"))
     monkeypatch.setattr(library, "save_current", lambda: calls.append("save"))
     toolbar.other.open_file = lambda: calls.append("other-open")
     toolbar.other.export_file = lambda: calls.append("other-save")
     assert not hasattr(library, "import_button") and not hasattr(library, "save_button")
     assert not hasattr(library, "star_button")
-    assert host.load_menu.actions() == [library.diagnostic_action, library.edit_diagnostic_action, library.import_action, library.import_files_action, library.import_folder_action, library.import_package_action]
+    assert host.load_menu.actions() == [library.accuracy_action, library.diagnostic_action, library.edit_diagnostic_action, library.import_action, library.import_files_action, library.import_folder_action, library.import_package_action]
     assert host.save_menu.actions() == [library.save_action, library.star_action, library.save_plan_action, library.export_package_action]
+    library.accuracy_action.trigger()
+    assert calls.pop() == "accuracy"
     library.diagnostic_action.trigger()
     assert library.diagnostic_editor.isVisible()
     library.diagnostic_editor.hide()
@@ -95,7 +96,7 @@ def test_top_actions_dispatch_and_detach_on_page_and_tab_changes(toolbar, monkey
         assert host.load_menu.actions() == [] and host.save_menu.actions() == []
         assert not host.open_dir_button.isEnabled() and not host.save_dir_button.isEnabled()
         page.open_scorecard(toolbar.scored.suite["id"], toolbar.scored.new["id"])
-        assert host.load_menu.actions() == [library.diagnostic_action, library.edit_diagnostic_action, library.import_action, library.import_files_action, library.import_folder_action, library.import_package_action]
+        assert host.load_menu.actions() == [library.accuracy_action, library.diagnostic_action, library.edit_diagnostic_action, library.import_action, library.import_files_action, library.import_folder_action, library.import_package_action]
         assert host.save_dir_button.isEnabled()
 
 
@@ -203,8 +204,8 @@ def test_project_model_mutations_update_counts_and_validation_without_losing_sel
 
     models._view.setCurrentIndex(models._model.index(0, 0))
     confirmation = MagicMock()
-    confirmation.result.return_value = 1
-    monkeypatch.setattr(model_module, 'MessageBox', lambda *_: confirmation)
+    confirmation.exec.return_value = 1
+    monkeypatch.setattr("NepTrainKit.ui.widgets.project_registry.MessageBox", lambda *_: confirmation)
     models.remove_model()
     assert library.model_combo.findData(model_id) == -1
     assert tree.project_item_dict[project.id].model_num == 0
@@ -423,3 +424,45 @@ def test_finished_validation_does_not_refresh_during_shutdown(toolbar):
         task.deleteLater.assert_called_once()
         refresh.assert_not_called()
         render.assert_not_called()
+
+
+def test_library_pages_open_on_demand_and_recover_from_bad_library(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication, QFileDialog
+    from NepTrainKit.config import Config
+    from NepTrainKit.core.validation.library import CONFIG_LIBRARY_PATH, CONFIG_SECTION, ENV_VAR
+    from NepTrainKit.ui.pages.settings import SettingsWidget
+    from NepTrainKit.ui.pages.show_nep import ShowNepWidget, _DEFAULT_NEP_MODEL
+
+    bad = tmp_path / "library"
+    monkeypatch.delenv(ENV_VAR)
+    settings = {(CONFIG_SECTION, CONFIG_LIBRARY_PATH): str(bad), ("nep", _DEFAULT_NEP_MODEL): "1" * 64}
+    original_get = Config.get
+    monkeypatch.setattr(Config, "get", lambda section, key, fallback=None: settings.get((section, key), original_get(section, key, fallback)))
+    monkeypatch.setattr(Config, "set", lambda section, key, value: settings.update({(section, key): value}))
+    host = ToolbarHost()
+    viewer = ShowNepWidget(host)
+    page = manager_module.DataManagerWidget(host)
+    prefs = SettingsWidget(host)
+    for widget in (viewer, page, page.validation_page, prefs):
+        host.stackedWidget.addWidget(widget)
+    host.show()
+    QApplication.processEvents()
+    assert not bad.exists()
+    bad.mkdir()
+    manifest = bad / "library.json"
+    manifest.write_text("[]")
+    for widget in (page, page.validation_page):
+        host.stackedWidget.setCurrentWidget(widget)
+        assert widget.library_error.isVisible() and str(manifest) in widget.library_error.text()
+        assert not widget.acceptDrops()
+    assert not page.validation_page.toolbar_actions()
+    host.stackedWidget.setCurrentWidget(prefs)
+    good = tmp_path / "recovered"
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: str(good))
+    prefs.choose_library_location()
+    for widget in (page, page.validation_page):
+        host.stackedWidget.setCurrentWidget(widget)
+        assert widget.library_error.isHidden() and widget.acceptDrops()
+    assert page._db.path.parent == good and page.library_widget.is_suite_loaded(None)
+    host.close()
+    host.deleteLater()

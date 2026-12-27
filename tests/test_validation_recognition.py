@@ -171,3 +171,36 @@ def test_four_state_product_takes_precedence_over_two_reversed_magnetic_orders()
     settings = suggest_response_settings(frames)
     assert settings["mode"] == "four_state"
     assert ReferenceResponseProtocol(settings).summarize_reference(frames)["reference"] == pytest.approx([4.])
+
+
+def test_shear_scan_prefers_undistorted_frame_when_shuffled():
+    import numpy as np
+    from ase.build import bulk
+    from ase.calculators.singlepoint import SinglePointCalculator
+    from NepTrainKit.core.validation.recognition import shear_scan
+
+    a0 = 2.866
+    gammas = [0.02, -0.01, 0.03, 0.00, -0.03, 0.01, -0.02]
+    frames = []
+    for g in gammas:
+        atoms = bulk("Fe", "bcc", a=a0, cubic=True)
+        strain = np.array(
+            [
+                [1.0, g / 2.0, 0.0],
+                [g / 2.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0 / (1.0 - (g / 2.0) ** 2)],
+            ]
+        )
+        atoms.set_cell(atoms.cell.array @ strain.T, scale_atoms=True)
+        atoms.calc = SinglePointCalculator(atoms, energy=-16.6 + 2.0 * (g ** 2))
+        frames.append(atoms)
+
+    detected = shear_scan(frames)
+    assert detected is not None
+    assert detected["mode"] == "scan"
+    assert detected["x_field"] == "shear_xy"
+    meta = detected["frame_metadata"]
+    assert meta["3"]["strain_reference_frame"] == 3
+    assert meta["3"]["shear_xy"] == pytest.approx(0.0, abs=1e-6)
+    xs = sorted(m["shear_xy"] for m in meta.values())
+    assert xs == pytest.approx([-0.03, -0.02, -0.01, 0.0, 0.01, 0.02, 0.03], abs=1e-5)

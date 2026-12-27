@@ -26,17 +26,13 @@ msgstr "Main plot: inspect, select, and process data"
 
 #: ../../source/module/nep-display-main-plot-tools.md:3
 #: a4570041b30e4fcc829273037e727921
-msgid "这一页对应软件左侧主图区及其竖向工具栏。目录顺序与界面按钮从上到下保持一致。 点击左侧目录中的具体工具，可以直接查看参数、默认行为和执行结果。"
-msgstr ""
-"This page covers the main plot and its vertical toolbar on the left side "
-"of the application. The page follows the buttons from top to bottom. "
-"Select a tool in the local table of contents to see its parameters, "
-"default behavior, and result."
+msgid "主图区上方的工具栏会随左侧面板宽度自动收放。点击 `⋯` 可以找到收起的工具。 导出描述符时，请使用窗口顶部 `保存` 旁的下拉菜单。"
+msgstr "The toolbar above the main plot adapts to the width of the left pane. Click `⋯` to see the remaining tools. To export descriptors, open the menu next to `Save` at the top of the window."
 
 #: ../../source/module/nep-display-main-plot-tools.md:26
 #: 8eb09af41af8417f800f6b79b458a2d9
-msgid "按界面顺序选择工具"
-msgstr "Choose a tool in interface order"
+msgid "选择工具"
+msgstr "Choose a tool"
 
 #: ../../source/module/nep-display-main-plot-tools.md:6
 #: 5df9c67dbbaf49f5b64d45e122f81773
@@ -197,13 +193,13 @@ msgstr "[Edit info](nep-main-tool-edit-info.md)"
 #: ../../source/module/nep-display-main-plot-tools.md:6
 #: 624b615067a14efc819dc3828e4cc1ac
 #
-msgid "`导出结构描述符`"
-msgstr "`Export structure descriptor`"
+msgid "顶部 `保存` → `导出所选结构描述符（N）…`"
+msgstr "`Save` menu → `Export Selected Descriptors (N)…`"
 
 #: ../../source/module/nep-display-main-plot-tools.md:6
 #: 7c1208f8a3b54da69ef420ca2664b8ef
-msgid "导出当前数据的结构描述符"
-msgstr "Export structural descriptors for the current data"
+msgid "将选中结构的描述符保存为文本"
+msgstr "Save descriptors for the selected structures as text"
 
 #: ../../source/module/nep-display-main-plot-tools.md:6
 #: 5dd0ddec95e94921ad566512a608bb5e

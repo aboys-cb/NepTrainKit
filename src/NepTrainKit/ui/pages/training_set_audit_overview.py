@@ -6,24 +6,25 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import log1p
 
-from PySide6.QtGui import QColor
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QBrush, QColor, QPen
+from PySide6.QtWidgets import QStyle
 from qfluentwidgets import TableItemDelegate
 
 from NepTrainKit.core.audit.result import DatasetInventory
 
 
-# Single-hue sequential scale (light → dark teal, the app accent).  A rainbow
-# scale exaggerates arbitrary hue steps and makes small counts look alarming.
+# Single-hue sequential scale aligned to NepTrainKit.palette.ACCENT (#009FAA → #006A71).
 OVERVIEW_HEAT_COLORS = (
-    "#e6f5f6",
-    "#c7e9eb",
-    "#a3dade",
-    "#7cc9cf",
-    "#52b5bd",
-    "#2c9ea8",
-    "#12848f",
-    "#0b6a74",
-    "#08525a",
+    "#EAF8F9",
+    "#CDEEEF",
+    "#A8E0E4",
+    "#7CCFD5",
+    "#4BBAC2",
+    "#1EA3AD",
+    "#008B95",
+    "#00757D",
+    "#005A61",
 )
 
 
@@ -37,11 +38,45 @@ class ElementSetSummary:
 
 
 class MatrixItemDelegate(TableItemDelegate):
-    """Keep cell selection without the row-oriented Fluent indicator."""
+    """Paint compact heatmap tiles with centered counts and zero Fluent padding elision."""
 
     def setSelectedRows(self, indexes) -> None:
         del indexes
         self.selectedRows.clear()
+
+    def paint(self, painter, option, index) -> None:
+        painter.save()
+        rect = option.rect.adjusted(1, 1, -1, -1)
+        bg = index.data(Qt.ItemDataRole.BackgroundRole)
+        if isinstance(bg, QBrush):
+            bg_color = bg.color()
+        elif isinstance(bg, QColor):
+            bg_color = bg
+        else:
+            bg_color = QColor("#ffffff")
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(bg_color)
+        painter.drawRoundedRect(rect, 3, 3)
+
+        if option.state & QStyle.StateFlag.State_Selected:
+            painter.setPen(QPen(QColor("#0F172A"), 1.6))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 3, 3)
+
+        text = index.data(Qt.ItemDataRole.DisplayRole)
+        if text:
+            fg = index.data(Qt.ItemDataRole.ForegroundRole)
+            if isinstance(fg, QBrush):
+                fg_color = fg.color()
+            elif isinstance(fg, QColor):
+                fg_color = fg
+            else:
+                fg_color = overview_text_color(bg_color)
+            font = index.data(Qt.ItemDataRole.FontRole) or option.font
+            painter.setFont(font)
+            painter.setPen(fg_color)
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, str(text))
+        painter.restore()
 
 
 def overview_heat_color(value: int, maximum: int) -> QColor:

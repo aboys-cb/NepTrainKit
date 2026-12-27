@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from importlib.resources import files
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -13,7 +12,6 @@ from .services import ModelService, ProjectService
 
 
 CATALOG_SCHEMA_VERSION = 1
-DEFAULT_CATALOG_RESOURCE = "catalogs/nep_data.v1.json"
 
 
 class CatalogValidationError(ValueError):
@@ -136,13 +134,9 @@ def parse_dataset_catalog(payload: Mapping[str, Any]) -> DatasetCatalog:
     )
 
 
-def load_dataset_catalog(path: str | Path | None = None) -> DatasetCatalog:
-    """Load the packaged catalog or an explicitly selected external JSON file."""
-    if path is None:
-        resource = files("NepTrainKit.core.dataset").joinpath(DEFAULT_CATALOG_RESOURCE)
-        text = resource.read_text(encoding="utf-8")
-    else:
-        text = Path(path).expanduser().read_text(encoding="utf-8")
+def load_dataset_catalog(path: str | Path) -> DatasetCatalog:
+    """Load an explicitly selected external JSON catalog file."""
+    text = Path(path).expanduser().read_text(encoding="utf-8")
     try:
         payload = json.loads(text)
     except json.JSONDecodeError as exc:

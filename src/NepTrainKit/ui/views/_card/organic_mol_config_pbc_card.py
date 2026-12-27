@@ -801,31 +801,4 @@ class OrganicMolConfigPBCCard(MakeDataCard):
             Serialized configuration previously produced by ``to_dict``.
         """
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        if raw_params:
-            raw_params = dict(raw_params)
-            raw_params["torsion_range_deg"] = tuple(raw_params.get("torsion_range_deg", [-60.0, 60.0]))
-            params = OrganicMolConfigPBCParams(**raw_params)
-        else:
-            params = OrganicMolConfigPBCParams(
-                perturb_per_frame=data_dict.get("perturb_per_frame", [20])[0],
-                torsion_range_deg=tuple(data_dict.get("torsion_range_deg", [-60.0, 60.0])),
-                max_torsions_per_conf=data_dict.get("max_torsions_per_conf", [1])[0],
-                gaussian_sigma=data_dict.get("gaussian_sigma", [0.01])[0],
-                pbc_mode=data_dict.get("pbc_mode", "auto"),
-                local_cutoff=data_dict.get("local_cutoff", [200])[0],
-                local_subtree=data_dict.get("local_subtree", [100])[0],
-                bond_detect_factor=data_dict.get("bond_detect_factor", [1.15])[0],
-                bond_keep_min_factor=data_dict.get("bond_keep_min_factor", [0.60])[0],
-                bond_keep_max_factor=data_dict.get("bond_keep_max_factor", [1.15])[0],
-                bond_keep_max_enable=data_dict.get("bond_keep_max_enable", False),
-                nonbond_min_factor=data_dict.get("nonbond_min_factor", [0.80])[0],
-                max_retries=data_dict.get("max_retries", [12])[0],
-                mult_bond_factor=data_dict.get("mult_bond_factor", [0.87])[0],
-                nonpbc_box_size=data_dict.get("nonpbc_box_size", [100.0])[0],
-                bo_c_const=data_dict.get("bo_c_const", [0.3])[0],
-                bo_threshold=data_dict.get("bo_threshold", [0.2])[0],
-                use_seed=data_dict.get("use_seed", False),
-                seed=data_dict.get("seed", [0])[0],
-            )
-        self.set_params(params)
+        self.restore_params_from_dict(OrganicMolConfigPBCParams, data_dict)

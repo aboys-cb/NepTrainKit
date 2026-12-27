@@ -99,7 +99,7 @@ def test_all_failed_reports_failures_and_retry_uses_original_jobs(scored):
     assert not w.import_action.isEnabled() and not w.refresh_button.isEnabled()
     assert not w.model_combo.isEnabled() and not w.scope_combo.isEnabled()
     assert _wait_until(lambda: w._run_task is None)
-    assert '计算成功 0 / 失败 2 / 不支持 0' in w.run_summary.text()
+    assert 'Succeeded 0 / Failed 2 / Unsupported 0' in w.run_summary.text()
     assert 'inference failed' in w.run_summary.text()
     assert len(w._failed_jobs) == 2 and not w.retry_button.isHidden()
     # Changing the view must not retarget a retry to other models/experiments.
@@ -110,7 +110,7 @@ def test_all_failed_reports_failures_and_retry_uses_original_jobs(scored):
         w.retry_failed()
         assert _wait_until(lambda: w._run_task is None)
         assert {c.args for c in evaluate.call_args_list} == {(scored.fresh['id'], b['id']) for b in (scored.eos, scored.efv)}
-    assert '计算成功 2 / 失败 0' in w.run_summary.text() and w.retry_button.isHidden()
+    assert 'Succeeded 2 / Failed 0' in w.run_summary.text() and w.retry_button.isHidden()
     w.close()
 
 
@@ -125,7 +125,7 @@ def test_top_save_targets_editor_then_temporary_plan_then_model(toolbar, monkeyp
     w.set_diagnostic_seeds([bulk('PbTe', 'rocksalt', a=6.46)])
     w.diagnostic_editor.name.setText('toolbar plan')
     assert host.save_dir_button.button.isEnabled()
-    assert '诊断方案' in host.save_dir_button.toolTip()
+    assert 'diagnostic plan' in host.save_dir_button.toolTip()
     host.save_dir_button.button.click()
     assert w.editor_scroll.isHidden() and w.current_suite_id() > 0
     assert calls == []
@@ -133,7 +133,7 @@ def test_top_save_targets_editor_then_temporary_plan_then_model(toolbar, monkeyp
     w.show_diagnostic_editor()
     w.diagnostic_editor.name.setText('trial plan')
     w.diagnostic_editor.temporary_button.click()
-    assert w.current_suite_id() < 0 and '临时诊断方案' in host.save_dir_button.toolTip()
+    assert w.current_suite_id() < 0 and 'temporary diagnostic plan' in host.save_dir_button.toolTip()
     from NepTrainKit.ui.widgets import GetStrMessageBox
     monkeypatch.setattr(GetStrMessageBox, 'exec', lambda *_: 1)
     host.save_dir_button.button.click()
@@ -157,13 +157,13 @@ def test_failed_unsupported_and_success_are_reported_separately(scored):
     w = ModelLibraryWidget(service=s)
     w.open_scorecard(scored.suite['id'], scored.fresh['id'])
     w.set_comparison_ids([scored.old['id'], scored.new['id']])
-    def result(model_id, set_id):
+    def result(model_id, set_id, *, expected_model_hash):
         status = {scored.old['id']: 'succeeded', scored.new['id']: 'unsupported', scored.fresh['id']: 'failed'}[model_id]
         return {'status': status, 'error': 'unsupported test' if status == 'unsupported' else 'failure test'}
     with patch.object(s, 'evaluate', side_effect=result):
         w.run_selected()
         assert _wait_until(lambda: w._run_task is None)
-    assert '计算成功 1 / 失败 1 / 不支持 1' in w.run_summary.text()
+    assert 'Succeeded 1 / Failed 1 / Unsupported 1' in w.run_summary.text()
     assert w._failed_jobs == [(scored.fresh['id'], scored.eos['id'])]
     w.close()
 
@@ -198,3 +198,93 @@ def test_version_edit_selects_new_child_and_updates_project_count(toolbar, tmp_p
     assert models._view.isExpanded(selected.parent())
     assert tree.project_item_dict[project_id].model_num == before + 1
     assert page.library_widget.model_combo.findData(new_id) >= 0
+
+
+def test_validation_handoffs_generalize_across_efv_response_diagnostic_and_eos(scored, tmp_path):
+    from ase.build import bulk
+    from PySide6.QtWidgets import QWidget
+    from NepTrainKit.core.validation.protocols.diagnostic import DiagnosticSpec
+    from NepTrainKit.core.validation.protocols.response import ResponseSpec
+    from NepTrainKit.ui.pages.data_manager import ValidationPage
+
+    service = scored.service
+    response_item = _import(
+        service,
+        tmp_path,
+        efv_frames(),
+        "resp-slices",
+        protocol="response",
+        analysis=ResponseSpec(mode="slices").to_dict(),
+    )
+    service.add_to_suite(scored.suite["id"], [response_item["id"]])
+    service.evaluate(scored.new["id"], response_item["id"])
+
+    diag_suite = service.create_diagnostic_plan(
+        "diag-handoff",
+        [(bulk("PbTe", "rocksalt", a=6.46), DiagnosticSpec(kind="volume", low=-0.03, high=0.03, points=5))],
+        temporary=True,
+    )
+    diag_item = service.suite_items(diag_suite["id"])[0]
+
+    class HostWindow(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.inspected = []
+            self.seeded = []
+            self.sampling = []
+
+        def open_structures_in_show_nep(self, structures, *, source_name=""):
+            self.inspected.append((structures, source_name))
+
+        def open_seed_structures_in_make_dataset(self, structures, *, title=""):
+            self.seeded.append((structures, title))
+
+    host = HostWindow()
+    page = ValidationPage(host, service=service)
+    page.samplingWorkflowRequested.connect(host.sampling.append)
+    page.open_scorecard(scored.suite["id"], scored.new["id"], navigate=False)
+
+    # EOS keeps the specialized sampling draft workflow.
+    eos_payload = page.library_widget.open_sampling(scored.eos["id"])
+    assert eos_payload is not None and len(host.sampling) == 1
+    assert host.seeded == []
+
+    # EFV and non-mEOS response route failing/benchmark frames to Make Dataset seeds.
+    efv_payload = page.library_widget.open_sampling(scored.efv["id"])
+    assert efv_payload["kind"] == "seed_structures" and len(efv_payload["structures"]) > 0
+    resp_payload = page.library_widget.open_sampling(response_item["id"])
+    assert resp_payload["kind"] == "seed_structures" and len(resp_payload["structures"]) > 0
+    assert len(host.seeded) == 2
+
+    # Diagnostic items also extract frames and route to Show NEP / Make Dataset.
+    page.open_scorecard(diag_suite["id"], scored.new["id"], navigate=False)
+    diag_payload = page.library_widget.open_sampling(diag_item["id"])
+    assert diag_payload["kind"] == "seed_structures" and len(diag_payload["structures"]) == 1
+    assert diag_payload["structures"][0].get_chemical_formula() == "PbTe"
+    assert len(host.seeded) == 3
+
+    page.library_widget.inspect_frames(scored.efv["id"])
+    page.library_widget.inspect_frames(response_item["id"])
+    page.library_widget.inspect_frames(diag_item["id"])
+    assert len(host.inspected) == 3
+    assert all(len(atoms) > 0 and label for atoms, label in host.inspected)
+
+    # Fallback host without open_structures_in_show_nep uses open_make_dataset_output.
+    class FallbackHost(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.fallback_calls = []
+
+        def open_make_dataset_output(self, structures):
+            self.fallback_calls.append(structures)
+
+    fallback_host = FallbackHost()
+    fallback_page = ValidationPage(fallback_host, service=service)
+    fallback_page.open_scorecard(scored.suite["id"], scored.new["id"], navigate=False)
+    fallback_page.library_widget.inspect_frames(scored.efv["id"])
+    assert len(fallback_host.fallback_calls) == 1 and len(fallback_host.fallback_calls[0]) > 0
+
+    fallback_page.close()
+    fallback_host.close()
+    page.close()
+    host.close()

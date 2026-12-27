@@ -350,6 +350,13 @@ He 1 1 1 T
             np.array([False, True]),
         )
 
+    def test_xyz_reader_accepts_blank_crlf_lines_between_and_after_frames(self):
+        frame = b'1\r\nLattice="2 0 0 0 2 0 0 0 2" Properties=species:S:1:pos:R:3\r\nH 0 0 0\r\n'
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "windows.xyz"
+            path.write_bytes((frame + b"\r\n") * 2)
+            self.assertEqual(len(Structure.read_multiple_fast(str(path))), 2)
+
     def test_xyz_readers_reject_truncated_and_malformed_atom_rows(self):
         damaged_frames = (
             """2
@@ -432,7 +439,8 @@ H 0 0 0
         np.testing.assert_array_equal(read_structure.elements, self.structure_info["species"])
         self.assertEqual(np.load("./npy/HO/set.000/box.npy").dtype, np.float32)
         self.assertEqual(np.load("./npy/HO/set.000/coord.npy").dtype, np.float32)
-        self.assertEqual(np.load("./npy/HO/set.000/forces.npy").dtype, np.float32)
+        self.assertEqual(np.load("./npy/HO/set.000/force.npy").dtype, np.float32)
+        self.assertFalse(Path("./npy/HO/set.000/forces.npy").exists())
         self.assertEqual(np.load("./npy/HO/set.000/virial.npy").dtype, np.float32)
         self.assertEqual(np.load("./npy/HO/set.000/energy.npy").dtype, np.float32)
 
@@ -443,21 +451,52 @@ H 0 0 0
     def test_xyz2npy_uses_float64_when_enabled(self):
         Config.set("nep", "data_precision", DataPrecision.FLOAT64)
         structure = Structure(self.lattice, self.structure_info, self.properties, self.additional_fields)
+        structure.energy = -57.4834372943210923
         save_npy_structure("./npy64", [structure])
         read_structure = load_npy_structure("./npy64")[0]
+        self.assertEqual(read_structure.energy.hex(), structure.energy.hex())
         self.assertEqual(read_structure.lattice.dtype, np.float64)
         self.assertEqual(read_structure.positions.dtype, np.float64)
         self.assertEqual(read_structure.forces.dtype, np.float64)
         self.assertEqual(read_structure.virial.dtype, np.float64)
         self.assertEqual(np.load("./npy64/HO/set.000/box.npy").dtype, np.float64)
         self.assertEqual(np.load("./npy64/HO/set.000/coord.npy").dtype, np.float64)
-        self.assertEqual(np.load("./npy64/HO/set.000/forces.npy").dtype, np.float64)
+        self.assertEqual(np.load("./npy64/HO/set.000/force.npy").dtype, np.float64)
+        self.assertFalse(Path("./npy64/HO/set.000/forces.npy").exists())
         self.assertEqual(np.load("./npy64/HO/set.000/virial.npy").dtype, np.float64)
         self.assertEqual(np.load("./npy64/HO/set.000/energy.npy").dtype, np.float64)
 
         import shutil
 
         shutil.rmtree("./npy64")
+
+    def test_gpumd_xyz_and_deepmd_npy_use_transposed_virials(self):
+        gpumd = np.arange(1.0, 10.0)
+        expected = [[1, 4, 7, 2, 5, 8, 3, 6, 9]]
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            xyz = root / "train.xyz"
+            xyz.write_text(
+                '1\nLattice="3 0 0 0 3 0 0 0 3" energy=-1 '
+                'virial="1    2 3 4 5 6 7 8 9" '
+                'Properties=species:S:1:pos:R:3:force:R:3\n'
+                'Fe 0 0 0 1 2 3\n'
+            )
+            structure = Structure.read_multiple(str(xyz))[0]
+            for layout in ("standard", "mixed"):
+                with self.subTest(layout=layout):
+                    dataset = root / layout
+                    save_npy_structure(dataset, [structure], format=layout)
+                    stored = np.load(next(dataset.glob("*/set.000/virial.npy")))
+                    np.testing.assert_array_equal(stored, expected)
+                    np.testing.assert_array_equal(structure.virial, gpumd)
+                    restored = load_npy_structure(dataset)[0]
+                    np.testing.assert_array_equal(restored.virial, gpumd)
+                    output = root / f"{layout}.xyz"
+                    write_structures_extxyz_atomic(output, [restored])
+                    np.testing.assert_array_equal(
+                        Structure.read_multiple(str(output))[0].virial, gpumd
+                    )
 
     @patch("NepTrainKit.core.structure.Config.getboolean", return_value=True)
     def test_deepmd_roundtrip_preserves_pbc_dtypes_metadata_and_alignment(
@@ -919,6 +958,533 @@ H 0 0 0
             restored = load_npy_structure(target)
             self.assertEqual(len(restored), 1)
             np.testing.assert_allclose(restored[0].positions, self.structure.positions)
+
+    def test_standard_deepmd_maps_forces_and_mforce_consistently_with_mixed(self):
+        properties = [
+            {"name": "species", "type": "S", "count": 1},
+            {"name": "pos", "type": "R", "count": 3},
+            {"name": "forces", "type": "R", "count": 3},
+            {"name": "mforce", "type": "R", "count": 3},
+        ]
+        forces = np.array([[0.1, 0.2, 0.3], [-0.1, -0.2, -0.3]], dtype=np.float32)
+        mforce = np.array([[0.4, 0.5, 0.6], [-0.4, -0.5, -0.6]], dtype=np.float32)
+        structure = Structure(
+            np.eye(3) * 4.0,
+            {
+                "species": ["Fe", "Fe"],
+                "pos": np.array([[0.0, 0.0, 0.0], [2.0, 2.0, 2.0]], dtype=np.float32),
+                "forces": forces,
+                "mforce": mforce,
+            },
+            properties,
+            {"Config_type": "mag", "pbc": "T T T", "energy": -2.0},
+        )
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir) / "std_deepmd"
+            save_npy_structure(root, [structure], format="standard", group_by_config_type=True)
+            set_dir = root / "mag" / "set.000"
+            self.assertTrue((set_dir / "force.npy").is_file())
+            self.assertTrue((set_dir / "force_mag.npy").is_file())
+            self.assertFalse((set_dir / "forces.npy").exists())
+            self.assertFalse((set_dir / "mforce.npy").exists())
+
+            restored = load_npy_structure(root)
+            self.assertEqual(len(restored), 1)
+            np.testing.assert_allclose(restored[0].forces, forces)
+            np.testing.assert_allclose(restored[0].atomic_properties["force_mag"], mforce)
+
+            duplicate_alias = Structure(
+                np.eye(3) * 4.0,
+                {
+                    "species": ["Fe", "Fe"],
+                    "pos": np.array([[0.0, 0.0, 0.0], [2.0, 2.0, 2.0]], dtype=np.float32),
+                    "forces": forces,
+                    "force": forces,
+                },
+                [
+                    {"name": "species", "type": "S", "count": 1},
+                    {"name": "pos", "type": "R", "count": 3},
+                    {"name": "forces", "type": "R", "count": 3},
+                    {"name": "force", "type": "R", "count": 3},
+                ],
+                {"Config_type": "dup", "pbc": "T T T"},
+            )
+            with self.assertRaisesRegex(ValueError, "duplicate output name 'force'"):
+                save_npy_structure(Path(tmp_dir) / "dup_deepmd", [duplicate_alias], format="standard")
+
+    def test_native_fastxyz_float64_preserves_17_digit_lattice_virial_and_stress(self):
+        from NepTrainKit._native import _io as native_io
+
+        Config.set("nep", "data_precision", DataPrecision.FLOAT64)
+        precise_lattice = np.array(
+            [
+                [3.1234567890123457, 0.1111111111111111, -0.2222222222222222],
+                [0.3333333333333333, 4.2345678901234567, 0.4444444444444444],
+                [-0.5555555555555556, 0.6666666666666666, 5.345678901234567],
+            ],
+            dtype=np.float64,
+        )
+        precise_virial = np.array(
+            [
+                1.1234567890123457,
+                -0.2345678901234567,
+                0.3456789012345678,
+                -0.4567890123456789,
+                2.567890123456789,
+                -0.6789012345678901,
+                0.7890123456789012,
+                -0.8901234567890123,
+                3.9012345678901235,
+            ],
+            dtype=np.float64,
+        )
+        precise_stress = np.array(
+            [
+                -0.12345678901234568,
+                0.23456789012345678,
+                -0.3456789012345678,
+                0.4567890123456789,
+                -0.567890123456789,
+                0.6789012345678901,
+                -0.7890123456789012,
+                0.8901234567890123,
+                -0.9012345678901234,
+            ],
+            dtype=np.float64,
+        )
+        precise_virial_6 = np.array(
+            [
+                1.1234567890123457,
+                2.2345678901234567,
+                3.345678901234567,
+                -0.4567890123456789,
+                0.567890123456789,
+                -0.6789012345678901,
+            ],
+            dtype=np.float64,
+        )
+        lat_str = " ".join(format(v, ".17g") for v in precise_lattice.reshape(-1))
+        vir_str = " ".join(format(v, ".17g") for v in precise_virial)
+        str_str = " ".join(format(v, ".17g") for v in precise_stress)
+        vir6_str = " ".join(format(v, ".17g") for v in precise_virial_6)
+        payload = (
+            "2\n"
+            f'Lattice="{lat_str}" Properties=species:S:1:pos:R:3 '
+            f'virial="{vir_str}" stress="{str_str}" energy=-12.345678901234567 pbc="T T T"\n'
+            "Fe 0.12345678901234567 0 0\n"
+            "Fe 1.2345678901234567 0.5 0.5\n"
+            "2\n"
+            f'Lattice="{lat_str}" Properties=species:S:1:pos:R:3 '
+            f'virial="{vir6_str}" energy=-11.234567890123456 pbc="T T T"\n'
+            "Fe 0 0 0\n"
+            "Fe 1 1 1\n"
+        )
+
+        raw_frames = native_io.parse_all(
+            memoryview(payload.encode("utf-8")), 1, float64=True, species_mode="id"
+        )
+        self.assertEqual(raw_frames[0]["lattice"].dtype, np.float64)
+        self.assertEqual(raw_frames[0]["additional_fields"]["virial"].dtype, np.float64)
+        self.assertEqual(raw_frames[0]["additional_fields"]["stress"].dtype, np.float64)
+        np.testing.assert_allclose(
+            raw_frames[0]["lattice"].reshape(3, 3), precise_lattice, rtol=0.0, atol=1e-15
+        )
+        np.testing.assert_allclose(
+            raw_frames[0]["additional_fields"]["virial"], precise_virial, rtol=0.0, atol=1e-15
+        )
+        np.testing.assert_allclose(
+            raw_frames[0]["additional_fields"]["stress"], precise_stress, rtol=0.0, atol=1e-15
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            xyz_path = Path(tmp_dir) / "precise_f64.xyz"
+            xyz_path.write_text(payload, encoding="utf-8")
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("NEPKIT_DISABLE_FASTXYZ", None)
+                with patch.object(
+                    Structure,
+                    "read_multiple",
+                    side_effect=AssertionError("native _io parser unexpectedly fell back"),
+                ):
+                    frames = Structure.read_multiple_fast(str(xyz_path), max_workers=1)
+
+            self.assertEqual(len(frames), 2)
+            self.assertEqual(frames[0].lattice.dtype, np.float64)
+            self.assertEqual(frames[0].virial.dtype, np.float64)
+            self.assertEqual(frames[0].additional_fields["stress"].dtype, np.float64)
+            np.testing.assert_allclose(frames[0].lattice, precise_lattice, rtol=0.0, atol=1e-15)
+            np.testing.assert_allclose(frames[0].virial, precise_virial, rtol=0.0, atol=1e-15)
+            np.testing.assert_allclose(
+                frames[0].additional_fields["stress"], precise_stress, rtol=0.0, atol=1e-15
+            )
+            np.testing.assert_allclose(frames[1].virial, precise_virial_6, rtol=0.0, atol=1e-15)
+            np.testing.assert_allclose(
+                frames[1].nep_virial, precise_virial_6 / 2.0, rtol=0.0, atol=1e-15
+            )
+
+            roundtrip_path = Path(tmp_dir) / "roundtrip_f64.xyz"
+            write_structures_extxyz_atomic(roundtrip_path, frames, atomic_float_digits=17)
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("NEPKIT_DISABLE_FASTXYZ", None)
+                reparsed = Structure.read_multiple_fast(str(roundtrip_path), max_workers=1)
+            np.testing.assert_allclose(reparsed[0].lattice, precise_lattice, rtol=0.0, atol=1e-15)
+            np.testing.assert_allclose(reparsed[0].virial, precise_virial, rtol=0.0, atol=1e-15)
+            np.testing.assert_allclose(
+                reparsed[0].additional_fields["stress"], precise_stress, rtol=0.0, atol=1e-15
+            )
+            np.testing.assert_allclose(reparsed[1].virial, precise_virial_6, rtol=0.0, atol=1e-15)
+
+    def test_read_multiple_fast_species_mode_is_thread_safe_and_does_not_mutate_environ(self):
+        from NepTrainKit._native import _io as native_io
+
+        payload = (
+            '2\nLattice="4 0 0 0 4 0 0 0 4" Properties=species:S:1:pos:R:3 pbc="T T T"\n'
+            "Fe 0 0 0\n"
+            "O 1 1 1\n"
+        ) * 5
+
+        raw_id = native_io.parse_all(memoryview(payload.encode("utf-8")), 1, species_mode="id")
+        raw_str = native_io.parse_all(memoryview(payload.encode("utf-8")), 1, species_mode="str")
+        self.assertIn("species_id", raw_id[0]["atomic_properties"])
+        self.assertNotIn("species", raw_id[0]["atomic_properties"])
+        self.assertEqual(raw_id[0]["additional_fields"]["type_map"], ["Fe", "O"])
+        self.assertIn("species", raw_str[0]["atomic_properties"])
+        self.assertNotIn("species_id", raw_str[0]["atomic_properties"])
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            xyz_path = Path(tmp_dir) / "concurrent.xyz"
+            xyz_path.write_text(payload, encoding="utf-8")
+
+            prev_mode = os.environ.pop("NEPKIT_FASTXYZ_SPECIES_MODE", None)
+            prev_disable = os.environ.pop("NEPKIT_DISABLE_FASTXYZ", None)
+            observed_env_present = False
+            errors: list[BaseException] = []
+
+            def worker():
+                nonlocal observed_env_present
+                try:
+                    for _ in range(10):
+                        if "NEPKIT_FASTXYZ_SPECIES_MODE" in os.environ:
+                            observed_env_present = True
+                        frames = Structure.read_multiple_fast(str(xyz_path), max_workers=1)
+                        assert len(frames) == 5
+                        assert "species_id" in frames[0].atomic_properties
+                        assert frames[0].elements.tolist() == ["Fe", "O"]
+                        if "NEPKIT_FASTXYZ_SPECIES_MODE" in os.environ:
+                            observed_env_present = True
+                except BaseException as exc:  # pragma: no cover - surfaced below
+                    errors.append(exc)
+
+            try:
+                threads = [threading.Thread(target=worker) for _ in range(6)]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join()
+            finally:
+                if prev_mode is not None:
+                    os.environ["NEPKIT_FASTXYZ_SPECIES_MODE"] = prev_mode
+                if prev_disable is not None:
+                    os.environ["NEPKIT_DISABLE_FASTXYZ"] = prev_disable
+
+            self.assertEqual(errors, [])
+            self.assertFalse(observed_env_present)
+            self.assertNotIn("NEPKIT_FASTXYZ_SPECIES_MODE", os.environ)
+
+    def test_fast_structure_iter_read_multiple_supports_cancel_event_and_kwargs(self):
+        payload = (
+            '1\nLattice="3 0 0 0 3 0 0 0 3" Properties=species:S:1:pos:R:3 pbc="T T T"\n'
+            "Fe 0 0 0\n"
+        ) * 3
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            xyz_path = Path(tmp_dir) / "three.extxyz"
+            xyz_path.write_text(payload, encoding="utf-8")
+
+            pre_canceled = threading.Event()
+            pre_canceled.set()
+            self.assertEqual(
+                list(FastStructure.iter_read_multiple(str(xyz_path), cancel_event=pre_canceled)),
+                [],
+            )
+            self.assertEqual(
+                list(FastStructure.iter_read_multiple(str(xyz_path), pre_canceled)),
+                [],
+            )
+
+            mid_cancel = threading.Event()
+            seen = []
+            for frame in FastStructure.iter_read_multiple(
+                str(xyz_path), cancel_event=mid_cancel, max_workers=1
+            ):
+                seen.append(frame)
+                mid_cancel.set()
+            self.assertEqual(len(seen), 1)
+
+    def test_get_bond_pairs_pbc_aware_and_nonperiodic_fallback(self):
+        props = [
+            {"name": "species", "type": "S", "count": 1},
+            {"name": "pos", "type": "R", "count": 3},
+        ]
+        # Periodic 3D cell: two H atoms 0.6 A apart across the x periodic boundary (9.4 A direct).
+        periodic_h2 = Structure(
+            np.diag([10.0, 10.0, 10.0]),
+            {"species": ["H", "H"], "pos": np.array([[0.1, 5.0, 5.0], [9.5, 5.0, 5.0]])},
+            props,
+            {"pbc": "T T T"},
+        )
+        self.assertEqual(periodic_h2.get_bond_pairs(), [(0, 1)])
+        with patch.object(structure_module, "_native_audit", None):
+            self.assertEqual(periodic_h2.get_bond_pairs(), [(0, 1)])
+
+        # Partial 2D slab (T T F): bond across periodic x, no bond across non-periodic z.
+        slab_positions = np.array(
+            [
+                [0.1, 5.0, 0.1],
+                [9.5, 5.0, 0.1],  # 0.6 A from atom 0 across periodic x
+                [5.0, 5.0, 0.1],
+                [5.0, 5.0, 9.5],  # 9.4 A from atom 2 along non-periodic z
+            ]
+        )
+        for slab_cell in (
+            np.diag([10.0, 10.0, 10.0]),
+            np.array([[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 0.0]]),
+        ):
+            slab = Structure(
+                slab_cell,
+                {"species": ["H", "H", "H", "H"], "pos": slab_positions},
+                props,
+                {"pbc": "T T F"},
+            )
+            self.assertEqual(slab.get_bond_pairs(), [(0, 1)])
+            with patch.object(structure_module, "_native_audit", None):
+                self.assertEqual(slab.get_bond_pairs(), [(0, 1)])
+
+        # Non-periodic isolated molecule with zero cell.
+        molecule = Structure(
+            np.zeros((3, 3)),
+            {
+                "species": ["H", "H", "H"],
+                "pos": np.array([[0.0, 0.0, 0.0], [0.7, 0.0, 0.0], [9.8, 0.0, 0.0]]),
+            },
+            props,
+            {"pbc": "F F F"},
+        )
+        self.assertEqual(molecule.get_bond_pairs(), [(0, 1)])
+        with patch.object(structure_module, "_native_audit", None):
+            self.assertEqual(molecule.get_bond_pairs(), [(0, 1)])
+
+        # Zero cell with default periodic flag falls back cleanly to non-periodic distances.
+        zero_cell_default = Structure(
+            np.zeros((3, 3)),
+            {
+                "species": ["H", "H", "H"],
+                "pos": np.array([[0.0, 0.0, 0.0], [0.7, 0.0, 0.0], [9.8, 0.0, 0.0]]),
+            },
+            props,
+            {},
+        )
+        self.assertEqual(zero_cell_default.get_bond_pairs(), [(0, 1)])
+        with patch.object(structure_module, "_native_audit", None):
+            self.assertEqual(zero_cell_default.get_bond_pairs(), [(0, 1)])
+
+    def test_nep_virial_supports_six_and_nine_component_virials(self):
+        props = [
+            {"name": "species", "type": "S", "count": 1},
+            {"name": "pos", "type": "R", "count": 3},
+        ]
+        virial6 = np.array([10.0, 20.0, 30.0, 4.0, 5.0, 6.0], dtype=np.float32)
+        s6 = Structure(
+            np.diag([2.0, 2.0, 2.0]),
+            {"species": ["Fe", "Fe"], "pos": np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]])},
+            props,
+            {"virial": virial6, "pbc": "T T T"},
+        )
+        np.testing.assert_allclose(s6.nep_virial, [5.0, 10.0, 15.0, 2.0, 2.5, 3.0])
+
+        virial9 = np.array([10.0, 4.0, 6.0, 4.0, 20.0, 5.0, 6.0, 5.0, 30.0], dtype=np.float32)
+        s9 = Structure(
+            np.diag([2.0, 2.0, 2.0]),
+            {"species": ["Fe", "Fe"], "pos": np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]])},
+            props,
+            {"virial": virial9, "pbc": "T T T"},
+        )
+        np.testing.assert_allclose(s9.nep_virial, [5.0, 10.0, 15.0, 2.0, 2.5, 3.0])
+
+        stress6 = np.array([1.0, 2.0, 3.0, 0.4, 0.5, 0.6], dtype=np.float32)
+        s_stress6 = Structure(
+            np.diag([2.0, 2.0, 2.0]),
+            {"species": ["Fe", "Fe"], "pos": np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]])},
+            props,
+            {"stress": stress6, "pbc": "T T T"},
+        )
+        np.testing.assert_allclose(s_stress6.nep_virial, -stress6 * 8.0 / 2.0)
+
+        s_bad = Structure(
+            np.diag([2.0, 2.0, 2.0]),
+            {"species": ["Fe", "Fe"], "pos": np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]])},
+            props,
+            {"virial": np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32), "pbc": "T T T"},
+        )
+        with self.assertRaisesRegex(ValueError, "Expected 6 or 9 virial components"):
+            _ = s_bad.nep_virial
+
+    def test_species_id_compact_helpers_preserve_memory_across_completer_cache_geometry_and_write(self):
+        from NepTrainKit.core.geometry_cache import StructureGeometryCache
+        from NepTrainKit.core.io.selection import StructureData
+
+        payload = (
+            '3\nLattice="4 0 0 0 4 0 0 0 4" Properties=species:S:1:pos:R:3:forces:R:3 '
+            'Config_type=bulk energy=-12.5 pbc="T T T"\n'
+            "Fe 0 0 0 0.1 0.2 0.3\n"
+            "O 1 0 0 -0.1 0.0 0.2\n"
+            "Fe 2 1 1 0.0 -0.2 -0.5\n"
+        ) * 4
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            xyz_path = Path(tmp_dir) / "compact.xyz"
+            xyz_path.write_text(payload, encoding="utf-8")
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("NEPKIT_DISABLE_FASTXYZ", None)
+                os.environ.pop("NEPKIT_FASTXYZ_SPECIES_MODE", None)
+                frames = Structure.read_multiple_fast(str(xyz_path), max_workers=1)
+
+        self.assertEqual(len(frames), 4)
+        for frame in frames:
+            self.assertIn("species_id", frame.atomic_properties)
+            self.assertNotIn("species", frame.atomic_properties)
+            self.assertEqual(frame.element_counts_dict(), {"Fe": 2, "O": 1})
+            np.testing.assert_array_equal(
+                frame.atomic_numbers_view(np.int16),
+                np.array([26, 8, 26], dtype=np.int16),
+            )
+            self.assertEqual(frame.formula, "OFe2")
+            self.assertEqual(frame.html_formula, "OFe<sub>2</sub>")
+            buf = StringIO()
+            frame.write(buf)
+            self.assertIn("Fe 0 0 0", buf.getvalue())
+
+        sdata = StructureData(frames)
+        sdata.ensure_completer_cache()
+        self.assertEqual(sdata.get_completer_cache("formula"), {"OFe2": 4})
+        self.assertEqual(sdata.get_completer_cache("elements"), {"Fe": 4, "O": 4})
+        counts = sdata.get_element_count_cache()
+        np.testing.assert_array_equal(counts["Fe"], np.array([2, 2, 2, 2], dtype=np.int32))
+        np.testing.assert_array_equal(counts["O"], np.array([1, 1, 1, 1], dtype=np.int32))
+
+        geom = StructureGeometryCache(frames).snapshot()
+        self.assertEqual(geom.structure_count, 4)
+        self.assertEqual(geom.atom_count, 12)
+        np.testing.assert_array_equal(
+            geom.atomic_numbers[:3],
+            np.array([26, 8, 26], dtype=np.int16),
+        )
+
+        # None of formula, completer cache, geometry cache, or EXTXYZ write may materialize species
+        for frame in frames:
+            self.assertNotIn("species", frame.atomic_properties)
+
+        # Lazy .elements access still materializes identical symbols on demand
+        self.assertEqual(frames[0].elements.tolist(), ["Fe", "O", "Fe"])
+        self.assertIn("species", frames[0].atomic_properties)
+
+    def test_batch_loaders_intern_properties_and_query_storage_dtype_once(self):
+        payload = (
+            '2\nLattice="4 0 0 0 4 0 0 0 4" Properties=species:S:1:pos:R:3 pbc="T T T"\n'
+            "Fe 0 0 0\n"
+            "O 1 1 1\n"
+        ) * 6
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            xyz_path = Path(tmp_dir) / "batch.xyz"
+            xyz_path.write_text(payload, encoding="utf-8")
+
+            real_dtype = structure_module.get_storage_float_dtype
+            with patch.object(
+                structure_module, "get_storage_float_dtype", wraps=real_dtype
+            ) as dtype_mock:
+                with patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("NEPKIT_DISABLE_FASTXYZ", None)
+                    fast_frames = Structure.read_multiple_fast(str(xyz_path), max_workers=1)
+                self.assertEqual(dtype_mock.call_count, 1)
+
+            self.assertEqual(len(fast_frames), 6)
+            # Property descriptor dicts are interned across frames, while each frame owns its list
+            self.assertIsNot(fast_frames[0].properties, fast_frames[1].properties)
+            for p0, p1 in zip(fast_frames[0].properties, fast_frames[1].properties):
+                self.assertIs(p0, p1)
+            fast_frames[0].properties.append({"name": "extra", "type": "R", "count": 1})
+            self.assertEqual(len(fast_frames[1].properties), len(fast_frames[0].properties) - 1)
+
+            with patch.object(
+                structure_module, "get_storage_float_dtype", wraps=real_dtype
+            ) as dtype_mock:
+                py_frames = Structure.read_multiple(str(xyz_path))
+                self.assertEqual(dtype_mock.call_count, 1)
+            self.assertEqual(len(py_frames), 6)
+
+            npy_dir = Path(tmp_dir) / "npy_batch"
+            save_npy_structure(npy_dir, py_frames)
+            with patch.object(
+                structure_module, "get_storage_float_dtype", wraps=real_dtype
+            ) as dtype_mock:
+                npy_frames = load_npy_structure(npy_dir)
+                self.assertEqual(dtype_mock.call_count, 1)
+            self.assertEqual(len(npy_frames), 6)
+
+    def test_structure_write_fast_formatter_preserves_mixed_types_and_precise_magnetic_digits(self):
+        Config.set("nep", "data_precision", DataPrecision.FLOAT64)
+        Config.set("io", "export_significant_digits", 8)
+        spin_val = np.array(
+            [
+                [0.12345678901234567, -0.23456789012345678, 1.5e-14],
+                [0.0, 2.345678901234567, -0.9876543210987654],
+            ],
+            dtype=np.float64,
+        )
+        structure = Structure(
+            np.eye(3) * 5.0,
+            {
+                "species_id": np.array([0, 1], dtype=np.int32),
+                "pos": np.array(
+                    [[0.12345678901234567, 0.0, 0.0], [1.0, 2.0, 3.0]],
+                    dtype=np.float64,
+                ),
+                "spin": spin_val,
+                "group": np.array([7, 9], dtype=np.int32),
+                "flag": np.array([True, False], dtype=np.bool_),
+                "label": np.array(["A", "B"]),
+            },
+            [
+                {"name": "species", "type": "S", "count": 1},
+                {"name": "pos", "type": "R", "count": 3},
+                {"name": "spin", "type": "R", "count": 3},
+                {"name": "group", "type": "I", "count": 1},
+                {"name": "flag", "type": "L", "count": 1},
+                {"name": "label", "type": "S", "count": 1},
+            ],
+            {"pbc": "T T T", "type_map": ["Fe", "O"]},
+        )
+        handle = StringIO()
+        structure.write(handle)
+        lines = handle.getvalue().splitlines()
+        self.assertEqual(lines[0], "2")
+        expected_spin0 = structure_module._format_atomic_float_values(spin_val[0], 17)
+        expected_spin1 = structure_module._format_atomic_float_values(spin_val[1], 17)
+        self.assertEqual(
+            lines[2],
+            f"Fe 0.12345679 0 0 {expected_spin0} 7 True A",
+        )
+        self.assertEqual(
+            lines[3],
+            f"O 1 2 3 {expected_spin1} 9 False B",
+        )
+        self.assertNotIn("species", structure.atomic_properties)
+
+        reparsed = Structure.parse_xyz(handle.getvalue())
+        np.testing.assert_allclose(reparsed.atomic_properties["spin"], spin_val, rtol=0.0, atol=1e-15)
+        np.testing.assert_array_equal(reparsed.atomic_properties["group"], [7, 9])
+        np.testing.assert_array_equal(reparsed.atomic_properties["flag"], [True, False])
+        np.testing.assert_array_equal(reparsed.atomic_properties["label"], ["A", "B"])
 
 
 if __name__ == "__main__":

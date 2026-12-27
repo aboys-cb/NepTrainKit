@@ -1,0 +1,21 @@
+{
+  "items": [],
+  "retained_candidates": [
+    {
+      "path": "src/NepTrainKit/ui/views/validation_state.py",
+      "source": "Unsupported accuracy property: ⟦value⟧",
+      "context": null,
+      "rendered": "Unsupported accuracy property: ⟦value⟧",
+      "review": "diagnostic",
+      "reason": "验证工作台内部状态对象对非法属性/运行范围枚举值的编程契约诊断，保留英文原文。"
+    },
+    {
+      "path": "src/NepTrainKit/ui/views/validation_state.py",
+      "source": "Unsupported run scope: ⟦value⟧",
+      "context": null,
+      "rendered": "Unsupported run scope: ⟦value⟧",
+      "review": "diagnostic",
+      "reason": "验证工作台内部状态对象对非法属性/运行范围枚举值的编程契约诊断，保留英文原文。"
+    }
+  ]
+}

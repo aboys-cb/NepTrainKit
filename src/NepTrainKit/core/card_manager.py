@@ -46,6 +46,7 @@ class CardMetadata:
     citation: str = ""
     docs_url: str = ""
     source_path: str = ""
+    discoverable: bool = True
 
 
 def _as_contributor(value) -> CardContributor | None:
@@ -132,6 +133,7 @@ def build_card_metadata(card_class) -> CardMetadata:
         citation=str(getattr(card_class, "citation", "") or "").strip(),
         docs_url=docs_url,
         source_path=source_path,
+        discoverable=bool(getattr(card_class, "discoverable", True)),
     )
 
 class CardManager:

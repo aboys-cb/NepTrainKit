@@ -305,6 +305,7 @@ def test_label_ranges_marks_partial_when_only_subset_has_force_labels():
 
     assert dimension.status == AuditStatus.PARTIAL
     assert overview["force_labeled_count"] == 10
+    assert overview["missing_indices"] == {"force": (10, 11)}
     assert overview["force_total_count"] == 12
     force_slices = [item for item in slices if item.id == "label_ranges:force_high_tail"]
     assert force_slices

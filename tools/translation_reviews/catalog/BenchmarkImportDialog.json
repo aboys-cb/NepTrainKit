@@ -1,0 +1,14 @@
+{
+  "retained_candidates": [
+    {
+      "path": "src/NepTrainKit/translations/neptrainkit_zh_CN.ts",
+      "source": "Standard EXTXYZ quick guide (no sorting or custom metadata required):\n  2\n  Lattice=\"5.8 0 0 0 5.8 0 0 0 5.8\" Properties=species:S:1:pos:R:3:forces:R:3 energy=-10.2 pbc=\"T T T\"\n  Fe 0 0 0 0.01 0 0\nRequired: Lattice + species/pos + total energy (eV) or forces (eV/Å). Optional: virial/stress, magmom, config_type.",
+      "context": "BenchmarkImportDialog",
+      "rendered": [
+        "标准 EXTXYZ 速查（无需排序，也无需自定义字段）：\n  2\n  Lattice=\"5.8 0 0 0 5.8 0 0 0 5.8\" Properties=species:S:1:pos:R:3:forces:R:3 energy=-10.2 pbc=\"T T T\"\n  Fe 0 0 0 0.01 0 0\n必填：Lattice + species/pos + 总能量 energy（eV）或力 forces（eV/Å）。可选：virial/stress、magmom、config_type。"
+      ],
+      "review": "technical",
+      "reason": "EXTXYZ 样例、字段名和单位需要按文件格式原样保留。"
+    }
+  ]
+}

@@ -5,14 +5,14 @@ from .base import Evaluation, Issue, Metric, ValidationProtocol, unlabelled_copi
 
 class EnergyForceVirialProtocol(ValidationProtocol):
     kind = "efv"
-    version = 2
+    version = 3
     title = "Energy / force / virial"
     supports_spin = True
     metrics = (
         Metric("energy_rmse", "Energy RMSE", "meV/atom", headline=True),
         Metric("force_rmse", "Force RMSE", "meV/Å", headline=True),
         Metric("mforce_rmse", "Magnetic force RMSE", "meV/μB", headline=True),
-        Metric("virial_rmse", "Virial RMSE", "meV/atom"),
+        Metric("virial_rmse", "Virial RMSE", "meV/atom", headline=True),
         Metric("energy_mae", "Energy MAE", "meV/atom"),
         Metric("force_mae", "Force MAE", "meV/Å"),
         Metric("virial_mae", "Virial MAE", "meV/atom"),

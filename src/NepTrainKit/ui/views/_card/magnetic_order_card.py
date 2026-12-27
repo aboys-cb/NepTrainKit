@@ -578,45 +578,4 @@ class MagneticOrderCard(MakeDataCard):
 
     def from_dict(self, data_dict):
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        if raw_params:
-            params = MagneticOrderParams(**raw_params)
-        else:
-            params = MagneticOrderParams(
-                format=data_dict.get("format", "Collinear (scalar)"),
-                axis=data_dict.get("axis", [0.0, 0.0, 1.0]),
-                magmom_map=data_dict.get("magmom_map", ""),
-                use_element_dirs=data_dict.get("use_element_dirs", False),
-                default_moment=self._legacy_scalar(
-                    data_dict.get("default_moment", 0.0),
-                    0.0,
-                ),
-                apply_elements=data_dict.get("apply_elements", ""),
-                gen_fm=data_dict.get("gen_fm", True),
-                gen_afm=data_dict.get("gen_afm", True),
-                afm_mode=data_dict.get("afm_mode", "k-vector"),
-                afm_kvec=data_dict.get("afm_kvec", "111"),
-                afm_group_a=data_dict.get("afm_group_a", "A"),
-                afm_group_b=data_dict.get("afm_group_b", "B"),
-                afm_zero_unknown=data_dict.get("afm_zero_unknown", True),
-                gen_pm=data_dict.get("gen_pm", False),
-                pm_count=int(self._legacy_scalar(data_dict.get("pm_count", 10), 10)),
-                pm_direction=data_dict.get("pm_direction", "sphere"),
-                pm_cone_angle=self._legacy_scalar(
-                    data_dict.get("pm_cone_angle", 30.0),
-                    30.0,
-                ),
-                pm_balanced=data_dict.get("pm_balanced", True),
-                use_seed=data_dict.get("use_seed", False),
-                seed=int(self._legacy_scalar(data_dict.get("seed", 0), 0)),
-                max_outputs=int(
-                    self._legacy_scalar(data_dict.get("max_outputs", 100), 100)
-                ),
-            )
-        self.set_params(params)
-
-    @staticmethod
-    def _legacy_scalar(value, default):
-        if isinstance(value, (list, tuple)):
-            return value[0] if value else default
-        return value
+        self.restore_params_from_dict(MagneticOrderParams, data_dict)

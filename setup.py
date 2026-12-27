@@ -66,11 +66,11 @@ if sys.platform == "win32":
     if use_openmp:
         extra_compile_args.append("/openmp")
         extra_link_args.append("/openmp")
-    extra_compile_args.extend(["/O2", "/std:c++11"])
-    extra_link_args.extend(["/O2", "/std:c++11"])
+    extra_compile_args.extend(["/O2", "/std:c++17"])
+    extra_link_args.extend(["/O2", "/std:c++17"])
 elif sys.platform == "darwin":
-    extra_compile_args.extend(["-O3", "-std=c++11"])
-    extra_link_args.extend(["-O3", "-std=c++11"])
+    extra_compile_args.extend(["-O3", "-std=c++17"])
+    extra_link_args.extend(["-O3", "-std=c++17"])
     omp_include = os.getenv("OMP_INCLUDE_PATH", "/opt/homebrew/opt/libomp/include")
     omp_lib = os.getenv("OMP_LIB_PATH", "/opt/homebrew/opt/libomp/lib")
     if use_openmp and os.path.isdir(omp_include) and os.path.isdir(omp_lib):
@@ -80,10 +80,10 @@ else:
     if use_openmp:
         extra_compile_args.append("-fopenmp")
         extra_link_args.append("-fopenmp")
-    # std::thread (sampling) needs pthread when OpenMP is disabled.
-    extra_compile_args.extend(["-O3", "-std=c++11", "-pthread"])
+    # std::thread needs pthread when OpenMP is disabled.
+    extra_compile_args.extend(["-O3", "-std=c++17", "-pthread"])
     extra_link_args.append("-pthread")
-    extra_link_args.extend(["-O3", "-std=c++11"])
+    extra_link_args.extend(["-O3", "-std=c++17"])
 
 
 def native_extension(
@@ -104,18 +104,19 @@ def native_extension(
     )
 
 
+parallel_header = "src/native/include/neptrainkit/native/parallel.hpp"
 neighbor_header = "src/native/include/neptrainkit/native/periodic_neighbors.hpp"
 fast_float_header = "src/native/io/fast_float.h"
 
 setup(
     cmdclass={"build_py": BuildPyWithQtResources},
     ext_modules=[
-        native_extension("_io", "src/native/io/module.cpp", depends=(fast_float_header,)),
+        native_extension("_io", "src/native/io/module.cpp", depends=(fast_float_header, parallel_header)),
         native_extension("_dump", "src/native/dump/module.cpp", depends=(fast_float_header,)),
-        native_extension("_audit", "src/native/audit/module.cpp", depends=(neighbor_header,)),
-        native_extension("_phase", "src/native/phase/module.cpp", depends=(neighbor_header,)),
-        native_extension("_magnetism", "src/native/magnetism/module.cpp", depends=(neighbor_header,)),
-        native_extension("_sampling", "src/native/sampling/module.cpp", depends=(neighbor_header,)),
+        native_extension("_audit", "src/native/audit/module.cpp", depends=(neighbor_header, parallel_header)),
+        native_extension("_phase", "src/native/phase/module.cpp", depends=(neighbor_header, parallel_header)),
+        native_extension("_magnetism", "src/native/magnetism/module.cpp", depends=(neighbor_header, parallel_header)),
+        native_extension("_sampling", "src/native/sampling/module.cpp", depends=(neighbor_header, parallel_header)),
     ],
     zip_safe=False,
 )

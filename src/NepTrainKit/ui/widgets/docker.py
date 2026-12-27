@@ -19,15 +19,18 @@ from PySide6.QtGui import (
     QDesktopServices,
     QDragEnterEvent,
     QDropEvent,
+    QIcon,
     QPainter,
     QPen,
     QPolygonF,
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QButtonGroup,
     QFrame,
     QHBoxLayout,
     QLayout,
+    QPushButton,
     QSizePolicy,
     QSplitter,
     QTabWidget,
@@ -40,6 +43,7 @@ from qfluentwidgets import (
     FluentIcon,
     Flyout,
     FlyoutAnimationType,
+    PushButton,
     ScrollArea,
     ScrollBarHandleDisplayMode,
     StrongBodyLabel,
@@ -48,6 +52,14 @@ from qfluentwidgets import (
 from shiboken6 import isValid
 
 from NepTrainKit.core import CardManager
+from NepTrainKit.core.io.importers import ase_atoms_to_structure
+from NepTrainKit.core.structure import Structure
+from NepTrainKit.core.types import CanvasMode
+from NepTrainKit.ui.canvas.canvas_factory import (
+    StructurePlotPlaceholder,
+    create_structure_plot,
+    resolve_canvas_host_widget,
+)
 from NepTrainKit.ui.messages import translate_runtime_message
 
 from .card_metadata import (
@@ -148,7 +160,9 @@ class WorkflowCanvas(QWidget):
 
 
 class WorkflowGuidancePanel(QFrame):
-    """Inspector hosting card parameters, guidance, and output context."""
+    """Inspector hosting card parameters, guidance, output context, and 3D preview."""
+
+    runFromCardRequested = Signal(object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -164,6 +178,14 @@ class WorkflowGuidancePanel(QFrame):
         self._editor_reflow_height_delta = 0
         self._adaptive_table_row_counts: dict[QWidget, int] = {}
         self._context_signal_connections: list[tuple[object, object]] = []
+        self._preview_expanded = False
+        self._preview_source = "seed"
+        self._preview_seed_structures: list = []
+        self._preview_output_structures: list = []
+        self._preview_index = 0
+        self.structure_preview_plot = None
+        self._preview_plot_host: QWidget | None = None
+        self._preview_is_fallback = False
         self._editor_reflow_timer = QTimer(self)
         self._editor_reflow_timer.setSingleShot(True)
         self._editor_reflow_timer.timeout.connect(self._reflow_editor_height)
@@ -182,6 +204,13 @@ class WorkflowGuidancePanel(QFrame):
         self.eyebrow = CaptionLabel(self.tr("Card inspector"), self)
         self.eyebrow.setStyleSheet("color: #078b8d; font-weight: 600;")
         self.title_label = StrongBodyLabel(self.tr("Select a card"), self)
+        self.run_from_card_button = TransparentToolButton(FluentIcon.PLAY, self)
+        self.run_from_card_button.setFixedSize(28, 28)
+        self.run_from_card_button.setIconSize(QSize(14, 14))
+        self.run_from_card_button.setToolTip(self.tr("Run from this card"))
+        self.run_from_card_button.setAccessibleName(self.tr("Run from this card"))
+        self.run_from_card_button.clicked.connect(self._request_run_from_card)
+        self.run_from_card_button.setEnabled(False)
         self.copy_card_button = TransparentToolButton(FluentIcon.COPY, self)
         self.copy_card_button.setFixedSize(28, 28)
         self.copy_card_button.setIconSize(QSize(14, 14))
@@ -274,6 +303,54 @@ class WorkflowGuidancePanel(QFrame):
         context_layout.addWidget(self.recommend_label)
         self.context_widget.hide()
 
+        self.branch_actions_widget = QWidget(self.parameter_host)
+        branch_actions_layout = QVBoxLayout(self.branch_actions_widget)
+        branch_actions_layout.setContentsMargins(0, 4, 0, 4)
+        branch_actions_layout.setSpacing(6)
+        self.branch_actions_caption = CaptionLabel(
+            self.tr("Branch outputs"),
+            self.branch_actions_widget,
+        )
+        self.branch_view_output_button = PushButton(
+            QIcon(":/images/src/images/show_nep.svg"),
+            self.tr("View branch output"),
+            self.branch_actions_widget,
+        )
+        self.branch_view_output_button.setMinimumWidth(0)
+        self.branch_view_output_button.setToolTip(self.tr("View branch output"))
+        self.branch_view_output_button.setAccessibleName(self.tr("View branch output"))
+        self.branch_view_output_button.clicked.connect(self._on_view_branch_output)
+
+        self.branch_export_button = PushButton(
+            QIcon(":/images/src/images/export1.svg"),
+            self.tr("Export branch"),
+            self.branch_actions_widget,
+        )
+        self.branch_export_button.setMinimumWidth(0)
+        self.branch_export_button.setToolTip(self.tr("Export branch output"))
+        self.branch_export_button.setAccessibleName(self.tr("Export branch"))
+        self.branch_export_button.clicked.connect(self._on_export_branch)
+
+        self.export_branches_button = PushButton(
+            QIcon(":/images/src/images/export1.svg"),
+            self.tr("Export branches to folder..."),
+            self.branch_actions_widget,
+        )
+        self.export_branches_button.setMinimumWidth(0)
+        self.export_branches_button.setToolTip(
+            self.tr("Write each completed branch output as a separate EXTXYZ file in a folder")
+        )
+        self.export_branches_button.setAccessibleName(
+            self.tr("Export branches to folder...")
+        )
+        self.export_branches_button.clicked.connect(self._on_export_branches_to_folder)
+
+        branch_actions_layout.addWidget(self.branch_actions_caption)
+        branch_actions_layout.addWidget(self.branch_view_output_button)
+        branch_actions_layout.addWidget(self.branch_export_button)
+        branch_actions_layout.addWidget(self.export_branches_button)
+        self.branch_actions_widget.hide()
+
         self.parameter_placeholder = BodyLabel(
             self.tr("Select a parameter card to edit it here."),
             self.parameter_host,
@@ -281,6 +358,7 @@ class WorkflowGuidancePanel(QFrame):
         self.parameter_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.parameter_placeholder.setWordWrap(True)
         self.parameter_layout.addWidget(self.context_widget)
+        self.parameter_layout.addWidget(self.branch_actions_widget)
         self.parameter_layout.addWidget(self.parameter_placeholder)
         self.parameter_layout.addStretch(1)
         self.parameter_scroll.setWidget(self.parameter_host)
@@ -288,6 +366,8 @@ class WorkflowGuidancePanel(QFrame):
 
         self.tabs.addTab(self.parameter_page, self.tr("Parameters"))
         self.tabs.tabBar().hide()
+
+        self._init_structure_preview_section()
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(15, 15, 15, 15)
@@ -297,11 +377,360 @@ class WorkflowGuidancePanel(QFrame):
         title_layout.setContentsMargins(0, 0, 0, 0)
         title_layout.setSpacing(2)
         title_layout.addWidget(self.title_label, 1)
+        title_layout.addWidget(self.run_from_card_button)
         title_layout.addWidget(self.docs_button)
         title_layout.addWidget(self.info_button)
         title_layout.addWidget(self.copy_card_button)
         layout.addLayout(title_layout)
         layout.addWidget(self.tabs, 1)
+        layout.addWidget(self.preview_section)
+
+    def _init_structure_preview_section(self) -> None:
+        """Build the collapsible 3D structure preview drawer at the bottom."""
+        self.preview_section = QFrame(self)
+        self.preview_section.setObjectName("workflowStructurePreviewSection")
+        self.preview_section.setMinimumWidth(0)
+        self.preview_section.setStyleSheet(
+            "QFrame#workflowStructurePreviewSection {"
+            "border: 1px solid rgba(100,120,128,45); border-radius: 8px;"
+            "background: rgba(248,250,251,210); }"
+            "QPushButton#previewToggleButton {"
+            "border: 0; background: transparent; text-align: left;"
+            "font-weight: 600; color: #1b4d50; padding: 4px 2px; }"
+            "QPushButton#previewSourceButton {"
+            "border: 1px solid rgba(110,130,138,55); border-radius: 5px;"
+            "padding: 2px 8px; background: rgba(235,240,242,200); color: #52626a; }"
+            "QPushButton#previewSourceButton:checked {"
+            "border-color: rgba(15,143,145,140); background: white;"
+            "color: #0d7476; font-weight: 600; }"
+        )
+        section_layout = QVBoxLayout(self.preview_section)
+        section_layout.setContentsMargins(8, 6, 8, 6)
+        section_layout.setSpacing(6)
+
+        header_row = QHBoxLayout()
+        header_row.setContentsMargins(0, 0, 0, 0)
+        header_row.setSpacing(4)
+        self.preview_toggle_button = QPushButton(
+            self.tr("▸ 3D Structure Preview"),
+            self.preview_section,
+        )
+        self.preview_toggle_button.setObjectName("previewToggleButton")
+        self.preview_toggle_button.setMinimumWidth(0)
+        self.preview_toggle_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.preview_toggle_button.clicked.connect(
+            lambda _checked=False: self.set_preview_expanded(not self._preview_expanded)
+        )
+        self.preview_count_badge = CaptionLabel(
+            self.tr("0 frames"),
+            self.preview_section,
+        )
+        self.preview_count_badge.setStyleSheet("color: #60727a;")
+        header_row.addWidget(self.preview_toggle_button, 1)
+        header_row.addWidget(self.preview_count_badge, 0, Qt.AlignmentFlag.AlignRight)
+        section_layout.addLayout(header_row)
+
+        self.preview_body = QWidget(self.preview_section)
+        self.preview_body.setMinimumWidth(0)
+        body_layout = QVBoxLayout(self.preview_body)
+        body_layout.setContentsMargins(0, 2, 0, 0)
+        body_layout.setSpacing(6)
+
+        controls_row = QHBoxLayout()
+        controls_row.setContentsMargins(0, 0, 0, 0)
+        controls_row.setSpacing(4)
+        self.preview_source_seed_button = QPushButton(
+            self.tr("Seed"),
+            self.preview_body,
+        )
+        self.preview_source_seed_button.setObjectName("previewSourceButton")
+        self.preview_source_seed_button.setCheckable(True)
+        self.preview_source_seed_button.setChecked(True)
+        self.preview_source_output_button = QPushButton(
+            self.tr("Card Output"),
+            self.preview_body,
+        )
+        self.preview_source_output_button.setObjectName("previewSourceButton")
+        self.preview_source_output_button.setCheckable(True)
+        self.preview_source_group = QButtonGroup(self.preview_body)
+        self.preview_source_group.setExclusive(True)
+        self.preview_source_group.addButton(self.preview_source_seed_button)
+        self.preview_source_group.addButton(self.preview_source_output_button)
+        self.preview_source_seed_button.clicked.connect(
+            lambda _checked=False: self.set_preview_source("seed")
+        )
+        self.preview_source_output_button.clicked.connect(
+            lambda _checked=False: self.set_preview_source("output")
+        )
+
+        self.preview_prev_button = TransparentToolButton(
+            FluentIcon.CARE_LEFT_SOLID,
+            self.preview_body,
+        )
+        self.preview_prev_button.setFixedSize(24, 24)
+        self.preview_prev_button.setIconSize(QSize(11, 11))
+        self.preview_prev_button.setToolTip(self.tr("Previous frame"))
+        self.preview_prev_button.setAccessibleName(self.tr("Previous frame"))
+        self.preview_prev_button.clicked.connect(
+            lambda _checked=False: self.step_preview_frame(-1)
+        )
+
+        self.preview_index_label = CaptionLabel("0 / 0", self.preview_body)
+        self.preview_index_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview_index_label.setMinimumWidth(42)
+
+        self.preview_next_button = TransparentToolButton(
+            FluentIcon.CARE_RIGHT_SOLID,
+            self.preview_body,
+        )
+        self.preview_next_button.setFixedSize(24, 24)
+        self.preview_next_button.setIconSize(QSize(11, 11))
+        self.preview_next_button.setToolTip(self.tr("Next frame"))
+        self.preview_next_button.setAccessibleName(self.tr("Next frame"))
+        self.preview_next_button.clicked.connect(
+            lambda _checked=False: self.step_preview_frame(1)
+        )
+
+        controls_row.addWidget(self.preview_source_seed_button)
+        controls_row.addWidget(self.preview_source_output_button)
+        controls_row.addStretch(1)
+        controls_row.addWidget(self.preview_prev_button)
+        controls_row.addWidget(self.preview_index_label)
+        controls_row.addWidget(self.preview_next_button)
+        body_layout.addLayout(controls_row)
+
+        self.preview_formula_label = CaptionLabel("", self.preview_body)
+        self.preview_formula_label.setStyleSheet("color: #4f626a;")
+        self.preview_formula_label.setWordWrap(True)
+        body_layout.addWidget(self.preview_formula_label)
+
+        self.preview_canvas_host = QFrame(self.preview_body)
+        self.preview_canvas_host.setObjectName("workflowStructurePreviewHost")
+        self.preview_canvas_host.setFixedHeight(180)
+        self.preview_canvas_host.setMinimumWidth(0)
+        self.preview_canvas_host.setStyleSheet(
+            "QFrame#workflowStructurePreviewHost {"
+            "border: 1px solid rgba(100,120,128,35); border-radius: 6px;"
+            "background: #ffffff; }"
+        )
+        self.preview_canvas_layout = QVBoxLayout(self.preview_canvas_host)
+        self.preview_canvas_layout.setContentsMargins(0, 0, 0, 0)
+        self.preview_canvas_layout.setSpacing(0)
+        self.preview_empty_label = CaptionLabel(
+            self.tr("Load a seed structure or run a card to preview."),
+            self.preview_canvas_host,
+        )
+        self.preview_empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview_empty_label.setWordWrap(True)
+        self.preview_canvas_layout.addWidget(self.preview_empty_label)
+        body_layout.addWidget(self.preview_canvas_host)
+
+        self.preview_body.hide()
+        section_layout.addWidget(self.preview_body)
+        self._refresh_preview_display()
+
+    def _ensure_preview_viewer(self) -> None:
+        """Lazily build the embedded 3D viewer, falling back cleanly when headless."""
+        if self.structure_preview_plot is not None:
+            return
+        is_headless = False
+        try:
+            from NepTrainKit.ui.canvas.gl_probe import (
+                _HEADLESS_QPA_PLATFORMS,
+                _current_qpa_platform,
+            )
+
+            is_headless = _current_qpa_platform() in _HEADLESS_QPA_PLATFORMS
+        except Exception:
+            is_headless = False
+
+        if is_headless:
+            plot = StructurePlotPlaceholder(
+                parent=self.preview_canvas_host,
+                reason=self.tr("Headless Qt platform does not provide OpenGL."),
+            )
+            fallback = True
+        else:
+            try:
+                plot, fallback = create_structure_plot(
+                    CanvasMode.VISPY,
+                    self.preview_canvas_host,
+                )
+            except Exception as exc:
+                plot = StructurePlotPlaceholder(
+                    parent=self.preview_canvas_host,
+                    reason=str(exc),
+                )
+                fallback = True
+
+        self.structure_preview_plot = plot
+        self._preview_is_fallback = bool(fallback)
+        host = resolve_canvas_host_widget(plot)
+        host.setMinimumWidth(0)
+        host.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding,
+        )
+        self._preview_plot_host = host
+        self.preview_canvas_layout.addWidget(host)
+        host.hide()
+
+    @staticmethod
+    def _to_preview_structure(frame) -> Structure | None:
+        if frame is None:
+            return None
+        if isinstance(frame, Structure):
+            return frame
+        try:
+            return ase_atoms_to_structure(frame)
+        except Exception:
+            return None
+
+    def preview_frames(self) -> list:
+        """Return the structure list currently targeted by the 3D preview."""
+        if self._preview_source == "output":
+            return list(self._preview_output_structures)
+        return list(self._preview_seed_structures)
+
+    def set_preview_expanded(self, expanded: bool) -> None:
+        """Expand or collapse the inline 3D Structure Preview drawer."""
+        self._preview_expanded = bool(expanded)
+        self.preview_toggle_button.setText(
+            self.tr("▾ 3D Structure Preview")
+            if self._preview_expanded
+            else self.tr("▸ 3D Structure Preview")
+        )
+        self.preview_body.setVisible(self._preview_expanded)
+        if self._preview_expanded:
+            self._ensure_preview_viewer()
+        self._refresh_preview_display()
+
+    def set_preview_source(self, source: str) -> None:
+        """Switch preview between loaded ``'seed'`` and selected card ``'output'``."""
+        normalised = "output" if str(source).lower() == "output" else "seed"
+        if self._preview_source != normalised:
+            self._preview_source = normalised
+            self._preview_index = 0
+        self.preview_source_seed_button.setChecked(self._preview_source == "seed")
+        self.preview_source_output_button.setChecked(self._preview_source == "output")
+        self._refresh_preview_display()
+
+    def set_preview_datasets(
+        self,
+        seed_structures: list | None = None,
+        output_structures: list | None = None,
+    ) -> None:
+        """Update seed and selected-card output lists tracked by the 3D preview."""
+        if seed_structures is not None:
+            self._preview_seed_structures = list(seed_structures)
+        if output_structures is not None:
+            self._preview_output_structures = list(output_structures)
+        frames = self.preview_frames()
+        if not frames:
+            self._preview_index = 0
+        elif self._preview_index >= len(frames):
+            self._preview_index = len(frames) - 1
+        self._refresh_preview_display()
+
+    def set_preview_frame_index(self, index: int) -> None:
+        """Jump to a specific 0-based frame index in the active preview list."""
+        frames = self.preview_frames()
+        if not frames:
+            self._preview_index = 0
+        else:
+            self._preview_index = max(0, min(int(index), len(frames) - 1))
+        self._refresh_preview_display()
+
+    def step_preview_frame(self, delta: int) -> None:
+        """Advance or rewind the preview frame stepper."""
+        frames = self.preview_frames()
+        if not frames:
+            return
+        self._preview_index = (self._preview_index + int(delta)) % len(frames)
+        self._refresh_preview_display()
+
+    def _refresh_preview_display(self) -> None:
+        """Synchronise stepper controls and render the active frame when expanded."""
+        frames = self.preview_frames()
+        total = len(frames)
+        source_label = (
+            self.tr("Output") if self._preview_source == "output" else self.tr("Seed")
+        )
+        self.preview_count_badge.setText(
+            self.tr("{source} · {count}").format(source=source_label, count=total)
+        )
+        self.preview_prev_button.setEnabled(total > 1)
+        self.preview_next_button.setEnabled(total > 1)
+
+        if total == 0:
+            self._preview_index = 0
+            self.preview_index_label.setText("0 / 0")
+            self.preview_formula_label.setText("")
+            self.preview_empty_label.setText(
+                self.tr("Run the selected card to preview its output.")
+                if self._preview_source == "output"
+                else self.tr("Load a seed structure to preview.")
+            )
+            self.preview_empty_label.show()
+            if self._preview_plot_host is not None:
+                self._preview_plot_host.hide()
+            return
+
+        self._preview_index = max(0, min(self._preview_index, total - 1))
+        self.preview_index_label.setText(f"{self._preview_index + 1} / {total}")
+        active_frame = frames[self._preview_index]
+        formula = ""
+        natoms = 0
+        try:
+            natoms = len(active_frame)
+            if hasattr(active_frame, "get_chemical_formula"):
+                formula = str(active_frame.get_chemical_formula())
+            elif hasattr(active_frame, "formula"):
+                formula = str(active_frame.formula)
+        except Exception:
+            pass
+        if formula:
+            self.preview_formula_label.setText(
+                self.tr("{formula} · {natoms} atoms").format(
+                    formula=formula,
+                    natoms=natoms,
+                )
+            )
+        else:
+            self.preview_formula_label.setText(
+                self.tr("{natoms} atoms").format(natoms=natoms)
+            )
+
+        if not self._preview_expanded:
+            return
+
+        self._ensure_preview_viewer()
+        structure = self._to_preview_structure(active_frame)
+        if structure is None or self.structure_preview_plot is None:
+            self.preview_empty_label.setText(
+                self.tr("Unable to render selected structure.")
+            )
+            self.preview_empty_label.show()
+            if self._preview_plot_host is not None:
+                self._preview_plot_host.hide()
+            return
+
+        self.preview_empty_label.hide()
+        if self._preview_plot_host is not None:
+            self._preview_plot_host.show()
+        try:
+            self.structure_preview_plot.show_structure(structure)
+        except Exception:
+            self.preview_empty_label.setText(
+                self.tr("3D preview unavailable for this structure.")
+            )
+            self.preview_empty_label.show()
+            if self._preview_plot_host is not None:
+                self._preview_plot_host.hide()
+
+    def _request_run_from_card(self) -> None:
+        if self._card is not None and isValid(self._card):
+            self.runFromCardRequested.emit(self._card)
 
     def set_card(self, card: MakeDataCardWidget | None) -> None:
         if card is not self._card:
@@ -314,10 +743,12 @@ class WorkflowGuidancePanel(QFrame):
             self._card_description = ""
             self._about_text = ""
             self._citation = ""
+            self.run_from_card_button.setEnabled(False)
             self.docs_button.setEnabled(False)
             self.info_button.setEnabled(False)
             self.copy_card_button.setEnabled(False)
             self.context_widget.hide()
+            self.branch_actions_widget.hide()
             self.parameter_placeholder.setText(
                 self.tr("Select a parameter card to edit it here.")
             )
@@ -336,6 +767,7 @@ class WorkflowGuidancePanel(QFrame):
         self._card_description = description
         self._set_about_metadata(card, metadata)
         url_getter = getattr(card, "get_online_doc_url", None)
+        self.run_from_card_button.setEnabled(True)
         self.docs_button.setEnabled(bool(url_getter and url_getter()))
         self.info_button.setEnabled(True)
         self.copy_card_button.setEnabled(True)
@@ -362,6 +794,7 @@ class WorkflowGuidancePanel(QFrame):
         card = self._card
         if card is None or not isValid(card):
             return
+        self._refresh_branch_actions()
         summary_getter = getattr(card, "get_summary_text", None)
         guidance_getter = getattr(card, "get_guidance_text", None)
         try:
@@ -391,6 +824,62 @@ class WorkflowGuidancePanel(QFrame):
         self.recommend_label.setVisible(bool(guidance))
         if getattr(card, "setting_widget", None) is None:
             self._set_container_overview(card)
+
+    @staticmethod
+    def _resolve_fork_branch_context(card: MakeDataCardWidget | None):
+        """Return ``(fork, branch)`` if ``card`` is a WorkflowFork or inside one."""
+        if card is None or not isValid(card):
+            return None, None
+        if hasattr(card, "available_branch_outputs") and hasattr(card, "export_branches_to_folder"):
+            return card, None
+        branch = None
+        parent = card.parentWidget()
+        while parent is not None and isValid(parent):
+            if (
+                branch is None
+                and hasattr(parent, "spec")
+                and hasattr(parent, "available_output_card")
+            ):
+                branch = parent
+            if (
+                hasattr(parent, "available_branch_outputs")
+                and hasattr(parent, "export_branches_to_folder")
+            ):
+                return parent, branch
+            parent = parent.parentWidget()
+        return None, None
+
+    def _refresh_branch_actions(self) -> None:
+        """Show per-branch/folder export controls for unmerged WorkflowFork selections."""
+        fork, branch = self._resolve_fork_branch_context(self._card)
+        if fork is None:
+            self.branch_actions_widget.hide()
+            return
+        unmerged = not bool(getattr(fork, "merge_enabled", False))
+        has_any_branch_output = unmerged and bool(fork.available_branch_outputs())
+        has_branch_output = (
+            branch is not None
+            and fork.available_branch_output_card(branch) is not None
+        )
+        self.branch_view_output_button.setVisible(has_branch_output)
+        self.branch_export_button.setVisible(has_branch_output)
+        self.export_branches_button.setVisible(has_any_branch_output)
+        self.branch_actions_widget.setVisible(has_branch_output or has_any_branch_output)
+
+    def _on_view_branch_output(self) -> None:
+        fork, branch = self._resolve_fork_branch_context(self._card)
+        if fork is not None and branch is not None:
+            fork.request_branch_output(branch)
+
+    def _on_export_branch(self) -> None:
+        fork, branch = self._resolve_fork_branch_context(self._card)
+        if fork is not None and branch is not None:
+            fork.export_branch(branch)
+
+    def _on_export_branches_to_folder(self) -> None:
+        fork, _branch = self._resolve_fork_branch_context(self._card)
+        if fork is not None:
+            fork.export_branches_to_folder()
 
     def _set_container_overview(self, card: MakeDataCardWidget) -> None:
         overview_getter = getattr(card, "get_inspector_overview_text", None)
@@ -687,6 +1176,14 @@ class WorkflowGuidancePanel(QFrame):
 
     def closeEvent(self, event) -> None:
         self._release_editor()
+        if self.structure_preview_plot is not None:
+            close_fn = getattr(self.structure_preview_plot, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
+            self.structure_preview_plot = None
         super().closeEvent(event)
 
 
@@ -712,6 +1209,7 @@ class MakeWorkflowArea(QWidget):
         self._drag_scroll_speed = 0
         self._drag_canvas_point: QPoint | None = None
         self._explicit_branch_context = None
+        self._last_affected_root_index: int | None = None
         self.setObjectName("MakeWorkflowArea")
         self.setAcceptDrops(True)
         self.setStyleSheet(
@@ -732,12 +1230,30 @@ class MakeWorkflowArea(QWidget):
         self.canvas_layout = CenteredWorkflowLayout(self.canvas)
         self.canvas_layout.setContentsMargins(36, 12, 36, 28)
         self.canvas_layout.setSpacing(22)
-        self.empty_label = CaptionLabel(
-            self.tr("Add a card to start building the workflow."), self.canvas
-        )
+        self.start_panel = QWidget(self.canvas)
+        start = QVBoxLayout(self.start_panel)
+        start.setContentsMargins(0, 90, 0, 12)
+        start.setSpacing(12)
+        self.start_title = StrongBodyLabel(self.tr("Build a workflow"), self.start_panel)
+        self.start_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.start_title.setStyleSheet("font-size: 20px; font-weight: 600;")
+        start.addWidget(self.start_title)
+        self.empty_label = BodyLabel(self.start_panel)
+        self.empty_label.setTextFormat(Qt.TextFormat.PlainText)
         self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_label.setWordWrap(True)
-        self.canvas_layout.addWidget(self.empty_label)
+        start.addWidget(self.empty_label)
+        self.start_actions = QHBoxLayout()
+        self.start_actions.setSpacing(10)
+        self.start_actions.addStretch()
+        self.open_seeds_button = PushButton(FluentIcon.FOLDER, self.tr("Open structures"), self.start_panel)
+        self.start_actions.addWidget(self.open_seeds_button)
+        self.templates_button = PushButton(FluentIcon.LIBRARY, self.tr("Use a template"), self.start_panel)
+        self.templates_button.clicked.connect(self._show_templates)
+        self.start_actions.addWidget(self.templates_button)
+        self.start_actions.addStretch()
+        start.addLayout(self.start_actions)
+        self.canvas_layout.addWidget(self.start_panel)
         self.canvas_layout.addStretch(1)
 
         self.scroll_area = ScrollArea(self)
@@ -790,6 +1306,35 @@ class MakeWorkflowArea(QWidget):
         self.main_layout.setContentsMargins(0, 0, 0, 0)
         self.main_layout.setSpacing(0)
         self.main_layout.addWidget(self.splitter, 1)
+        self.guidance_panel.hide()
+
+    def _show_templates(self):
+        panel = self.library_panel
+        panel.search_edit.clear()
+        panel.pivot.setCurrentItem("builtins")
+        panel.stack.setCurrentWidget(panel.builtin_template_list)
+        panel.builtin_template_list.setFocus()
+
+    def _sync_start_panel(self):
+        empty = not self._cards
+        self.start_panel.setVisible(empty)
+        self.guidance_panel.setVisible(not empty)
+        preview = self.guidance_panel.preview_section
+        if empty and preview.parent() is self.guidance_panel:
+            self.start_panel.layout().addWidget(preview)
+            preview.setVisible(bool(self.guidance_panel.preview_frames()))
+        elif not empty and preview.parent() is self.start_panel:
+            self.guidance_panel.layout().addWidget(preview)
+            preview.show()
+        if self._command_bar is not None:
+            self._command_bar.setVisible(not empty)
+            button = self._command_bar.new_card_button
+            if empty and button.parent() is not self.start_panel:
+                self.start_actions.insertWidget(3, button)
+                button.show()
+            elif not empty and button.parent() is self.start_panel:
+                self._command_bar.gridLayout.addWidget(button, 0, 0)
+                button.show()
 
     def _apply_responsive_splitter_sizes(self) -> None:
         """Reset pane proportions after a responsive visibility transition."""
@@ -812,6 +1357,7 @@ class MakeWorkflowArea(QWidget):
         self._command_bar = widget
         widget.setParent(self.canvas_column)
         self.canvas_column_layout.insertWidget(0, widget)
+        self._sync_start_panel()
 
     def set_status_bar(self, widget: QWidget) -> None:
         """Place shared dataset and runtime context across the full workbench."""
@@ -873,6 +1419,27 @@ class MakeWorkflowArea(QWidget):
     def all_cards(self) -> list[MakeDataCardWidget]:
         return [item for root in self._cards for item in self._iter_nested_cards(root)]
 
+    def root_index_of(self, card: MakeDataCardWidget | None) -> int | None:
+        """Return the top-level workflow index owning ``card``, or ``None``."""
+        if card is None:
+            return None
+        for index, root in enumerate(self._cards):
+            if card is root or card in list(self._iter_nested_cards(root)):
+                return index
+        return None
+
+    def _emit_workflow_changed(self, affected_index: int | None = None) -> None:
+        self._last_affected_root_index = (
+            None if affected_index is None else max(0, int(affected_index))
+        )
+        self.workflowChanged.emit()
+
+    def consume_last_affected_root_index(self) -> int | None:
+        """Return and clear the earliest root index affected by the last mutation."""
+        index = self._last_affected_root_index
+        self._last_affected_root_index = None
+        return index
+
     def add_card(self, card: MakeDataCardWidget) -> None:
         group = self._selected_group_context()
         if group is not None and not self._is_structural(card):
@@ -883,7 +1450,7 @@ class MakeWorkflowArea(QWidget):
                     self._connect_close_cleanup(nested)
                     self._connect_drag_lifecycle(nested)
                 self.select_card(card, expand=True, ensure_visible=False)
-                self.workflowChanged.emit()
+                self._emit_workflow_changed(self.root_index_of(group))
             return
         branch_context = self._selected_branch_context()
         if branch_context is not None and not self._is_fork(card):
@@ -895,7 +1462,7 @@ class MakeWorkflowArea(QWidget):
                     self._connect_close_cleanup(nested)
                     self._connect_drag_lifecycle(nested)
                 self.select_card(card, expand=True, ensure_visible=False)
-                self.workflowChanged.emit()
+                self._emit_workflow_changed(self.root_index_of(fork))
                 return
         index = len(self._cards)
         if self._selected_card is not None:
@@ -905,13 +1472,14 @@ class MakeWorkflowArea(QWidget):
                     break
         self._insert_card(index, card)
         self.select_card(card, expand=True, ensure_visible=False)
-        self.workflowChanged.emit()
+        self._emit_workflow_changed(index)
 
     def add_root_card(self, card: MakeDataCardWidget) -> None:
         """Append a card at workflow root, ignoring interactive selection context."""
-        self._insert_card(len(self._cards), card)
+        index = len(self._cards)
+        self._insert_card(index, card)
         self.select_card(card, expand=True, ensure_visible=False)
-        self.workflowChanged.emit()
+        self._emit_workflow_changed(index)
 
     def _selected_branch_context(self):
         explicit = self._explicit_branch_context
@@ -961,7 +1529,7 @@ class MakeWorkflowArea(QWidget):
         # secondary labels fit. This avoids relying on platform-specific
         # propagation of the first layout resize event.
         self._update_card_widths()
-        self.empty_label.hide()
+        self._sync_start_panel()
         card.windowStateChangedSignal.connect(
             lambda selected=card: self._on_window_state_changed(selected)
         )
@@ -1103,6 +1671,7 @@ class MakeWorkflowArea(QWidget):
         """Remove a user-closed card from its current workflow owner immediately."""
         if card.isVisible():
             return
+        affected_index = self.root_index_of(card)
         if card in self._cards:
             descendants = list(self._iter_nested_cards(card))
             self._cards.remove(card)
@@ -1113,10 +1682,10 @@ class MakeWorkflowArea(QWidget):
         if self._selected_card in descendants or self._selected_card is card:
             self._selected_card = None
             self.guidance_panel.set_card(None)
-        self.empty_label.setVisible(not self._cards)
+        self._sync_start_panel()
         self.canvas.set_drop_index(None)
         self.canvas.update()
-        self.workflowChanged.emit()
+        self._emit_workflow_changed(affected_index)
 
     def _connect_close_cleanup(self, card: MakeDataCardWidget) -> None:
         if bool(card.property("workflowCloseCleanupConnected")):
@@ -1247,11 +1816,18 @@ class MakeWorkflowArea(QWidget):
             Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
         )
         self.canvas.update()
-        self.workflowChanged.emit()
+        self._emit_workflow_changed(min(old_index, target_index))
 
-    def remove_card(self, card: MakeDataCardWidget, *, close: bool = True) -> None:
+    def remove_card(
+        self,
+        card: MakeDataCardWidget,
+        *,
+        close: bool = True,
+        emit_change: bool = True,
+    ) -> None:
         if card not in self._cards:
             return
+        old_index = self._cards.index(card)
         self._cards.remove(card)
         self.canvas_layout.removeWidget(card)
         if self._selected_card in list(self._iter_nested_cards(card)):
@@ -1261,19 +1837,23 @@ class MakeWorkflowArea(QWidget):
             card.close()
         else:
             card.setParent(None)
-        self.empty_label.setVisible(not self._cards)
+        self._sync_start_panel()
         self.canvas.update()
-        self.workflowChanged.emit()
+        if emit_change:
+            self._emit_workflow_changed(old_index)
 
     def clear_cards(self) -> None:
+        had_cards = bool(self._cards)
         for card in list(self._cards):
-            self.remove_card(card)
+            self.remove_card(card, emit_change=False)
         self._selected_card = None
         self.guidance_panel.set_card(None)
+        if had_cards:
+            self._emit_workflow_changed(0)
 
     def _detach_card(self, card: MakeDataCardWidget) -> bool:
         if card in self._cards:
-            self.remove_card(card, close=False)
+            self.remove_card(card, close=False, emit_change=False)
             return True
         for root in self._cards:
             if self._detach_from_container(root, card):
@@ -1318,11 +1898,14 @@ class MakeWorkflowArea(QWidget):
             and group.filter_card is not card
         ):
             return False
+        src_index = self.root_index_of(card)
+        dst_index = self.root_index_of(group)
         self._detach_card(card)
         accepted = bool(group.add_card(card))
         if accepted:
             self.select_card(card, expand=True)
-            self.workflowChanged.emit()
+            indices = [i for i in (src_index, dst_index) if i is not None]
+            self._emit_workflow_changed(min(indices) if indices else 0)
         return accepted
 
     def _move_card_to_branch(self, card, branch, index: int) -> None:
@@ -1336,10 +1919,13 @@ class MakeWorkflowArea(QWidget):
             old_index = branch.cards.index(card)
             if index > old_index:
                 index -= 1
+        src_index = self.root_index_of(card)
+        dst_index = self.root_index_of(fork)
         self._detach_card(card)
         fork.add_card(card, branch, index)
         self.select_card(card, expand=False)
-        self.workflowChanged.emit()
+        indices = [i for i in (src_index, dst_index) if i is not None]
+        self._emit_workflow_changed(min(indices) if indices else 0)
 
     def _top_level_drop_index(self, point: QPoint) -> int:
         canvas_point = self.canvas.mapFrom(self.scroll_area.viewport(), point)
@@ -1374,20 +1960,28 @@ class MakeWorkflowArea(QWidget):
         index = self._top_level_drop_index(point)
         if card in self._cards:
             if card is self._dragged_root:
+                old_index = self._cards.index(card)
                 self._cards.remove(card)
-                self._cards.insert(max(0, min(index, len(self._cards))), card)
+                new_index = max(0, min(index, len(self._cards)))
+                self._cards.insert(new_index, card)
                 self._restore_dragged_root(card)
+                if new_index != old_index:
+                    self._emit_workflow_changed(min(old_index, new_index))
             else:
                 old_index = self._cards.index(card)
                 if index > old_index:
                     index -= 1
                 self.move_card(card, min(index, len(self._cards) - 1))
-        elif self._detach_card(card):
-            self._insert_card(index, card)
-            self.select_card(card, expand=False)
         else:
-            event.ignore()
-            return
+            src_index = self.root_index_of(card)
+            if self._detach_card(card):
+                self._insert_card(index, card)
+                self.select_card(card, expand=False)
+                indices = [i for i in (src_index, index) if i is not None]
+                self._emit_workflow_changed(min(indices) if indices else 0)
+            else:
+                event.ignore()
+                return
         event.acceptProposedAction()
 
     def eventFilter(self, watched, event):
@@ -1462,7 +2056,6 @@ class MakeWorkflowArea(QWidget):
         return None
 
     def resizeEvent(self, event) -> None:
-        self.guidance_panel.show()
         self.library_panel.show()
         super().resizeEvent(event)
         self._width_update_timer.start(0)

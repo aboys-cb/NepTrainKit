@@ -205,6 +205,17 @@ def audit_label_ranges(
         "virial_labeled_count": virial_labeled_count,
         "virial_total_count": total_count,
         "label_total_count": total_count,
+        # Fully absent labels use the existing scope. Keep source IDs only for partial coverage.
+        "missing_indices": {
+            label: tuple(record.index for record, value in zip(records, values)
+                         if value is None or not np.isfinite(value))
+            for label, values, count in (
+                ("energy", energy_values, energy_labeled_count),
+                ("force", force_values, force_labeled_count),
+                ("virial", virial_values, virial_labeled_count),
+            )
+            if 0 < count < total_count
+        },
     }
     if ward_rows:
         overview["ward_calculable_count"] = sum(value is not None for value in ward_values)

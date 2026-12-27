@@ -37,16 +37,21 @@ def build_dataset_inventory(records: Sequence[StructureAuditRecord]) -> DatasetI
 
     grouped: dict[tuple[int, ...], list[StructureAuditRecord]] = defaultdict(list)
     atom_counts = Counter[int]()
+    atom_count_indices: dict[int, list[int]] = defaultdict(list)
     config_types = Counter[str]()
     missing_config_type_count = 0
+    missing_config_type_indices: list[int] = []
     for record in records:
         grouped[_reduced_counts(record, elements)].append(record)
-        atom_counts[int(record.num_atoms)] += 1
+        n_atoms = int(record.num_atoms)
+        atom_counts[n_atoms] += 1
+        atom_count_indices[n_atoms].append(int(record.index))
         config_type = str(record.config_type or "").strip()
         if config_type:
             config_types[config_type] += 1
         else:
             missing_config_type_count += 1
+            missing_config_type_indices.append(int(record.index))
 
     points: list[CompositionPoint] = []
     for reduced_counts, group in grouped.items():
@@ -102,6 +107,11 @@ def build_dataset_inventory(records: Sequence[StructureAuditRecord]) -> DatasetI
             sorted(config_types.items(), key=lambda item: (-item[1], item[0]))
         ),
         missing_config_type_count=missing_config_type_count,
+        atom_count_indices=tuple(
+            (n_atoms, tuple(sorted(idxs)))
+            for n_atoms, idxs in sorted(atom_count_indices.items())
+        ),
+        missing_config_type_indices=tuple(sorted(missing_config_type_indices)),
     )
 
 

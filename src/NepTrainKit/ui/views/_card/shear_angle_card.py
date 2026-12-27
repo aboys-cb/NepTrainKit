@@ -157,19 +157,4 @@ class ShearAngleCard(MakeDataCard):
 
     def from_dict(self, data_dict):
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        if raw_params:
-            params = ShearAngleParams(
-                alpha_range=tuple(raw_params.get("alpha_range", [-2.0, 2.0, 2.0])),
-                beta_range=tuple(raw_params.get("beta_range", [-2.0, 2.0, 2.0])),
-                gamma_range=tuple(raw_params.get("gamma_range", [-2.0, 2.0, 2.0])),
-                identify_organic=raw_params.get("identify_organic", False),
-            )
-        else:
-            params = ShearAngleParams(
-                alpha_range=tuple(data_dict.get("alpha_range", [-2, 2, 2])),
-                beta_range=tuple(data_dict.get("beta_range", [-2, 2, 2])),
-                gamma_range=tuple(data_dict.get("gamma_range", [-2, 2, 2])),
-                identify_organic=data_dict.get("organic", False),
-            )
-        self.set_params(params)
+        self.restore_params_from_dict(ShearAngleParams, data_dict)

@@ -12,15 +12,16 @@
 
 # NepTrainKit
 
-NepTrainKit is a desktop application for preparing, auditing, and visualizing training datasets for neuroevolution potentials (NEPs). It complements, rather than replaces, long-running GPUMD training or DFT calculations. Its focus is the repetitive work around those calculations: generating candidate structures, cleaning problematic samples, selecting representative configurations, and passing a well-prepared dataset back into the DFT and GPUMD workflow.
+NepTrainKit is a desktop and command-line toolkit for building, checking, and validating training datasets for neuroevolution potentials (NEPs). DFT calculations and GPUMD training still run in their own tools; NepTrainKit handles the repetitive work around them—creating candidate structures, catching bad samples before they waste compute, picking representative subsets, auditing dataset coverage, and comparing trained models side by side.
 
 ## What you can do
 
-- **Make Dataset**: generate strained, perturbed, defective, surface, doped, magnetic, and solvated candidate structures with composable cards.
-- **NEP Dataset Display**: inspect structures, errors, and distributions; remove problematic samples; and export a clean subset.
-- **Representative selection**: reduce a candidate pool to a smaller, more representative set with methods such as farthest point sampling (FPS).
-- **Training-result inspection**: load NEP- and DeepMD-related outputs, locate high-error structures, and identify data gaps for the next iteration.
-- **Project tracking**: use Data Management to record models, dataset paths, and notes across multiple iterations.
+- **Make Dataset**: build strained, perturbed, defective, surface, alloy, magnetic, and solvated candidate structures with 44 composable cards, and save workflows as JSON to replay on a cluster.
+- **NEP Dataset Display**: inspect energy, force, virial, and descriptor plots alongside 3D structures and vector arrows; filter outliers; run farthest point sampling (FPS); and export clean subsets.
+- **Training Set Audit**: catch formatting or label problems before training, and inspect composition, crystal prototypes, magnetic orders, and shell-resolved chemical/magnetic short-range order (SRO), with shareable HTML reports.
+- **Model Validation**: compare multiple `nep.txt` versions on the same sealed benchmarks—including E/F/V/MF accuracy, EOS curves and residuals, reference responses, and four-state exchange scans—with hash-verified prediction caching.
+- **Projects**: keep track of models, datasets, and notes across active-learning rounds, and send any saved model straight into validation.
+- **Headless CLI & AI workflows**: run workflows, dataset audits, card catalogs, and validation suites from the shell (`nepkit workflow`, `nepkit audit`, `nepkit validate`, `nepkit cards`). Pair them with the repository's four Agent Skills (`skills/nepkit-*`) in coding agents (Codex, Claude Code, Antigravity, Cursor, etc.), or attach the local read-only MCP server (`nepkit mcp`, 6 tools) to MCP-capable clients—no vendor lock-in and no silent file edits.
 
 ## Installation
 
@@ -75,6 +76,11 @@ If you prefer not to compile NepTrainKit locally, download `NepTrainKit.windows-
 - Community: [QQ group invitation](https://qm.qq.com/q/wPDQYHMhyg)
 
 If this is your first time using NepTrainKit, begin with **Quickstart** and **Cleaning candidate structures before DFT** in the user documentation. If you already know which class of configurations you need, go directly to the Make Dataset card reference.
+
+Training XYZ uses GPUMD's virial convention and row order
+(`xx xy xz yx yy yz zx zy zz`). DeePMD NPY and Mixed NPY use the same
+row order with reversed tensor indices. NepTrainKit transposes the
+nine-component virial on import and export of both DeePMD layouts.
 
 ## Citation
 

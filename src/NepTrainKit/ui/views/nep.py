@@ -1,21 +1,35 @@
 """Visualization widgets and analysis helpers for NEP evaluation results."""
 
 import json
+import math
 import traceback
 from pathlib import Path
+from typing import Any
 
 import numpy as np
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QHBoxLayout, QWidget, QProgressDialog
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import (
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QProgressDialog,
+    QVBoxLayout,
+    QWidget,
+)
 from loguru import logger
 from qfluentwidgets import MessageBox
 
+from NepTrainKit import palette
 from NepTrainKit.ui.threads import BackgroundTask, run_in_thread
 from NepTrainKit.ui.messages import format_sampling_coverage
 from NepTrainKit.ui.dialogs import call_path_dialog
 from NepTrainKit.core import MessageManager
 from NepTrainKit.config import Config
-from NepTrainKit.ui.canvas.canvas_factory import create_result_canvas, resolve_canvas_host_widget
+from NepTrainKit.ui.canvas.canvas_factory import (
+    create_result_canvas,
+    normalize_canvas_type,
+    resolve_canvas_host_widget,
+)
 
 from NepTrainKit.ui.widgets import (
     GetIntMessageBox,
@@ -27,8 +41,28 @@ from NepTrainKit.ui.widgets import (
     EditInfoMessageBox,
     ShiftEnergyMessageBox,
     DFTD3MessageBox,
-    DistributionInspectorMessageBox,
     TrainingOverlayDialog,
+)
+from NepTrainKit.ui.widgets.phase_space_bar import PhaseSpaceControlBar
+from NepTrainKit.ui.views.show_nep.phase_space import (
+    AXIS_SPEC_MAP,
+    PHASE_SPACE_DATASET_INDEX,
+    PHASE_SPACE_PRESETS,
+    PhaseSpacePlotDataset,
+    PhaseSpacePrefs,
+    PhaseSpaceTelemetry,
+    load_phase_space_prefs,
+    save_phase_space_prefs,
+)
+from NepTrainKit.ui.widgets.plot_stage_chrome import (
+    OutlierCalloutPill,
+    PlotStageHeaderBar,
+    PropertySparkCardStrip,
+    _build_fallback_spark_payloads,
+    _extract_xy_arrays,
+    compute_fallback_dataset_metrics,
+    normalize_range_mode,
+    normalize_thumbnail_dock,
 )
 from NepTrainKit.core.types import SearchType, CanvasMode
 from NepTrainKit.core.ward import select_ward_residuals
@@ -42,11 +76,17 @@ from NepTrainKit.core.energy_shift import (
     suggest_group_patterns,
 )
 
-AUTO_VISPY_POINT_THRESHOLD = 100000
-AUTO_VISPY_THRESHOLD_OPTION = "auto_vispy_total_point_threshold"
-LARGE_DATASET_CANVAS_PROMPTED_OPTION = "large_dataset_canvas_prompted"
-AUTO_VISPY_NOTICE_SHOWN_OPTION = "auto_vispy_notice_shown"
 SPARSE_BACKGROUND_THRESHOLD = 2000
+
+
+class _CanvasStageContainer(QWidget):
+    """Canvas stage host that notifies floating overlays when resized."""
+
+    resized = Signal()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().resizeEvent(event)
+        self.resized.emit()
 
 
 class NepResultPlotWidget(QWidget):
@@ -60,12 +100,13 @@ class NepResultPlotWidget(QWidget):
     Attributes
     ----------
     canvas : object
-        Active plotting canvas for the NEP results (PyqtgraphCanvas or VispyCanvas).
+        Active plotting canvas for the NEP results (VispyCanvas or placeholder).
     tool_bar : NepDisplayGraphicsToolBar
         Toolbar whose actions manipulate the canvas and underlying dataset.
     """
 
     structureIndexChanged = Signal(int)
+    activePlotChanged = Signal()
 
     def __init__(self, parent=None):
         """Create the widget layout and load the canvas defined in user preferences.
@@ -80,27 +121,98 @@ class NepResultPlotWidget(QWidget):
         self.tool_bar: NepDisplayGraphicsToolBar
         self.draw_mode = False
         # self.setRenderHint(QPainter.Antialiasing, False)
-        self._layout = QHBoxLayout(self)
-        self.setLayout(self._layout)
-        canvas_type = Config.get("widget", "canvas_type", CanvasMode.AUTO)
+        self._outer_layout = QVBoxLayout(self)
+        self._outer_layout.setContentsMargins(0, 0, 0, 0)
+        self._outer_layout.setSpacing(0)
+
+        self.stage_frame = QFrame(self)
+        self.stage_frame.setObjectName("plotStageFrame")
+        self.stage_frame.setStyleSheet(
+            f"QFrame#plotStageFrame {{"
+            f" background-color: {palette.SURFACE};"
+            f" border: 1px solid {palette.BORDER};"
+            f" border-radius: 8px;"
+            f"}}"
+        )
+        self._stage_layout = QVBoxLayout(self.stage_frame)
+        self._stage_layout.setContentsMargins(1, 1, 1, 1)
+        self._stage_layout.setSpacing(0)
+
+        self.stage_header = PlotStageHeaderBar(self.stage_frame)
+        self.stage_header.hide()
+        self.stage_header.rangeModeRequested.connect(self._on_range_mode_requested)
+        self.stage_header.thumbnailDockRequested.connect(self._on_thumbnail_dock_requested)
+        self._stage_layout.addWidget(self.stage_header, 0)
+
+        self.phase_space_bar = PhaseSpaceControlBar(self.stage_frame)
+        self.phase_space_bar.hide()
+        self.phase_space_bar.configChanged.connect(self._on_phase_space_config_changed)
+        self.phase_space_bar.groupHighlightToggled.connect(self._on_phase_space_highlight_toggled)
+        self.phase_space_bar.groupSelectRequested.connect(self._on_phase_space_group_select_requested)
+        if hasattr(self.phase_space_bar, "resetAxesRequested"):
+            self.phase_space_bar.resetAxesRequested.connect(self._on_phase_space_reset_axes)
+        if hasattr(self.phase_space_bar, "keepVisibleSelectionRequested"):
+            self.phase_space_bar.keepVisibleSelectionRequested.connect(
+                self._on_phase_space_keep_visible_selection
+            )
+        self._stage_layout.addWidget(self.phase_space_bar, 0)
+
+        self.stage_body = QWidget(self.stage_frame)
+        self.stage_body.setObjectName("plotStageBody")
+        self._body_grid = QGridLayout(self.stage_body)
+        self._body_grid.setContentsMargins(0, 0, 0, 0)
+        self._body_grid.setSpacing(0)
+
+        self.canvas_stage = _CanvasStageContainer(self.stage_body)
+        self.canvas_stage.setObjectName("plotCanvasStage")
+        self.canvas_stage.resized.connect(self._reposition_outlier_pill)
+        self._layout = QHBoxLayout(self.canvas_stage)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(0)
+        self.canvas_stage.setLayout(self._layout)
+
+        self.spark_strip = PropertySparkCardStrip(self.stage_body, dock="bottom")
+        self.spark_strip.hide()
+        self.spark_strip.datasetActivated.connect(self._on_spark_card_activated)
+        self.spark_strip.pointPickRequested.connect(self._on_spark_point_pick_requested)
+
+        self._spark_dock = ""
+        self._apply_spark_strip_dock("bottom")
+        self._stage_layout.addWidget(self.stage_body, 1)
+
+        self.outlier_pill = OutlierCalloutPill(self.canvas_stage)
+        self.outlier_pill.hide()
+        self.outlier_pill.rangeModeToggleRequested.connect(self._on_range_mode_requested)
+
+        self._spark_refresh_timer = QTimer(self)
+        self._spark_refresh_timer.setSingleShot(True)
+        self._spark_refresh_timer.setInterval(16)
+        self._spark_refresh_timer.timeout.connect(self._refresh_spark_strip)
+
+        self._outer_layout.addWidget(self.stage_frame, 1)
 
         self.last_figure_num = None
-        self._distribution_inspector = None
         self._canvas_fallback_warned = False
         self._vispy_unavailable = False
-        self._large_dataset_vispy_override = None
         self._overlay_dialog_refs: list[TrainingOverlayDialog] = []
-        self.swith_canvas(canvas_type)
+        self._dft_d3_task: BackgroundTask | None = None
+        self._dft_d3_job: tuple[int, Any, Any, int] | None = None
+        self._dft_d3_token = 0
+        self._phase_space_telemetry: PhaseSpaceTelemetry | None = None
+        self._phase_space_dataset: PhaseSpacePlotDataset | None = None
+        self._phase_space_prefs: PhaseSpacePrefs = load_phase_space_prefs()
+        self._phase_space_highlight_group: str = ""
+        self._phase_space_temp_color: str = ""
+        self._phase_space_temp_axes: tuple[str, str] | None = None
+        self._phase_space_last_result_id: int | None = None
+        self._phase_space_telemetry_sig: Any = None
+        self._phase_space_syncing: bool = False
+        self.swith_canvas(CanvasMode.VISPY)
 
     @staticmethod
     def _canvas_mode_value(canvas_type: object) -> str:
         """Return a supported canvas mode string from config-like values."""
-        text = str(canvas_type or "").strip().lower()
-        if text in {CanvasMode.AUTO.value, "canvasmode.auto", CanvasMode.AUTO.name.lower()}:
-            return CanvasMode.AUTO.value
-        if text in {CanvasMode.VISPY.value, "canvasmode.vispy", CanvasMode.VISPY.name.lower()}:
-            return CanvasMode.VISPY.value
-        return CanvasMode.PYQTGRAPH.value
+        return normalize_canvas_type(canvas_type)
 
     @staticmethod
     def _canvas_dataset_index(canvas, axes, dataset) -> int | None:
@@ -124,7 +236,14 @@ class NepResultPlotWidget(QWidget):
             "structure_index": int(getattr(canvas, "structure_index", 0) or 0),
             "draw_mode": bool(getattr(canvas, "draw_mode", False)),
         }
+        range_mode = getattr(canvas, "range_mode", None)
+        if range_mode is not None:
+            state["range_mode"] = str(range_mode)
+        thumbnail_dock = getattr(canvas, "thumbnail_dock", None)
+        if thumbnail_dock is not None:
+            state["thumbnail_dock"] = str(thumbnail_dock)
         current_axes = getattr(canvas, "current_axes", None)
+        state["is_phase_space_active"] = bool(getattr(canvas, "is_phase_space_active", False))
         state["current_dataset_index"] = cls._canvas_dataset_index(canvas, current_axes, dataset)
         for axes in getattr(canvas, "axes_list", []) or []:
             dataset_index = cls._canvas_dataset_index(canvas, axes, dataset)
@@ -152,6 +271,32 @@ class NepResultPlotWidget(QWidget):
         """Restore focus, ranges, current point and overlays on a new backend."""
         canvas.structure_index = int(state.get("structure_index", 0))
         canvas.draw_mode = bool(state.get("draw_mode", False))
+        range_mode = state.get("range_mode")
+        if range_mode is not None:
+            set_range_mode = getattr(canvas, "set_range_mode", None)
+            if callable(set_range_mode):
+                try:
+                    set_range_mode(range_mode, persist=False)
+                except TypeError:
+                    set_range_mode(range_mode)
+            elif hasattr(canvas, "range_mode"):
+                try:
+                    canvas.range_mode = range_mode
+                except Exception:
+                    pass
+        thumbnail_dock = state.get("thumbnail_dock")
+        if thumbnail_dock is not None:
+            set_thumbnail_dock = getattr(canvas, "set_thumbnail_dock", None)
+            if callable(set_thumbnail_dock):
+                try:
+                    set_thumbnail_dock(thumbnail_dock, persist=False)
+                except TypeError:
+                    set_thumbnail_dock(thumbnail_dock)
+            elif hasattr(canvas, "thumbnail_dock"):
+                try:
+                    canvas.thumbnail_dock = thumbnail_dock
+                except Exception:
+                    pass
         current_dataset_index = state.get("current_dataset_index")
         axes_by_dataset = {}
         for axes in getattr(canvas, "axes_list", []) or []:
@@ -160,7 +305,11 @@ class NepResultPlotWidget(QWidget):
                 axes_by_dataset[dataset_index] = axes
 
         current_axes = axes_by_dataset.get(current_dataset_index)
-        if current_axes is not None:
+        if state.get("is_phase_space_active") and callable(
+            getattr(canvas, "activate_dataset_by_index", None)
+        ):
+            canvas.activate_dataset_by_index(PHASE_SPACE_DATASET_INDEX)
+        elif current_axes is not None:
             canvas.set_current_axes(current_axes)
 
         for dataset_index, ranges in state.get("ranges", {}).items():
@@ -207,24 +356,510 @@ class NepResultPlotWidget(QWidget):
                 pass
 
     def _connect_canvas_signals(self, canvas) -> None:
+        if hasattr(canvas, "CurrentAxesChanged"):
+            canvas.CurrentAxesChanged.connect(self.activePlotChanged.emit)
         try:
             canvas.structureIndexChanged.connect(self.structureIndexChanged.emit)
-        except (AttributeError, RuntimeError):
+        except (AttributeError, RuntimeError, TypeError):
             pass
+        try:
+            canvas.structureIndexChanged.connect(self._schedule_spark_strip_refresh)
+        except (AttributeError, RuntimeError, TypeError):
+            pass
+        for signal_name in ("CurrentAxesChanged", "viewMetaChanged"):
+            signal = getattr(canvas, signal_name, None)
+            if signal is not None:
+                try:
+                    signal.connect(self.refresh_stage_chrome)
+                except (AttributeError, RuntimeError, TypeError):
+                    pass
+        overlays_signal = getattr(canvas, "overlaysChanged", None)
+        if overlays_signal is not None:
+            try:
+                overlays_signal.connect(self._schedule_spark_strip_refresh)
+            except (AttributeError, RuntimeError, TypeError):
+                pass
 
     def _disconnect_canvas_signals(self, canvas) -> None:
+        if hasattr(canvas, "CurrentAxesChanged"):
+            canvas.CurrentAxesChanged.disconnect(self.activePlotChanged.emit)
         try:
             canvas.structureIndexChanged.disconnect(self.structureIndexChanged.emit)
-        except (AttributeError, RuntimeError):
+        except (AttributeError, RuntimeError, TypeError):
+            pass
+        try:
+            canvas.structureIndexChanged.disconnect(self._schedule_spark_strip_refresh)
+        except (AttributeError, RuntimeError, TypeError):
+            pass
+        for signal_name in ("CurrentAxesChanged", "viewMetaChanged"):
+            signal = getattr(canvas, signal_name, None)
+            if signal is not None:
+                try:
+                    signal.disconnect(self.refresh_stage_chrome)
+                except (AttributeError, RuntimeError, TypeError):
+                    pass
+        overlays_signal = getattr(canvas, "overlaysChanged", None)
+        if overlays_signal is not None:
+            try:
+                overlays_signal.disconnect(self._schedule_spark_strip_refresh)
+            except (AttributeError, RuntimeError, TypeError):
+                pass
+
+    @staticmethod
+    def _enable_external_chrome(canvas) -> None:
+        """Ask the canvas to suppress its internal OpenGL chrome and subplot thumbnails."""
+        setter = getattr(canvas, "set_external_chrome_enabled", None)
+        if callable(setter):
+            try:
+                setter(True)
+            except Exception:
+                pass
+        main_only_setter = getattr(canvas, "set_main_only_mode", None)
+        if callable(main_only_setter):
+            try:
+                main_only_setter(True)
+            except Exception:
+                pass
+
+    def _apply_spark_strip_dock(self, dock: str) -> None:
+        """Arrange ``canvas_stage`` and ``spark_strip`` in bottom or side dock positions."""
+        normalized = normalize_thumbnail_dock(dock)
+        grid = getattr(self, "_body_grid", None)
+        canvas_stage = getattr(self, "canvas_stage", None)
+        strip = getattr(self, "spark_strip", None)
+        if grid is None or canvas_stage is None or strip is None:
+            self._spark_dock = normalized
+            return
+        if normalized == getattr(self, "_spark_dock", "") and grid.indexOf(strip) >= 0:
+            strip.set_dock(normalized)
+            return
+
+        grid.removeWidget(canvas_stage)
+        grid.removeWidget(strip)
+        grid.setRowStretch(0, 0)
+        grid.setRowStretch(1, 0)
+        grid.setColumnStretch(0, 0)
+        grid.setColumnStretch(1, 0)
+
+        if normalized == "side":
+            grid.addWidget(canvas_stage, 0, 0)
+            grid.addWidget(strip, 0, 1)
+            grid.setRowStretch(0, 1)
+            grid.setColumnStretch(0, 1)
+            grid.setColumnStretch(1, 0)
+        else:
+            grid.addWidget(canvas_stage, 0, 0)
+            grid.addWidget(strip, 1, 0)
+            grid.setRowStretch(0, 1)
+            grid.setRowStretch(1, 0)
+            grid.setColumnStretch(0, 1)
+
+        self._spark_dock = normalized
+        strip.set_dock(normalized)
+
+    def _schedule_spark_strip_refresh(self, *_args) -> None:
+        """Coalesce rapid overlay/current-frame updates into a 16ms spark-card repaint."""
+        timer = getattr(self, "_spark_refresh_timer", None)
+        if timer is not None:
+            try:
+                timer.start()
+                return
+            except RuntimeError:
+                return
+        self._refresh_spark_strip()
+
+    def _refresh_spark_strip(self) -> None:
+        """Refresh the native Qt KPI spark-card strip from the active canvas."""
+        strip = getattr(self, "spark_strip", None)
+        if strip is None:
+            return
+        timer = getattr(self, "_spark_refresh_timer", None)
+        if timer is not None:
+            try:
+                if timer.isActive():
+                    timer.stop()
+            except RuntimeError:
+                pass
+
+        canvas = getattr(self, "canvas", None)
+        result_data = getattr(canvas, "nep_result_data", None) if canvas is not None else None
+        datasets = list(getattr(result_data, "datasets", None) or [])
+        has_phase = getattr(canvas, "_phase_space_dataset", None) is not None
+        if len(datasets) + (1 if has_phase else 0) <= 1 or getattr(canvas, "is_placeholder", False):
+            strip.clear()
+            strip.hide()
+            return
+
+        dock = normalize_thumbnail_dock(
+            getattr(canvas, "thumbnail_dock", getattr(self, "_spark_dock", "bottom"))
+        )
+        self._apply_spark_strip_dock(dock)
+
+        payloads = None
+        get_payloads = getattr(canvas, "get_spark_card_payloads", None)
+        if callable(get_payloads):
+            try:
+                payloads = get_payloads()
+            except Exception:
+                logger.debug(traceback.format_exc())
+                payloads = None
+        if not payloads:
+            payloads = _build_fallback_spark_payloads(canvas)
+
+        if payloads:
+            payloads = list(payloads)
+            if len(payloads) > 1 and any(bool(item.get("active", False)) for item in payloads):
+                active_indices = {
+                    int(item.get("dataset_index", -1))
+                    for item in payloads
+                    if bool(item.get("active", False))
+                }
+                payloads = [item for item in payloads if not bool(item.get("active", False))]
+                raw_slots = getattr(canvas, "_plot_dataset_indices", None)
+                if (
+                    isinstance(raw_slots, (list, tuple))
+                    and len(raw_slots) > 1
+                    and int(raw_slots[0]) in active_indices
+                ):
+                    by_idx = {int(item.get("dataset_index", -1)): item for item in payloads}
+                    reordered = []
+                    used: set[int] = set()
+                    for slot_idx in raw_slots[1:]:
+                        s_idx = int(slot_idx)
+                        if s_idx in by_idx and s_idx not in used:
+                            reordered.append(by_idx[s_idx])
+                            used.add(s_idx)
+                    for item in payloads:
+                        s_idx = int(item.get("dataset_index", -1))
+                        if s_idx not in used:
+                            reordered.append(item)
+                            used.add(s_idx)
+                    payloads = reordered
+
+        if not payloads:
+            strip.clear()
+            strip.hide()
+            return
+
+        strip.update_payloads(payloads)
+        strip.show()
+
+    def _on_spark_card_activated(self, dataset_index: int) -> None:
+        """Promote the activated spark card's dataset into the main plot."""
+        canvas = getattr(self, "canvas", None)
+        if canvas is None:
+            return
+        idx = int(dataset_index)
+        activate = getattr(canvas, "activate_dataset_by_index", None)
+        if callable(activate):
+            try:
+                activate(idx)
+            except Exception:
+                logger.debug(traceback.format_exc())
+        else:
+            axes_list = getattr(canvas, "axes_list", None) or []
+            set_axes = getattr(canvas, "set_current_axes", None)
+            if 0 <= idx < len(axes_list) and callable(set_axes):
+                try:
+                    set_axes(axes_list[idx])
+                except Exception:
+                    pass
+        self.refresh_stage_chrome()
+
+    def _fallback_pick_structure_in_dataset(
+        self,
+        canvas: Any,
+        dataset_index: int,
+        x0: float,
+        y0: float,
+        dx: float,
+        dy: float,
+    ) -> int | None:
+        """Pure-Python nearest-point fallback when ``canvas.pick_structure_in_dataset`` is absent."""
+        result_data = getattr(canvas, "nep_result_data", None)
+        datasets = list(getattr(result_data, "datasets", None) or [])
+        if not (0 <= dataset_index < len(datasets)):
+            return None
+        ds = datasets[dataset_index]
+
+        x_arr = None
+        y_arr = None
+        row_sidx = None
+        scale = 1
+
+        lookup_fn = getattr(canvas, "_overlay_position_lookup", None)
+        if callable(lookup_fn):
+            try:
+                lookup = lookup_fn(ds)
+                x_arr = lookup.get("x")
+                y_arr = lookup.get("y")
+                row_sidx = lookup.get("row_sidx")
+                scale = max(1, int(lookup.get("scale", 1) or 1))
+            except Exception:
+                x_arr = None
+
+        if x_arr is None or y_arr is None or row_sidx is None:
+            x_arr, y_arr = _extract_xy_arrays(ds)
+            if x_arr is None or y_arr is None or x_arr.size == 0:
+                return None
+            group_arr = getattr(ds, "group_array", None)
+            if group_arr is not None and getattr(group_arr, "now_data", None) is not None:
+                row_sidx = np.asarray(group_arr.now_data, dtype=np.int64).ravel()
+                cols = int(getattr(ds, "cols", 0) or 0)
+                scale = cols if (cols > 0 and row_sidx.size * cols == x_arr.size) else 1
+            elif getattr(ds, "structure_index", None) is not None:
+                row_sidx = np.asarray(ds.structure_index, dtype=np.int64).ravel()
+                scale = 1
+            else:
+                row_sidx = np.arange(min(x_arr.size, y_arr.size), dtype=np.int64)
+                scale = 1
+
+        n = min(int(x_arr.size), int(y_arr.size))
+        if n == 0 or row_sidx.size == 0:
+            return None
+        xv = np.asarray(x_arr[:n], dtype=np.float64)
+        yv = np.asarray(y_arr[:n], dtype=np.float64)
+        safe_dx = max(abs(float(dx)), 1e-12)
+        safe_dy = max(abs(float(dy)), 1e-12)
+        mask = (
+            np.isfinite(xv)
+            & np.isfinite(yv)
+            & (np.abs(xv - x0) <= safe_dx)
+            & (np.abs(yv - y0) <= safe_dy)
+        )
+        if not getattr(ds, "disable_negative_sentinel", False):
+            mask &= xv > -10000
+        if getattr(ds, "is_group_isolated", False):
+            op_mask = getattr(ds, "operational_mask", None)
+            if op_mask is not None:
+                op_arr = np.asarray(op_mask, dtype=bool)
+                if op_arr.size > 0:
+                    row_ids = np.arange(n, dtype=np.int64) // scale if scale > 1 else np.arange(n, dtype=np.int64)
+                    in_r = row_ids < row_sidx.size
+                    sids_all = np.where(in_r, row_sidx[np.clip(row_ids, 0, max(0, row_sidx.size - 1))], -1)
+                    in_op = (sids_all >= 0) & (sids_all < op_arr.size)
+                    allowed = np.zeros(n, dtype=bool)
+                    allowed[in_op] = op_arr[sids_all[in_op]]
+                    mask &= allowed
+        if not np.any(mask):
+            return None
+        cand_idx = np.flatnonzero(mask)
+        dist2 = ((xv[cand_idx] - x0) / safe_dx) ** 2 + ((yv[cand_idx] - y0) / safe_dy) ** 2
+        nearest = int(np.argmin(dist2))
+        if float(dist2[nearest]) > 1.0:
+            return None
+        point_index = int(cand_idx[nearest])
+        row_index = point_index // scale if scale > 1 else point_index
+        if row_index >= row_sidx.size:
+            return None
+        struct_index = int(row_sidx[row_index])
+        canvas_sig = getattr(canvas, "structureIndexChanged", None)
+        if canvas_sig is not None and callable(getattr(canvas_sig, "emit", None)):
+            canvas_sig.emit(struct_index)
+        else:
+            self.structureIndexChanged.emit(struct_index)
+        return struct_index
+
+    def _on_spark_point_pick_requested(
+        self,
+        dataset_index: int,
+        x0: float,
+        y0: float,
+        dx: float,
+        dy: float,
+    ) -> None:
+        """Pick the nearest structure in a spark card without switching the main plot."""
+        canvas = getattr(self, "canvas", None)
+        if canvas is None:
+            return
+        idx = int(dataset_index)
+        picker = getattr(canvas, "pick_structure_in_dataset", None)
+        if callable(picker):
+            try:
+                picker(idx, float(x0), float(y0), float(dx), float(dy))
+            except Exception:
+                logger.debug(traceback.format_exc())
+            return
+        self._fallback_pick_structure_in_dataset(
+            canvas, idx, float(x0), float(y0), float(dx), float(dy)
+        )
+
+    def _reposition_outlier_pill(self) -> None:
+        """Keep the floating outlier callout anchored cleanly inside the stage."""
+        pill = getattr(self, "outlier_pill", None)
+        if pill is None:
+            return
+        try:
+            if not pill.isHidden():
+                pill.position_in_parent()
+        except RuntimeError:
             pass
 
-    def swith_canvas(self, canvas_type: CanvasMode = "pyqtgraph", dataset=None, preserve_state=False) -> bool:
-        """Instantiate the requested plotting backend and attach it to the layout.
+    def _active_canvas_dataset(self, canvas):
+        """Return the dataset currently displayed in the canvas's main plot."""
+        if canvas is None:
+            return None
+        current_axes = getattr(canvas, "current_axes", None)
+        get_axes_dataset = getattr(canvas, "get_axes_dataset", None)
+        if current_axes is not None and callable(get_axes_dataset):
+            try:
+                dataset = get_axes_dataset(current_axes)
+                if dataset is not None:
+                    return dataset
+            except Exception:
+                pass
+        result_data = getattr(canvas, "nep_result_data", None)
+        datasets = getattr(result_data, "datasets", None) or []
+        if not datasets:
+            return None
+        get_active_idx = getattr(canvas, "get_active_dataset_index", None)
+        if callable(get_active_idx):
+            try:
+                idx = get_active_idx()
+                if idx is not None and 0 <= int(idx) < len(datasets):
+                    return datasets[int(idx)]
+            except Exception:
+                pass
+        return datasets[0]
+
+    def refresh_stage_chrome(self) -> None:
+        """Synchronize the Qt plot stage header, floating outlier pill, and spark-card strip."""
+        header = getattr(self, "stage_header", None)
+        pill = getattr(self, "outlier_pill", None)
+        strip = getattr(self, "spark_strip", None)
+        if header is None and pill is None and strip is None:
+            return
+
+        canvas = getattr(self, "canvas", None)
+        result_data = getattr(canvas, "nep_result_data", None) if canvas is not None else None
+        datasets = list(getattr(result_data, "datasets", None) or [])
+        if not datasets or getattr(canvas, "is_placeholder", False):
+            if header is not None:
+                header.clear()
+                header.hide()
+            if getattr(self, "phase_space_bar", None) is not None:
+                self.phase_space_bar.hide()
+            if pill is not None:
+                pill.update_summary(None, has_dataset=False)
+            if strip is not None:
+                strip.clear()
+                strip.hide()
+            return
+
+        active_dataset = self._active_canvas_dataset(canvas)
+        phase_active = bool(getattr(canvas, "is_phase_space_active", False))
+        if getattr(self, "phase_space_bar", None) is not None:
+            self.phase_space_bar.setVisible(phase_active)
+
+        metrics = None
+        get_metrics = getattr(canvas, "get_dataset_metrics", None)
+        if callable(get_metrics):
+            try:
+                metrics = get_metrics(active_dataset)
+            except TypeError:
+                try:
+                    metrics = get_metrics()
+                except Exception:
+                    metrics = None
+            except Exception:
+                metrics = None
+
+        if not isinstance(metrics, dict) or (
+            not getattr(canvas, "is_placeholder", False)
+            and not metrics.get("title")
+            and not metrics.get("display_title")
+            and active_dataset is not None
+        ):
+            metrics = compute_fallback_dataset_metrics(active_dataset)
+
+        range_mode = getattr(canvas, "range_mode", None)
+        thumbnail_dock = getattr(canvas, "thumbnail_dock", None)
+
+        if header is not None:
+            if metrics and getattr(result_data, "prediction_source", "") == "nep_external":
+                metrics = dict(metrics, unverified_output=True)
+            if phase_active and active_dataset is not None and isinstance(metrics, dict):
+                sub = str(getattr(active_dataset, "subtitle_text", "") or "").strip()
+                model_lbl = (
+                    self._phase_space_telemetry.model_label
+                    if self._phase_space_telemetry is not None
+                    and self._phase_space_telemetry.has_predictions
+                    else ""
+                )
+                unit_desc = f"{sub} · {model_lbl}" if (sub and model_lbl) else sub
+                metrics = dict(metrics, title="phase_space", unit=unit_desc, has_metrics=False)
+            header.update_metrics(
+                metrics,
+                range_mode=str(range_mode) if range_mode is not None else None,
+                thumbnail_dock=str(thumbnail_dock) if thumbnail_dock is not None else None,
+            )
+            header.show()
+
+        if pill is not None:
+            summary = None
+            get_outliers = getattr(canvas, "get_active_outlier_summary", None)
+            if callable(get_outliers):
+                try:
+                    summary = get_outliers()
+                except Exception:
+                    summary = None
+            pill.update_summary(summary, has_dataset=True)
+            if not pill.isHidden():
+                pill.position_in_parent()
+
+        if strip is not None:
+            self._refresh_spark_strip()
+
+    def _on_range_mode_requested(self, mode: str) -> None:
+        """Apply a Smart Focus / Full Range request from the header or outlier pill."""
+        normalized = normalize_range_mode(mode)
+        canvas = getattr(self, "canvas", None)
+        if canvas is not None:
+            setter = getattr(canvas, "set_range_mode", None)
+            if callable(setter):
+                try:
+                    setter(normalized, persist=True)
+                except TypeError:
+                    setter(normalized)
+            elif hasattr(canvas, "range_mode"):
+                try:
+                    canvas.range_mode = normalized
+                except Exception:
+                    pass
+        header = getattr(self, "stage_header", None)
+        if header is not None:
+            header.set_range_mode(normalized)
+        self.refresh_stage_chrome()
+
+    def _on_thumbnail_dock_requested(self, dock: str) -> None:
+        """Apply a Bottom / Right thumbnail dock request from the header."""
+        normalized = normalize_thumbnail_dock(dock)
+        canvas = getattr(self, "canvas", None)
+        if canvas is not None:
+            setter = getattr(canvas, "set_thumbnail_dock", None)
+            if callable(setter):
+                try:
+                    setter(normalized, persist=True)
+                except TypeError:
+                    setter(normalized)
+            elif hasattr(canvas, "thumbnail_dock"):
+                try:
+                    canvas.thumbnail_dock = normalized
+                except Exception:
+                    pass
+        header = getattr(self, "stage_header", None)
+        if header is not None:
+            header.set_thumbnail_dock(normalized)
+        self._apply_spark_strip_dock(normalized)
+        self.refresh_stage_chrome()
+
+    def swith_canvas(self, canvas_type: CanvasMode = CanvasMode.VISPY, dataset=None, preserve_state=False) -> bool:
+        """Instantiate the unified VisPy plotting canvas and attach it to the layout.
 
         Parameters
         ----------
-        canvas_type : CanvasMode, default=CanvasMode.PYQTGRAPH
-            Backend identifier used to select between the supported canvases.
+        canvas_type : CanvasMode, default=CanvasMode.VISPY
+            Retained for call-site compatibility; normalized to VisPy.
         """
         old_canvas = getattr(self, "canvas", None)
         old_host = getattr(self, "_canvas_host_widget", None)
@@ -233,11 +868,21 @@ class NepResultPlotWidget(QWidget):
         candidate = None
         candidate_host = None
         try:
-            candidate, fallback = create_result_canvas(canvas_type, self)
+            candidate, fallback = create_result_canvas(requested_mode, self)
             candidate_host = resolve_canvas_host_widget(candidate)
+            self._enable_external_chrome(candidate)
             if dataset is not None:
                 candidate.init_axes(len(dataset.datasets))
                 candidate.set_nep_result_data(dataset)
+                if hasattr(candidate, "_phase_space_sync_hook"):
+                    candidate._phase_space_sync_hook = self._sync_phase_space_dataset
+                if getattr(self, "_phase_space_dataset", None) is not None and hasattr(
+                    candidate, "set_phase_space_dataset"
+                ):
+                    candidate.set_phase_space_dataset(
+                        self._phase_space_dataset,
+                        activate=bool(state and state.get("is_phase_space_active")),
+                    )
                 if state is not None:
                     candidate.structure_index = state["structure_index"]
                     candidate.draw_mode = state["draw_mode"]
@@ -248,7 +893,7 @@ class NepResultPlotWidget(QWidget):
             logger.exception("Failed to prepare replacement result canvas")
             self._dispose_canvas(candidate, candidate_host)
             MessageManager.send_warning_message(
-                self.tr("Failed to switch canvas backend; the current canvas was kept.")
+                self.tr("Failed to initialize result canvas; the current canvas was kept.")
             )
             return False
 
@@ -264,20 +909,26 @@ class NepResultPlotWidget(QWidget):
         self.canvas = candidate
         self._canvas_host_widget = candidate_host
         self._layout.addWidget(candidate_host)
-        self._canvas_type = CanvasMode.PYQTGRAPH.value if fallback or requested_mode == CanvasMode.AUTO.value else requested_mode
+        self._canvas_type = CanvasMode.VISPY.value
         if fallback:
             self._vispy_unavailable = True
         if fallback and not self._canvas_fallback_warned:
             MessageManager.send_warning_message(
-                "Current canvas backend is vispy, but vispy canvas failed to initialize; fallback to pyqtgraph."
+                self.tr(
+                    "VisPy 2D scatter canvas failed to initialize; switched to read-only placeholder. Try enabling Software OpenGL rendering in Settings."
+                )
             )
             self._canvas_fallback_warned = True
         self._connect_canvas_toolbar(self.canvas)
         self._connect_canvas_signals(self.canvas)
+        if hasattr(self.canvas, "_phase_space_sync_hook"):
+            self.canvas._phase_space_sync_hook = self._sync_phase_space_dataset
         if old_canvas is not None:
             self._dispose_canvas(old_canvas, old_host)
         if dataset is not None:
             self.last_figure_num = len(dataset.datasets)
+        self.refresh_stage_chrome()
+        self._reposition_outlier_pill()
         return True
 
     def _connect_canvas_toolbar(self, canvas):
@@ -285,10 +936,14 @@ class NepResultPlotWidget(QWidget):
         tool_bar = getattr(self, "tool_bar", None)
         if tool_bar is None:
             return
+        tool_bar.set_plot_available(not getattr(canvas, "is_placeholder", False))
         tool_bar.panSignal.connect(canvas.pan)
         tool_bar.resetSignal.connect(canvas.auto_range)
+        tool_bar.resetSignal.connect(self.refresh_stage_chrome)
         tool_bar.deleteSignal.connect(canvas.delete)
+        tool_bar.deleteSignal.connect(self.refresh_stage_chrome)
         tool_bar.revokeSignal.connect(canvas.revoke)
+        tool_bar.revokeSignal.connect(self.refresh_stage_chrome)
         tool_bar.undoSelectionSignal.connect(canvas.undo_selection)
         tool_bar.penSignal.connect(canvas.pen)
         canvas.tool_bar = tool_bar
@@ -301,8 +956,11 @@ class NepResultPlotWidget(QWidget):
         for signal, slot in (
             (tool_bar.panSignal, canvas.pan),
             (tool_bar.resetSignal, canvas.auto_range),
+            (tool_bar.resetSignal, self.refresh_stage_chrome),
             (tool_bar.deleteSignal, canvas.delete),
+            (tool_bar.deleteSignal, self.refresh_stage_chrome),
             (tool_bar.revokeSignal, canvas.revoke),
+            (tool_bar.revokeSignal, self.refresh_stage_chrome),
             (tool_bar.undoSelectionSignal, canvas.undo_selection),
             (tool_bar.penSignal, canvas.pen),
         ):
@@ -329,7 +987,6 @@ class NepResultPlotWidget(QWidget):
         """
         self.tool_bar: NepDisplayGraphicsToolBar = tool
         self._connect_canvas_toolbar(self.canvas)
-        self.tool_bar.exportSignal.connect(self.export_descriptor_data)
         self.tool_bar.findMaxSignal.connect(self.find_max_error_point)
         self.tool_bar.discoverySignal.connect(self.find_non_physical_structures)
         self.tool_bar.sparseSignal.connect(self.sparse_point)
@@ -342,17 +999,6 @@ class NepResultPlotWidget(QWidget):
         self.tool_bar.editInfoSignal.connect(self.edit_structure_info)
         self.tool_bar.forceBalanceSignal.connect(self.check_force_balance)
         self.tool_bar.wardSelectionSignal.connect(self.select_by_ward_residual)
-
-    def closeEvent(self, event):
-        """Ensure auxiliary non-modal inspectors are closed with this widget."""
-        dlg = getattr(self, "_distribution_inspector", None)
-        if dlg is not None:
-            try:
-                dlg.close()
-            except Exception:
-                pass
-            self._distribution_inspector = None
-        super().closeEvent(event)
 
     def find_non_physical_structures(self):
         """Launch a background scan for structures that violate distance constraints."""
@@ -387,10 +1033,31 @@ class NepResultPlotWidget(QWidget):
         if dataset is None:
             return
 
-        box = GetIntMessageBox(
-            self._parent,
-            self.tr("Enter an integer N to find the top N structures with the largest errors."),
-        )
+        if isinstance(dataset, PhaseSpacePlotDataset):
+            metric_label = dataset.active_error_metric_label()
+            if not metric_label:
+                MessageManager.send_warning_message(
+                    self.tr(
+                        "No model prediction error metric is available on this dataset. "
+                        "Switch to a potential or load paired outputs first."
+                    )
+                )
+                return
+            if dataset.is_group_isolated:
+                prompt = self.tr(
+                    "Enter an integer N to find the top N structures by {metric} "
+                    "(isolated group '{group}')."
+                ).format(metric=metric_label, group=dataset.highlight_group_id)
+            else:
+                prompt = self.tr(
+                    "Enter an integer N to find the top N structures by {metric}."
+                ).format(metric=metric_label)
+        else:
+            prompt = self.tr(
+                "Enter an integer N to find the top N structures with the largest errors."
+            )
+
+        box = GetIntMessageBox(self._parent, prompt)
         n = Config.getint("widget", "max_error_value", 10)
         box.intSpinBox.setValue(n)
 
@@ -499,21 +1166,43 @@ class NepResultPlotWidget(QWidget):
         if candidate_count >= SPARSE_BACKGROUND_THRESHOLD:
             progress_dialog = QProgressDialog(
                 self.tr("Analyzing descriptor and physical coverage..."),
-                "",
+                self.tr("Cancel"),
                 0,
                 0,
                 self._parent,
             )
-            progress_dialog.setCancelButton(None)
             progress_dialog.setMinimumDuration(0)
             progress_dialog.setWindowModality(Qt.WindowModality.WindowModal)
             progress_dialog.setWindowTitle(
                 self.tr("Sampling representative structures")
             )
             task = BackgroundTask(self._parent, show_tip=False)
-            task.finished.connect(progress_dialog.accept)
+            canceled = False
+
+            def _cancel_sparse_task() -> None:
+                nonlocal canceled
+                canceled = True
+                task.stop_work()
+
+            progress_dialog.canceled.connect(_cancel_sparse_task)
+            task.finished.connect(
+                progress_dialog.accept,
+                Qt.ConnectionType.QueuedConnection,
+            )
             task.start_work(data.sparse_point_selection, **sampling_kwargs)
-            progress_dialog.exec()
+            try:
+                progress_dialog.exec()
+            finally:
+                try:
+                    task.finished.disconnect(progress_dialog.accept)
+                except Exception:
+                    pass
+            if canceled or progress_dialog.wasCanceled() or task.outcome == "canceled":
+                task.stop_work()
+                MessageManager.send_info_message(
+                    self.tr("Farthest point sampling was canceled.")
+                )
+                return
             if task.outcome == "failed":
                 MessageManager.send_warning_message(
                     self.tr("FPS sampling failed: {message}").format(
@@ -522,6 +1211,7 @@ class NepResultPlotWidget(QWidget):
                 )
                 return
             if task.outcome != "succeeded" or task.result is None:
+                task.stop_work()
                 return
             structures, reverse = task.result
         else:
@@ -576,33 +1266,91 @@ class NepResultPlotWidget(QWidget):
                 if evidence is not None:
                     MessageManager.send_info_message(format_sampling_coverage(evidence))
 
-            # Show training overlay if requested - pre-compute PCA then show dialog
+            # Show training overlay if requested - compute PCA off the GUI thread
             show_overlay = bool(getattr(box, "trainingOverlayCheck", None) and box.trainingOverlayCheck.isChecked())
             if show_overlay and training_path:
-                pca_data = TrainingOverlayDialog.compute_pca_data(
-                    training_path=training_path,
-                    result_data=data,
-                    selected_indices=structures,
+                self._launch_training_overlay(training_path, data, structures)
+
+    def _launch_training_overlay(self, training_path: str, data: Any, structures: list[int]) -> None:
+        """Compute training-overlay PCA in a cancelable background task and open the dialog."""
+        progress_dialog = QProgressDialog(
+            self.tr("Computing training overlay PCA..."),
+            self.tr("Cancel"),
+            0,
+            0,
+            self._parent,
+        )
+        progress_dialog.setMinimumDuration(0)
+        progress_dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        progress_dialog.setWindowTitle(self.tr("Training overlay"))
+
+        task = BackgroundTask(self._parent, show_tip=False)
+        canceled = False
+
+        def _cancel_overlay() -> None:
+            nonlocal canceled
+            canceled = True
+            task.stop_work()
+
+        progress_dialog.canceled.connect(_cancel_overlay)
+        task.finished.connect(
+            progress_dialog.accept,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        task.start_work(
+            TrainingOverlayDialog.compute_pca_data,
+            training_path=training_path,
+            result_data=data,
+            selected_indices=structures,
+        )
+        try:
+            progress_dialog.exec()
+        finally:
+            try:
+                task.finished.disconnect(progress_dialog.accept)
+            except Exception:
+                pass
+            progress_dialog.close()
+            progress_dialog.deleteLater()
+
+        if canceled or progress_dialog.wasCanceled() or task.outcome == "canceled":
+            task.stop_work()
+            MessageManager.send_info_message(
+                self.tr("Training overlay calculation was canceled.")
+            )
+            return
+        if task.outcome == "failed":
+            MessageManager.send_warning_message(
+                self.tr("Failed to compute training overlay PCA: {message}").format(
+                    message=task.error_message
                 )
-                if pca_data is not None:
-                    overlay_dialog = TrainingOverlayDialog(
-                        parent=None,
-                        pca_data=pca_data,
-                        canvas_type=str(Config.get("widget", "canvas_type", CanvasMode.PYQTGRAPH.value)),
-                    )
-                    overlay_refs = getattr(self, "_overlay_dialog_refs", None)
-                    if overlay_refs is None:
-                        overlay_refs = []
-                        self._overlay_dialog_refs = overlay_refs
-                    overlay_refs.append(overlay_dialog)
-                    destroyed_signal = getattr(overlay_dialog, "destroyed", None)
-                    if destroyed_signal is not None:
-                        destroyed_signal.connect(
-                            lambda *_args, dlg=overlay_dialog, refs=overlay_refs: (
-                                refs.remove(dlg) if dlg in refs else None
-                            )
-                        )
-                    overlay_dialog.show()
+            )
+            return
+        pca_data = task.result
+        if pca_data is None:
+            MessageManager.send_warning_message(
+                self.tr("No descriptor data available for training overlay.")
+            )
+            return
+
+        overlay_dialog = TrainingOverlayDialog(
+            parent=None,
+            pca_data=pca_data,
+            canvas_type=CanvasMode.VISPY.value,
+        )
+        overlay_refs = getattr(self, "_overlay_dialog_refs", None)
+        if overlay_refs is None:
+            overlay_refs = []
+            self._overlay_dialog_refs = overlay_refs
+        overlay_refs.append(overlay_dialog)
+        destroyed_signal = getattr(overlay_dialog, "destroyed", None)
+        if destroyed_signal is not None:
+            destroyed_signal.connect(
+                lambda *_args, dlg=overlay_dialog, refs=overlay_refs: (
+                    refs.remove(dlg) if dlg in refs else None
+                )
+            )
+        overlay_dialog.show()
 
     def edit_structure_info(self):
         """Open the metadata editor for the current selection and apply the changes."""
@@ -618,17 +1366,8 @@ class NepResultPlotWidget(QWidget):
             return
 
         data.update_structure_metadata(box.remove_tag, box.new_tag_info, box.rename_tag_map)
-
-    def export_descriptor_data(self):
-        """Prompt for a destination file and export the selected descriptor rows."""
-        data = self.canvas.nep_result_data
-        if data is None:
-            MessageManager.send_info_message("NEP data has not been loaded yet!")
-            return
-        path = call_path_dialog(self, "Choose a file save ", "file", default_filename="export_descriptor_data.out")
-        if path:
-            thread = BackgroundTask(self, show_tip=True, title="Exporting descriptor data")
-            thread.start_work(data.export_descriptor_data, path)
+        self._sync_phase_space_dataset(force_telemetry=False, preserve_view=True)
+        self.refresh_stage_chrome()
 
     def _build_shift_energy_dialog(
         self,
@@ -853,11 +1592,74 @@ class NepResultPlotWidget(QWidget):
         self._post_shift_energy_messages(data, selected_preset, baseline_store, values)
         # Energies change, the structure set does not: keep the selection.
         self.canvas.plot_nep_result(preserve_selection=True)
+        self.refresh_stage_chrome()
+
+    def _is_dft_d3_running(self) -> bool:
+        """Return whether a DFT-D3 background calculation is currently running."""
+        task = getattr(self, "_dft_d3_task", None)
+        if task is None:
+            return False
+        try:
+            return bool(task.isRunning())
+        except RuntimeError:
+            self._dft_d3_task = None
+            return False
+
+    def _on_dft_d3_succeeded(self, result) -> None:
+        """Apply pure numeric DFT-D3 results on the GUI thread if still current."""
+        job = getattr(self, "_dft_d3_job", None)
+        if job is None:
+            return
+        token, _task, data, mode = job
+        if token != getattr(self, "_dft_d3_token", None):
+            return
+        self._dft_d3_job = None
+        if getattr(self.canvas, "nep_result_data", None) is not data:
+            return
+        if result is None:
+            return
+        source_indices, potentials, forces, virials = result
+        data.apply_dft_d3_results(mode, source_indices, potentials, forces, virials)
+        self.canvas.plot_nep_result(preserve_selection=True)
+        self.refresh_stage_chrome()
+
+    def _on_dft_d3_failed(self, message: str) -> None:
+        """Surface DFT-D3 worker failures cleanly on the GUI thread."""
+        MessageManager.send_warning_message(
+            self.tr("DFT-D3 calculation failed: {message}").format(message=message)
+        )
+
+    def _on_dft_d3_finished(self) -> None:
+        """Release active DFT-D3 worker tracking once the thread finishes."""
+        task = getattr(self, "_dft_d3_task", None)
+        try:
+            sender = self.sender()
+        except RuntimeError:
+            sender = None
+        if sender is not None and sender is not task:
+            return
+        if task is not None and getattr(task, "outcome", None) != "succeeded":
+            job = getattr(self, "_dft_d3_job", None)
+            if job is not None and job[1] is task:
+                self._dft_d3_job = None
+        self._dft_d3_task = None
 
     def calc_dft_d3(self):
         """Collect DFT-D3 parameters from the user and start the calculation asynchronously."""
         data = self.canvas.nep_result_data
         if data is None:
+            return
+        if self._is_dft_d3_running():
+            MessageManager.send_info_message(
+                self.tr("A DFT-D3 calculation is already running.")
+            )
+            return
+        owner = self._parent.parentWidget() if isinstance(self._parent, QWidget) else None
+        if owner is not None and callable(getattr(owner, "_is_busy", None)) and owner._is_busy():
+            MessageManager.send_info_message(self.tr("Dataset is currently loading."))
+            return
+        if getattr(getattr(data, "structure", None), "num", 0) == 0:
+            MessageManager.send_info_message(self.tr("No active structures to calculate."))
             return
         function = Config.get("widget", "functional", "scan")
         cutoff = Config.getfloat("widget", "cutoff", 12)
@@ -872,6 +1674,14 @@ class NepResultPlotWidget(QWidget):
         if not box.exec():
             return
 
+        if self.canvas.nep_result_data is not data:
+            return
+        if self._is_dft_d3_running():
+            MessageManager.send_info_message(
+                self.tr("A DFT-D3 calculation is already running.")
+            )
+            return
+
         mode = box.modeCombo.currentIndex()
         d3_cutoff = box.d1SpinBox.value()
         d3_cutoff_cn = box.d1cnSpinBox.value()
@@ -881,23 +1691,69 @@ class NepResultPlotWidget(QWidget):
         Config.set("widget", "functional", functional)
         Config.set("widget", "d3_mode", mode)
 
+        source_indices, structures = data.snapshot_dft_d3_targets()
+        if source_indices.size == 0:
+            return
+
+        MessageManager.send_info_message(
+            "DFT-D3 calculations are CPU-only; NepTrainKit will use CPU "
+            "regardless of the selected NEP backend."
+        )
+
         thread = BackgroundTask(self._parent, show_tip=True, title=self.tr("Calculating DFT-D3"))
-        thread.start_work(data.apply_dft_d3_correction, mode, functional, d3_cutoff, d3_cutoff_cn)
-        thread.succeeded.connect(lambda _result: self.canvas.plot_nep_result(preserve_selection=True))
+        token = int(getattr(self, "_dft_d3_token", 0) or 0) + 1
+        self._dft_d3_token = token
+        self._dft_d3_task = thread
+        self._dft_d3_job = (token, thread, data, mode)
+        thread.succeeded.connect(self._on_dft_d3_succeeded)
+        thread.failed.connect(self._on_dft_d3_failed)
+        thread.finished.connect(self._on_dft_d3_finished)
+        thread.start_work(
+            data.compute_dft_d3_correction,
+            functional,
+            d3_cutoff,
+            d3_cutoff_cn,
+            source_indices=source_indices,
+            structures=structures,
+        )
 
     def _run_distribution_analysis_task(self, data, request) -> dict:
-        """Run distribution analysis in a worker thread and return the payload."""
+        """Run distribution analysis in a worker thread and return the payload safely."""
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication
+
         structures = getattr(data, "structure", None)
         total_structures = int(getattr(structures, "now_data", np.array([])).shape[0]) if structures is not None else 0
-        progress_diag = QProgressDialog("", self.tr("Cancel"), 0, max(total_structures, 1), self._parent)
-        progress_diag.setFixedSize(300, 100)
+        dialog_parent = QApplication.activeWindow() or self._parent
+        progress_diag = QProgressDialog("", self.tr("Cancel"), 0, max(total_structures, 1), dialog_parent)
+        progress_diag.setFixedSize(320, 106)
         progress_diag.setWindowTitle(self.tr("Building distributions"))
-        thread = BackgroundTask(self._parent, show_tip=False)
-        thread.progressSignal.connect(progress_diag.setValue)
-        thread.finished.connect(progress_diag.accept)
+        progress_diag.setMinimumDuration(150)
+
+        thread = BackgroundTask(dialog_parent, show_tip=False)
+        state = {"done": False, "last_step": -1}
+        stride = max(1, total_structures // 80)
+
+        def _on_progress(step: int) -> None:
+            if state["done"]:
+                return
+            if step == 0 or step >= total_structures or step - state["last_step"] >= stride:
+                state["last_step"] = step
+                progress_diag.setValue(min(step, max(total_structures, 1)))
+
+        def _on_finished() -> None:
+            state["done"] = True
+            progress_diag.accept()
+
+        thread.progressSignal.connect(_on_progress)
+        thread.finished.connect(_on_finished)
         progress_diag.canceled.connect(thread.stop_work)
-        thread.start_work(data.iter_distribution_analysis, request=request)
-        progress_diag.exec()
+
+        QTimer.singleShot(0, lambda: thread.start_work(data.iter_distribution_analysis, request=request))
+        if not state["done"]:
+            progress_diag.exec()
+        if thread.isRunning():
+            thread.wait(5000)
         if thread.outcome == "canceled":
             return {}
         if thread.outcome == "failed":
@@ -914,78 +1770,37 @@ class NepResultPlotWidget(QWidget):
         if not indices:
             MessageManager.send_info_message("No structures found in this bin.")
             return
+        clean = sorted({int(i) for i in indices if int(i) >= 0})
         mode = str(select_mode or "replace").strip().lower()
+        apply_result = getattr(self.canvas, "apply_selection_result", None)
         if mode == "add":
-            self.canvas.select_index(indices, False)
-            return
-        if mode == "intersect":
+            if callable(apply_result):
+                apply_result(clean, "add")
+            else:
+                self.canvas.select_index(clean, False)
+            target = clean
+        elif mode == "intersect":
             current = set(getattr(data, "select_index", set()))
-            target = sorted(current.intersection(int(i) for i in indices))
-            if current:
-                self.canvas.select_index(list(current), True)
-            if target:
-                self.canvas.select_index(target, False)
-            return
-
-        current = list(getattr(data, "select_index", set()))
-        if current:
-            self.canvas.select_index(current, True)
-        self.canvas.select_index(indices, False)
-
-    def show_distribution_inspector(self):
-        """Open the unified audit distribution explorer when available."""
-        if hasattr(self._parent, "open_training_set_distribution"):
-            self._parent.open_training_set_distribution()
-            return
-        data = self.canvas.nep_result_data
-        if data is None:
-            MessageManager.send_info_message("NEP data has not been loaded yet!")
-            return
-        dlg = self._distribution_inspector
-        need_recreate = True
-        if dlg is not None:
-            try:
-                need_recreate = getattr(dlg, "_data", None) is not data
-            except RuntimeError:
-                need_recreate = True
-
-        if need_recreate:
-            if dlg is not None:
-                try:
-                    dlg.close()
-                except Exception:
-                    pass
-            host_parent = self._parent if isinstance(self._parent, QWidget) else self
-            dlg = DistributionInspectorMessageBox(
-                parent=host_parent,
-                data=data,
-                run_analysis_callback=lambda req: self._run_distribution_analysis_task(data, req),
-                apply_selection_callback=lambda indices, mode: self._apply_distribution_selection(data, indices, mode),
-                canvas_type=str(Config.get("widget", "canvas_type", CanvasMode.PYQTGRAPH.value)),
-            )
-            dlg.setWindowModality(Qt.WindowModality.NonModal)
-            dlg.setModal(False)
-            dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
-            self._distribution_inspector = dlg
-            try:
-                host_parent.destroyed.connect(lambda *_: dlg.close())
-            except Exception:
-                pass
-
-            # Place inspector near the right side of the parent to avoid covering center plot.
-            try:
-                host = host_parent
-                if host is not None:
-                    geo = host.frameGeometry()
-                    x = geo.x() + max(20, geo.width() - dlg.width() - 24)
-                    y = geo.y() + 72
-                    dlg.move(x, y)
-            except Exception:
-                pass
-
-        dlg.show()
-        dlg.raise_()
-        dlg.activateWindow()
+            target = sorted(current.intersection(clean))
+            if callable(apply_result):
+                apply_result(target, "replace")
+            else:
+                if current:
+                    self.canvas.select_index(list(current), True)
+                if target:
+                    self.canvas.select_index(target, False)
+        else:
+            target = clean
+            if callable(apply_result):
+                apply_result(target, "replace")
+            else:
+                current = list(getattr(data, "select_index", set()))
+                if current:
+                    self.canvas.select_index(current, True)
+                if target:
+                    self.canvas.select_index(target, False)
+        if target:
+            self.structureIndexChanged.emit(target[0])
 
     def inverse_select(self):
         """Invert the current structure selection on the canvas."""
@@ -1013,20 +1828,63 @@ class NepResultPlotWidget(QWidget):
         dataset = self.canvas.get_axes_dataset(self.canvas.current_axes)
         if dataset is None or dataset.now_data.size == 0:
             return
-        x, y = dataset.x, dataset.y
-        visible = np.isfinite(x) & np.isfinite(y)
-        if not visible.any():
+        x_all, y_all = dataset.x, dataset.y
+        visible = np.isfinite(x_all) & np.isfinite(y_all)
+        if getattr(dataset, "is_group_isolated", False):
+            op_mask = getattr(dataset, "operational_mask", None)
+            if op_mask is not None:
+                op_arr = np.asarray(op_mask, dtype=bool)
+                sids = np.asarray(dataset.structure_index, dtype=np.int64).reshape(-1)
+                n_pts = min(visible.size, sids.size)
+                if op_arr.size > 0 and n_pts > 0:
+                    in_op = (sids[:n_pts] >= 0) & (sids[:n_pts] < op_arr.size)
+                    op_vis = np.zeros(n_pts, dtype=bool)
+                    op_vis[in_op] = op_arr[sids[:n_pts][in_op]]
+                    visible = visible[:n_pts] & op_vis
+                    x_all = x_all[:n_pts]
+                    y_all = y_all[:n_pts]
+        if not np.any(visible):
             return
-        x, y = x[visible], y[visible]
-        box = RangeSelectMessageBox(self._parent, "Select structures by range")
-        box.xMinSpin.setValue(float(np.min(x)))
-        box.xMaxSpin.setValue(float(np.max(x)))
-        box.yMinSpin.setValue(float(np.min(y)))
-        box.yMaxSpin.setValue(float(np.max(y)))
+        x, y = x_all[visible], y_all[visible]
+        raw_x_min, raw_x_max = float(np.min(x)), float(np.max(x))
+        raw_y_min, raw_y_max = float(np.min(y)), float(np.max(y))
+        scale = 1e6
+        init_x_min = math.floor(raw_x_min * scale) / scale
+        init_x_max = math.ceil(raw_x_max * scale) / scale
+        init_y_min = math.floor(raw_y_min * scale) / scale
+        init_y_max = math.ceil(raw_y_max * scale) / scale
+
+        if isinstance(dataset, PhaseSpacePlotDataset):
+            tip = self.tr("Select by range — X: {x_label} | Y: {y_label}").format(
+                x_label=dataset.x_label,
+                y_label=dataset.y_label,
+            )
+            if dataset.active_y_log:
+                tip += "\n" + self.tr(
+                    "Note: Y is log₁₀-transformed (e.g. -2 corresponds to 0.01 in original units)."
+                )
+            if dataset.is_group_isolated:
+                tip += "\n" + self.tr(
+                    "Scope: isolated group '{group}' only."
+                ).format(group=dataset.highlight_group_id)
+        else:
+            tip = self.tr("Select structures by range")
+
+        box = RangeSelectMessageBox(self._parent, tip)
+        box.xMinSpin.setValue(init_x_min)
+        box.xMaxSpin.setValue(init_x_max)
+        box.yMinSpin.setValue(init_y_min)
+        box.yMaxSpin.setValue(init_y_max)
+        disp_x_min = box.xMinSpin.value()
+        disp_x_max = box.xMaxSpin.value()
+        disp_y_min = box.yMinSpin.value()
+        disp_y_max = box.yMaxSpin.value()
         if not box.exec():
             return
-        x_min, x_max = box.xMinSpin.value(), box.xMaxSpin.value()
-        y_min, y_max = box.yMinSpin.value(), box.yMaxSpin.value()
+        x_min = raw_x_min if box.xMinSpin.value() == disp_x_min else box.xMinSpin.value()
+        x_max = raw_x_max if box.xMaxSpin.value() == disp_x_max else box.xMaxSpin.value()
+        y_min = raw_y_min if box.yMinSpin.value() == disp_y_min else box.yMinSpin.value()
+        y_max = raw_y_max if box.yMaxSpin.value() == disp_y_max else box.yMaxSpin.value()
         logic_and = box.logicCombo.currentText() == "AND"
         indices = data.select_structures_by_range(dataset, x_min, x_max, y_min, y_max, logic_and)
         if indices:
@@ -1191,81 +2049,325 @@ class NepResultPlotWidget(QWidget):
         """Return the total number of points rendered across all result plots."""
         return sum(cls._plot_point_count(item) for item in getattr(dataset, "datasets", []) or [])
 
-    @staticmethod
-    def _auto_vispy_threshold() -> int:
-        threshold = Config.getint("widget", AUTO_VISPY_THRESHOLD_OPTION, AUTO_VISPY_POINT_THRESHOLD)
-        if threshold is None or threshold <= 0:
-            return AUTO_VISPY_POINT_THRESHOLD
-        return threshold
-
-    def _confirm_large_dataset_vispy_switch(self, point_count: int) -> bool:
-        """Offer a one-time VisPy switch when PyQtGraph was explicitly selected."""
-        if Config.getboolean("widget", LARGE_DATASET_CANVAS_PROMPTED_OPTION, False):
-            return False
-        Config.set("widget", LARGE_DATASET_CANVAS_PROMPTED_OPTION, True)
-        parent = self._parent if isinstance(self._parent, QWidget) else self
-        box = MessageBox(
-            self.tr("Large plot detected"),
-            self.tr(
-                "This result contains {point_count:,} plotted points. "
-                "PyQtGraph may become less responsive at this size. Switch this result view to VisPy?"
-            ).format(point_count=point_count),
-            parent,
-        )
-        box.yesButton.setText(self.tr("Switch to VisPy"))
-        box.cancelButton.setText(self.tr("Keep PyQtGraph"))
-        box.setClosableOnMaskClicked(True)
-        return bool(box.exec())
-
-    def _show_auto_vispy_notice_once(self, point_count: int) -> None:
-        if Config.getboolean("widget", AUTO_VISPY_NOTICE_SHOWN_OPTION, False):
-            return
-        Config.set("widget", AUTO_VISPY_NOTICE_SHOWN_OPTION, True)
-        MessageManager.send_info_message(
-            self.tr(
-                "Large result ({point_count:,} plotted points): switched to VisPy to keep the plot responsive."
-            ).format(point_count=point_count)
-        )
-
-    def _desired_canvas_type_for_dataset(self, dataset) -> str:
-        """Resolve the active canvas backend for this dataset and user setting."""
-        configured = self._canvas_mode_value(Config.get("widget", "canvas_type", CanvasMode.AUTO))
-        if (
-            configured == CanvasMode.PYQTGRAPH.value
-            and getattr(self, "_large_dataset_vispy_override", None) is dataset
-            and not getattr(self, "_vispy_unavailable", False)
-        ):
-            return CanvasMode.VISPY.value
-        if configured == CanvasMode.VISPY.value and getattr(self, "_vispy_unavailable", False):
-            return CanvasMode.PYQTGRAPH.value
-        if configured != CanvasMode.AUTO.value:
-            return configured
-
-        if getattr(self, "_vispy_unavailable", False):
-            return CanvasMode.PYQTGRAPH.value
-
-        if self._total_plot_point_count(dataset) >= self._auto_vispy_threshold():
-            return CanvasMode.VISPY.value
-        return CanvasMode.PYQTGRAPH.value
-
     def apply_canvas_mode(self, canvas_type: object) -> bool:
-        """Apply a settings change immediately to the currently displayed result."""
-        self._large_dataset_vispy_override = None
-        configured = self._canvas_mode_value(canvas_type)
-        dataset = getattr(getattr(self, "canvas", None), "nep_result_data", None)
-        if dataset is None:
-            desired = CanvasMode.PYQTGRAPH.value if configured == CanvasMode.AUTO.value else configured
-            if getattr(self, "_canvas_type", None) == desired:
-                return False
-            return self.swith_canvas(desired)
+        """No-op retained for compatibility; result plots are unified on VisPy."""
+        del canvas_type
+        return False
 
-        desired = self._desired_canvas_type_for_dataset(dataset)
-        if getattr(self, "_canvas_type", None) == desired:
+    def _phase_space_source_signature(self, result_data) -> tuple:
+        raw_structures = getattr(getattr(result_data, "structure", None), "all_data", None)
+        struct_count = 0 if raw_structures is None else len(raw_structures)
+        versions = []
+        for attr in (
+            "_force_vector_dataset",
+            "_spin_force_vector_dataset",
+            "_mforce_vector_dataset",
+            "energy",
+            "force",
+            "virial",
+            "spin_force",
+            "mforce",
+        ):
+            ds = getattr(result_data, attr, None)
+            data_obj = getattr(ds, "data", None)
+            versions.append(
+                (
+                    id(ds),
+                    getattr(data_obj, "version", 0),
+                    int(getattr(ds, "_plot_coord_version", 0) or 0),
+                )
+            )
+        return (
+            id(result_data),
+            struct_count,
+            int(getattr(result_data, "_content_revision", 0) or 0),
+            str(getattr(result_data, "prediction_source", "") or ""),
+            str(getattr(result_data, "prediction_model_name", "") or ""),
+            tuple(versions),
+        )
+
+    def _compute_phase_space_off_plot_selected(self) -> tuple[int, int, int]:
+        """Return ``(total_selected, visible_in_phase_space, off_plot_selected)``."""
+        canvas = getattr(self, "canvas", None)
+        result_data = getattr(canvas, "nep_result_data", None) if canvas is not None else None
+        ds = getattr(self, "_phase_space_dataset", None)
+        if result_data is None or ds is None:
+            return 0, 0, 0
+        selected = {int(i) for i in getattr(result_data, "select_index", ()) or ()}
+        total = len(selected)
+        if total == 0:
+            return 0, 0, 0
+        op_mask = getattr(ds, "operational_mask", None)
+        if op_mask is None:
+            return total, total, 0
+        op_arr = np.asarray(op_mask, dtype=bool)
+        vis_ids = set(np.flatnonzero(op_arr).tolist())
+        vis = len(selected & vis_ids)
+        return total, vis, total - vis
+
+    def _refresh_phase_space_status(self) -> None:
+        """Push empty-state, log-zero, isolation, and off-plot selection cues to the control bar."""
+        bar = getattr(self, "phase_space_bar", None)
+        ds = getattr(self, "_phase_space_dataset", None)
+        if bar is None or ds is None or not hasattr(bar, "update_status"):
+            return
+        total_sel, vis_sel, off_sel = self._compute_phase_space_off_plot_selected()
+        isolated_label = ""
+        if ds.is_group_isolated:
+            entry = next(
+                (e for e in ds.legend_entries if e.group_id == ds.highlight_group_id),
+                None,
+            )
+            isolated_label = entry.label if entry is not None else ds.highlight_group_id
+        bar.update_status(
+            plottable_count=ds.plottable_count,
+            active_structure_count=ds.active_structure_count,
+            empty_reason=ds.empty_reason,
+            y_log_zero_count=ds.y_log_zero_count,
+            isolated_label=isolated_label,
+            total_selected=total_sel,
+            visible_selected=vis_sel,
+            off_plot_selected=off_sel,
+        )
+
+    def _sync_phase_space_dataset(
+        self,
+        *,
+        force_telemetry: bool = False,
+        preserve_view: bool = False,
+    ) -> None:
+        """Build or refresh the virtual phase-space dataset synced to the live ResultData."""
+        if getattr(self, "_phase_space_syncing", False):
+            return
+        bar = getattr(self, "phase_space_bar", None)
+        canvas = getattr(self, "canvas", None)
+        result_data = getattr(canvas, "nep_result_data", None) if canvas is not None else None
+        if bar is None or canvas is None or result_data is None or not hasattr(canvas, "set_phase_space_dataset"):
+            return
+        structures = getattr(getattr(result_data, "structure", None), "all_data", None)
+        if structures is None or len(structures) == 0:
+            self._phase_space_telemetry = None
+            self._phase_space_dataset = None
+            self._phase_space_telemetry_sig = None
+            self._phase_space_last_result_id = None
+            self._phase_space_temp_color = ""
+            self._phase_space_temp_axes = None
+            bar.hide()
+            canvas.set_phase_space_dataset(None)
+            return
+
+        self._phase_space_syncing = True
+        try:
+            dataset_changed = id(result_data) != getattr(self, "_phase_space_last_result_id", None)
+            if dataset_changed:
+                self._phase_space_last_result_id = id(result_data)
+                self._phase_space_highlight_group = ""
+                self._phase_space_temp_color = ""
+                self._phase_space_temp_axes = None
+
+            sig = self._phase_space_source_signature(result_data)
+            if force_telemetry or self._phase_space_telemetry is None or sig != self._phase_space_telemetry_sig:
+                self._phase_space_telemetry = PhaseSpaceTelemetry(result_data)
+                self._phase_space_telemetry_sig = sig
+                if (
+                    self._phase_space_dataset is None
+                    or self._phase_space_dataset.all_data.shape[0] != self._phase_space_telemetry.count
+                ):
+                    self._phase_space_dataset = PhaseSpacePlotDataset(self._phase_space_telemetry.count)
+
+            telemetry = self._phase_space_telemetry
+            ds = self._phase_space_dataset
+            prefs = self._phase_space_prefs
+
+            temp_axes = getattr(self, "_phase_space_temp_axes", None)
+            req_x = temp_axes[0] if temp_axes is not None else prefs.x_axis
+            req_y = temp_axes[1] if temp_axes is not None else prefs.y_axis
+            temp_color = getattr(self, "_phase_space_temp_color", "")
+            req_color = temp_color if temp_color else prefs.color_by
+
+            struct_data = getattr(getattr(result_data, "structure", None), "data", None)
+            struct_mask = getattr(struct_data, "mask_array", None)
+            active_mask = (
+                np.asarray(struct_mask, dtype=bool)
+                if struct_mask is not None and len(struct_mask) == telemetry.count
+                else None
+            )
+
+            ds.update_from_telemetry(
+                telemetry,
+                result_data,
+                x_key=req_x,
+                y_key=req_y,
+                color_key=req_color,
+                y_log=prefs.y_log,
+                clip_p99=prefs.clip_p99,
+                highlight_group_id=self._phase_space_highlight_group,
+            )
+            self._phase_space_highlight_group = ds.highlight_group_id
+            self.phase_space_bar.populate_options(
+                presets=telemetry.available_presets(active_mask),
+                axes=telemetry.available_axes(active_mask),
+                colors=telemetry.available_colors(active_mask),
+                x_key=ds.active_x_key,
+                y_key=ds.active_y_key,
+                color_key=ds.active_color_key,
+                y_log=ds.active_y_log,
+                clip_p99=ds.active_clip_p99,
+            )
+            self.phase_space_bar.update_legend(
+                entries=ds.legend_entries,
+                colorbar=ds.colorbar_info,
+                highlight_group_id=ds.highlight_group_id,
+            )
+            self._refresh_phase_space_status()
+            try:
+                canvas.set_phase_space_dataset(ds, preserve_view=preserve_view)
+            except TypeError:
+                canvas.set_phase_space_dataset(ds)
+        finally:
+            self._phase_space_syncing = False
+
+    def _on_phase_space_config_changed(self) -> None:
+        """Apply ONLY the user-edited phase-space field(s) so hidden fallback prefs are never clobbered."""
+        if self._phase_space_telemetry is None or self._phase_space_dataset is None:
+            return
+        bar = self.phase_space_bar
+        changed = str(getattr(bar, "last_changed_field", "all") or "all")
+        prefs = self._phase_space_prefs
+
+        new_x = prefs.x_axis
+        new_y = prefs.y_axis
+        new_color = prefs.color_by
+        new_y_log = prefs.y_log
+        new_p99 = prefs.clip_p99
+
+        if changed == "preset":
+            new_x = bar.current_x_key
+            new_y = bar.current_y_key
+            self._phase_space_temp_axes = None
+            y_spec = AXIS_SPEC_MAP.get(new_y)
+            if not (y_spec is not None and y_spec.allow_log):
+                new_y_log = False
+        elif changed == "x_axis":
+            new_x = bar.current_x_key
+            self._phase_space_temp_axes = None
+        elif changed == "y_axis":
+            new_y = bar.current_y_key
+            self._phase_space_temp_axes = None
+            y_spec = AXIS_SPEC_MAP.get(new_y)
+            if not (y_spec is not None and y_spec.allow_log):
+                new_y_log = False
+        elif changed == "color_by":
+            new_color = bar.current_color_key
+            self._phase_space_temp_color = ""
+            self._phase_space_highlight_group = ""
+        elif changed == "y_log":
+            new_y_log = bar.is_y_log
+        elif changed == "clip_p99":
+            new_p99 = bar.is_clip_p99
+        else:
+            new_x = bar.current_x_key
+            new_y = bar.current_y_key
+            new_color = bar.current_color_key
+            new_y_log = bar.is_y_log
+            new_p99 = bar.is_clip_p99
+            self._phase_space_temp_axes = None
+            self._phase_space_temp_color = ""
+            self._phase_space_highlight_group = ""
+
+        self._phase_space_prefs = PhaseSpacePrefs(
+            x_axis=new_x,
+            y_axis=new_y,
+            color_by=new_color,
+            y_log=new_y_log,
+            clip_p99=new_p99,
+        )
+        save_phase_space_prefs(self._phase_space_prefs)
+        preserve_view = changed in {"color_by", "clip_p99"}
+        self._sync_phase_space_dataset(force_telemetry=False, preserve_view=preserve_view)
+        self.refresh_stage_chrome()
+
+    def _on_phase_space_reset_axes(self) -> None:
+        """Fallback 1-click reset to V/atom vs Frame index when current X/Y have zero joint labels."""
+        if self._phase_space_telemetry is None or self._phase_space_dataset is None:
+            return
+        self._phase_space_temp_axes = None
+        prefs = self._phase_space_prefs
+        self._phase_space_prefs = PhaseSpacePrefs(
+            x_axis="volume_per_atom",
+            y_axis="frame_index",
+            color_by=prefs.color_by,
+            y_log=False,
+            clip_p99=prefs.clip_p99,
+        )
+        save_phase_space_prefs(self._phase_space_prefs)
+        self._sync_phase_space_dataset(force_telemetry=False, preserve_view=False)
+        self.refresh_stage_chrome()
+
+    def _on_phase_space_keep_visible_selection(self) -> None:
+        """Restrict the active selection to structures visible/operational on Phase Space."""
+        canvas = getattr(self, "canvas", None)
+        result_data = getattr(canvas, "nep_result_data", None) if canvas is not None else None
+        ds = getattr(self, "_phase_space_dataset", None)
+        if canvas is None or result_data is None or ds is None:
+            return
+        selected = {int(i) for i in getattr(result_data, "select_index", ()) or ()}
+        op_arr = np.asarray(ds.operational_mask, dtype=bool)
+        visible_ids = sorted(selected & set(np.flatnonzero(op_arr).tolist()))
+        apply_result = getattr(canvas, "apply_selection_result", None)
+        if callable(apply_result):
+            apply_result(visible_ids, "replace")
+        else:
+            if selected:
+                canvas.select_index(list(selected), True)
+            if visible_ids:
+                canvas.select_index(visible_ids, False)
+        self._refresh_phase_space_status()
+
+    def _on_phase_space_highlight_toggled(self, group_id: str) -> None:
+        """Isolate/spotlight one categorical group in the phase-space scatter plot (keeping zoom)."""
+        self._phase_space_highlight_group = str(group_id or "")
+        self._sync_phase_space_dataset(force_telemetry=False, preserve_view=True)
+        self.refresh_stage_chrome()
+
+    def _on_phase_space_group_select_requested(self, group_id: str) -> None:
+        """Select all frames belonging to a double-clicked legend group in ResultData."""
+        ds = self._phase_space_dataset
+        if ds is None or self.canvas is None:
+            return
+        entry = next((e for e in ds.legend_entries if e.group_id == group_id), None)
+        if entry is None or not entry.structure_indices:
+            return
+        self.canvas.select_index(list(entry.structure_indices), False)
+        self._refresh_phase_space_status()
+
+    def open_phase_space(
+        self,
+        *,
+        preset: str | None = None,
+        color_by: str | None = None,
+        highlight_group_id: str | None = None,
+    ) -> bool:
+        """Activate the interactive phase-space card without clobbering saved user preferences."""
+        if self.canvas is None or self.canvas.nep_result_data is None:
             return False
-        switched = self.swith_canvas(desired, dataset=dataset, preserve_state=True)
-        if switched and configured == CanvasMode.AUTO.value and self._canvas_type == CanvasMode.VISPY.value:
-            self._show_auto_vispy_notice_once(self._total_plot_point_count(dataset))
-        return switched
+        if preset:
+            spec = next((p for p in PHASE_SPACE_PRESETS if p.key == preset), None)
+            if spec is not None:
+                self._phase_space_temp_axes = (spec.x_key, spec.y_key)
+        if color_by:
+            self._phase_space_temp_color = str(color_by)
+        if highlight_group_id is not None:
+            self._phase_space_highlight_group = str(highlight_group_id or "")
+        self._sync_phase_space_dataset(force_telemetry=False)
+        if self._phase_space_dataset is None:
+            return False
+        activate = getattr(self.canvas, "activate_dataset_by_index", None)
+        activated = bool(activate(PHASE_SPACE_DATASET_INDEX)) if callable(activate) else False
+        if not activated and not bool(getattr(self.canvas, "is_phase_space_active", False)):
+            return False
+        self.refresh_stage_chrome()
+        return True
 
     def set_dataset(self, dataset):
         """Attach a NEP result dataset to the canvas and refresh the plots.
@@ -1275,29 +2377,28 @@ class NepResultPlotWidget(QWidget):
         dataset : Any
             Loaded NEP result container exposing descriptors and structures.
         """
-        configured = self._canvas_mode_value(Config.get("widget", "canvas_type", CanvasMode.AUTO))
-        point_count = self._total_plot_point_count(dataset)
-        desired_canvas_type = self._desired_canvas_type_for_dataset(dataset)
-        if (
-            configured == CanvasMode.PYQTGRAPH.value
-            and desired_canvas_type == CanvasMode.PYQTGRAPH.value
-            and not getattr(self, "_vispy_unavailable", False)
-            and point_count >= self._auto_vispy_threshold()
-            and self._confirm_large_dataset_vispy_switch(point_count)
-        ):
-            self._large_dataset_vispy_override = dataset
-            desired_canvas_type = CanvasMode.VISPY.value
-
-        if getattr(self, "_canvas_type", None) != desired_canvas_type:
-            switched = self.swith_canvas(desired_canvas_type, dataset=dataset, preserve_state=True)
-            if switched:
-                if configured == CanvasMode.AUTO.value and self._canvas_type == CanvasMode.VISPY.value:
-                    self._show_auto_vispy_notice_once(point_count)
-                return
-
+        self._enable_external_chrome(self.canvas)
+        self.canvas.set_nep_result_data(dataset)
+        if hasattr(self.canvas, "_phase_space_sync_hook"):
+            self.canvas._phase_space_sync_hook = self._sync_phase_space_dataset
         if self.last_figure_num != len(dataset.datasets):
-            self.canvas.init_axes(len(dataset.datasets))
+            # A bound VisPy canvas rebuilds its axes after matching the old property order.
+            axes_list = getattr(self.canvas, "axes_list", None)
+            if axes_list is None or len(axes_list) != len(dataset.datasets):
+                self.canvas.init_axes(len(dataset.datasets))
             self.last_figure_num = len(dataset.datasets)
 
-        self.canvas.set_nep_result_data(dataset)
+        self._sync_phase_space_dataset(force_telemetry=True)
         self.canvas.plot_nep_result()
+        # Auto-open Phase Space when all standard parity plots are empty (e.g., reference-only .xyz)
+        ps_ds = getattr(self, "_phase_space_dataset", None)
+        if (
+            self._total_plot_point_count(dataset) == 0
+            and ps_ds is not None
+            and ps_ds.plottable_count > 0
+            and not bool(getattr(self.canvas, "is_phase_space_active", False))
+        ):
+            activate = getattr(self.canvas, "activate_dataset_by_index", None)
+            if callable(activate):
+                activate(PHASE_SPACE_DATASET_INDEX)
+        self.refresh_stage_chrome()

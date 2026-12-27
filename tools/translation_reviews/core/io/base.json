@@ -376,6 +376,14 @@
       "rendered": "atomic.element 必须与带引号的元素符号比较，例如 'Fe'。",
       "review": "technical",
       "reason": "中文说明已完整；any/all、atomic.element、==、!= 和 Fe 是筛选表达式语法、字段名或元素符号，须保持原样。已验证实际错误的中英文切换。"
+    },
+    {
+      "path": "src/NepTrainKit/core/io/base.py",
+      "source": "Failed to initialize custom calculator (⟦value⟧): ⟦value⟧",
+      "context": null,
+      "rendered": "Failed to initialize custom calculator (⟦value⟧): ⟦value⟧",
+      "review": "diagnostic",
+      "reason": "自定义 calculator_factory 初始化失败的接口契约诊断，仅在使用编程接口传入自定义工厂时触发，保留英文原文以便与异常堆栈和日志对齐。"
     }
   ]
 }

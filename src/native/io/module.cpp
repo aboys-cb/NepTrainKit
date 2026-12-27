@@ -8,6 +8,7 @@
 #include <Python.h>
 
 #include <string>
+#include <string_view>
 #include <vector>
 #include <unordered_map>
 #include <cctype>
@@ -27,9 +28,7 @@
 #include "fast_float.h"
 #define NEPKIT_HAVE_FAST_FLOAT 1
 
-#ifdef _OPENMP
-#include <omp.h>
-#endif
+#include "neptrainkit/native/parallel.hpp"
 
 namespace py = pybind11;
 
@@ -211,11 +210,11 @@ struct AddValue {
     AddType type{AddType::STRING};
     std::string s;
     double d{0.0};
-    std::vector<float> vf;
+    std::vector<double> vf;
 };
 
 static bool normalise_pbc_and_validate_cell(
-    const std::vector<float>& lattice,
+    const std::vector<double>& lattice,
     std::unordered_map<std::string, AddValue>& additional,
     std::string& error
 ) {
@@ -261,7 +260,7 @@ static bool normalise_pbc_and_validate_cell(
 
     constexpr double tolerance = 1.0e-12;
     auto component = [&](int row, int column) {
-        return static_cast<double>(lattice[static_cast<size_t>(row * 3 + column)]);
+        return lattice[static_cast<size_t>(row * 3 + column)];
     };
     for (int row : periodic) {
         const double norm2 =
@@ -297,7 +296,7 @@ static bool normalise_pbc_and_validate_cell(
 }
 
 static void parse_header_line(const char* b, const char* e,
-                              std::vector<float>& lattice_out,
+                              std::vector<double>& lattice_out,
                               std::vector<PropDesc>& props_out,
                               std::unordered_map<std::string, AddValue>& add_out) {
     // header format: key=value tokens separated by spaces
@@ -334,7 +333,7 @@ static void parse_header_line(const char* b, const char* e,
         }
         if (!key.empty()) {
             if (key == "Lattice" || key == "lattice" || key == "LATTICE") {
-                // value: 9 floats separated by spaces
+                // value: 9 doubles separated by spaces
                 lattice_out.clear();
                 lattice_out.reserve(9);
                 const char* vp = value.data();
@@ -342,7 +341,7 @@ static void parse_header_line(const char* b, const char* e,
                 while (vp < ve) {
                     vp = skip_ws(vp, ve);
                     if (vp >= ve) break;
-                    lattice_out.push_back(static_cast<float>(parse_double(vp, ve)));
+                    lattice_out.push_back(parse_double(vp, ve));
                 }
                 // ensure 9
                 if (lattice_out.size() != 9) {
@@ -379,7 +378,7 @@ static void parse_header_line(const char* b, const char* e,
                     while (vp < ve) {
                         vp = skip_ws(vp, ve);
                         if (vp >= ve) break;
-                        v.vf.push_back(static_cast<float>(parse_double(vp, ve)));
+                        v.vf.push_back(parse_double(vp, ve));
                     }
                     const std::string norm = (key[0]=='s'||key[0]=='S')?"stress":"virial";
                     add_out[norm] = std::move(v);
@@ -403,7 +402,10 @@ static std::vector<FrameIndex> index_frames(const char* buf, size_t nbytes) {
         // line 1: num atoms
         const char* l1 = p;
         const char* e1 = find_eol(l1, end);
-        if (l1 == e1) { if (e1 < end) { p = e1 + 1; continue; } else break; }
+        if (skip_ws(l1, e1) == e1) {
+            p = e1 < end ? e1 + 1 : end;
+            continue;
+        }
         int num = 0; const char* after = nullptr;
         if (!parse_int(l1, e1, num, &after) || skip_ws(after, e1) != e1 || num < 0) {
             throw std::runtime_error(
@@ -441,22 +443,55 @@ static std::vector<FrameIndex> index_frames(const char* buf, size_t nbytes) {
 
 // Thread count for parallel per-frame parsing.
 static int compute_threads(int max_workers) {
-    int nthreads = 1;
-#ifdef _OPENMP
-    // base on available hardware threads
-    nthreads = omp_get_max_threads();
+    int nthreads = neptrainkit::native::default_worker_count();
     if (max_workers > 0) nthreads = std::min(nthreads, max_workers);
     // optional env override
     if (const char* env = std::getenv("NEPKIT_FASTXYZ_THREADS")) {
         int v = std::atoi(env);
         if (v > 0) nthreads = std::min(nthreads, v);
     }
-#else
-    (void)max_workers;
-#endif
     if (nthreads < 1) nthreads = 1;
     return nthreads;
 }
+
+// Per-frame species interner: looks up tokens by std::string_view and
+// allocates a std::string only when an unseen element symbol is encountered.
+struct FrameSpeciesTable {
+    static constexpr size_t kLinearLimit = 16;
+    std::vector<std::string> type_map;
+    std::unordered_map<size_t, std::vector<int32_t>> index_buckets;
+
+    int32_t intern(std::string_view token) {
+        if (type_map.size() <= kLinearLimit) {
+            for (size_t idx = 0; idx < type_map.size(); ++idx) {
+                if (std::string_view(type_map[idx]) == token) {
+                    return static_cast<int32_t>(idx);
+                }
+            }
+            const int32_t id = static_cast<int32_t>(type_map.size());
+            type_map.emplace_back(token.data(), token.size());
+            if (type_map.size() > kLinearLimit) {
+                index_buckets.reserve(type_map.size() * 2);
+                for (size_t idx = 0; idx < type_map.size(); ++idx) {
+                    const size_t h = std::hash<std::string_view>{}(type_map[idx]);
+                    index_buckets[h].push_back(static_cast<int32_t>(idx));
+                }
+            }
+            return id;
+        }
+        const size_t h = std::hash<std::string_view>{}(token);
+        auto& bucket = index_buckets[h];
+        for (const int32_t id : bucket) {
+            if (std::string_view(type_map[static_cast<size_t>(id)]) == token) {
+                return id;
+            }
+        }
+        const int32_t id = static_cast<int32_t>(type_map.size());
+        type_map.emplace_back(token.data(), token.size());
+        bucket.push_back(id);
+        return id;
+    }
+};
 
 // Parse frames into Python-friendly dicts
 static bool _env_debug_on() {
@@ -468,18 +503,25 @@ static bool _env_debug_on() {
 
 // Species mode selection (string vs id). Define before use in parse_all_impl.
 enum class SpeciesMode { STR, ID, Z_UNSUPPORTED };
-static SpeciesMode _species_mode() {
-    const char* s = std::getenv("NEPKIT_FASTXYZ_SPECIES_MODE");
-    if (!s) return SpeciesMode::STR;
-    std::string v(s);
-    std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c){ return std::tolower(c); });
+static SpeciesMode _parse_species_mode(std::string v) {
+    std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c){ return static_cast<char>(std::tolower(c)); });
     if (v == "str" || v.empty()) return SpeciesMode::STR;
     if (v == "id") return SpeciesMode::ID;
     if (v == "z") return SpeciesMode::Z_UNSUPPORTED; // fallback warning later
     return SpeciesMode::STR;
 }
 
-static py::list parse_all_impl(py::buffer bbuf, int max_workers) {
+static SpeciesMode _species_mode(const std::string& explicit_mode = "") {
+    if (!explicit_mode.empty()) {
+        return _parse_species_mode(explicit_mode);
+    }
+    const char* s = std::getenv("NEPKIT_FASTXYZ_SPECIES_MODE");
+    if (!s) return SpeciesMode::STR;
+    return _parse_species_mode(std::string(s));
+}
+
+template <typename Real>
+static py::list parse_all_impl(py::buffer bbuf, int max_workers, const std::string& species_mode = "") {
     py::buffer_info info = bbuf.request();
     if (info.ndim != 1 || info.itemsize != 1) {
         throw std::runtime_error("buffer must be 1D bytes");
@@ -522,19 +564,44 @@ static py::list parse_all_impl(py::buffer bbuf, int max_workers) {
         std::fflush(stderr);
     }
 
+    SpeciesMode s_mode = _species_mode(species_mode);
+    static bool warned_z = false;
+    if (s_mode == SpeciesMode::Z_UNSUPPORTED) {
+        if (!warned_z) {
+            std::fprintf(stderr, "[fastxyz] species mode 'z' not implemented; falling back to 'id'\n");
+            warned_z = true;
+        }
+        s_mode = SpeciesMode::ID;
+    }
+
     struct Parsed {
-        std::vector<float> lattice; // 9
+        std::vector<double> lattice; // 9
         std::vector<PropDesc> props;
         std::unordered_map<std::string, AddValue> add;
         // numeric buffers (zero-copy into NumPy via capsule)
-        std::unordered_map<std::string, std::unique_ptr<float[]>> rbuf;
+        std::unordered_map<std::string, std::unique_ptr<Real[]>> rbuf;
         std::unordered_map<std::string, std::unique_ptr<int32_t[]>> ibuf;
         std::unordered_map<std::string, std::unique_ptr<uint8_t[]>> lbuf;
         std::unordered_map<std::string, size_t> totals;
         // string properties stored as tokens, converted later
         std::unordered_map<std::string, std::vector<std::string>> sprops;
+        // interned species IDs built directly during SpeciesMode::ID parsing
+        bool has_species_id{false};
+        std::unique_ptr<int32_t[]> species_ids;
+        size_t species_id_count{0};
+        std::vector<std::string> species_type_map;
         int num_atoms{0};
         std::string error;
+    };
+
+    struct ColTarget {
+        char dtype{'S'};
+        int count{1};
+        bool is_species_id{false};
+        Real* rptr{nullptr};
+        int32_t* iptr{nullptr};
+        uint8_t* lptr{nullptr};
+        std::vector<std::string>* svec{nullptr};
     };
 
     std::vector<Parsed> parsed(frames.size());
@@ -546,175 +613,231 @@ static py::list parse_all_impl(py::buffer bbuf, int max_workers) {
     // First, parse all frames in parallel into plain C++ storage
     auto t_par0 = clock::now();
     {
-    ScopedReleaseIfHeld _nogil;
+        ScopedReleaseIfHeld _nogil;
+        const int effective_threads =
+            (frames.size() <= 1 || (nbytes < 16384 && frames.size() < 16)) ? 1 : nthreads;
+        const size_t chunk_size = neptrainkit::native::adaptive_dynamic_chunk_size(
+            frames.size(), effective_threads, 32
+        );
 
-#ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic) num_threads(nthreads)
-#endif
-        for (ptrdiff_t i = 0; i < static_cast<ptrdiff_t>(frames.size()); ++i) {
-        const FrameIndex& fi = frames[static_cast<size_t>(i)];
-        Parsed p;
-        // Validate offsets to avoid invalid memory access on malformed files
-        if (!(fi.off_header <= fi.off_data && fi.off_data <= fi.end)) {
-            if (dbg) {
-                std::fprintf(stderr, "[fastxyz] frame %lld invalid offsets: header=%zu data=%zu end=%zu\n",
-                             (long long)i, (size_t)fi.off_header, (size_t)fi.off_data, (size_t)fi.end);
-                std::fflush(stderr);
-            }
-            p.error = "invalid frame offsets";
-            parsed[static_cast<size_t>(i)] = std::move(p);
-            continue;
-        }
-        p.num_atoms = std::max(0, fi.num_atoms);
-        if (fi.num_atoms < 0) {
-            p.error = "atom count must be non-negative";
-        }
+        neptrainkit::native::parallel_for_dynamic_chunks(
+            frames.size(),
+            effective_threads,
+            chunk_size,
+            [&](size_t begin, size_t end) {
+                for (size_t i = begin; i < end; ++i) {
+                    const FrameIndex& fi = frames[i];
+                    Parsed p;
+                    // Validate offsets to avoid invalid memory access on malformed files
+                    if (!(fi.off_header <= fi.off_data && fi.off_data <= fi.end)) {
+                        if (dbg) {
+                            std::fprintf(stderr, "[fastxyz] frame %zu invalid offsets: header=%zu data=%zu end=%zu\n",
+                                         i, fi.off_header, fi.off_data, fi.end);
+                            std::fflush(stderr);
+                        }
+                        p.error = "invalid frame offsets";
+                        parsed[i] = std::move(p);
+                        continue;
+                    }
+                    p.num_atoms = std::max(0, fi.num_atoms);
+                    if (fi.num_atoms < 0) {
+                        p.error = "atom count must be non-negative";
+                    }
 
-        const char* h0 = base + fi.off_header;
-        const char* h1 = (fi.off_data > fi.off_header) ? base + fi.off_data - 1 : base + fi.off_header;
-        if (h1 > h0 && *(h1-1) == '\r') --h1; // trim CR
-        if (dbg) {
-            std::fprintf(stderr, "[fastxyz] frame %lld header parse: num_atoms=%d header_len=%lld\n",
-                         (long long)i, p.num_atoms, (long long)(h1 - h0));
-            std::fflush(stderr);
-        }
-        parse_header_line(h0, h1, p.lattice, p.props, p.add);
+                    const char* h0 = base + fi.off_header;
+                    const char* h1 = (fi.off_data > fi.off_header) ? base + fi.off_data - 1 : base + fi.off_header;
+                    if (h1 > h0 && *(h1 - 1) == '\r') --h1; // trim CR
+                    if (dbg) {
+                        std::fprintf(stderr, "[fastxyz] frame %zu header parse: num_atoms=%d header_len=%lld\n",
+                                     i, p.num_atoms, static_cast<long long>(h1 - h0));
+                        std::fflush(stderr);
+                    }
+                    parse_header_line(h0, h1, p.lattice, p.props, p.add);
 
-        if (p.lattice.size() != 9) {
-            p.error = "Lattice must contain exactly nine finite values";
-        } else {
-            for (float value : p.lattice) {
-                if (!std::isfinite(value)) {
-                    p.error = "Lattice must contain exactly nine finite values";
-                    break;
+                    if (p.lattice.size() != 9) {
+                        p.error = "Lattice must contain exactly nine finite values";
+                    } else {
+                        for (double value : p.lattice) {
+                            if (!std::isfinite(value)) {
+                                p.error = "Lattice must contain exactly nine finite values";
+                                break;
+                            }
+                        }
+                    }
+                    if (p.props.empty()) {
+                        p.error = "Properties is required";
+                    }
+                    bool has_species = false;
+                    bool has_pos = false;
+                    std::unordered_map<std::string, bool> property_names;
+                    for (const auto& desc : p.props) {
+                        if (desc.name.empty() || property_names.count(desc.name) != 0) {
+                            p.error = "property names must be non-empty and unique";
+                            break;
+                        }
+                        property_names[desc.name] = true;
+                        if (
+                            desc.count <= 0
+                            || (desc.dtype != 'S' && desc.dtype != 'R' && desc.dtype != 'I' && desc.dtype != 'L')
+                        ) {
+                            p.error = "Properties contains an invalid type or column count";
+                            break;
+                        }
+                        if (desc.name == "species") {
+                            has_species = desc.dtype == 'S' && desc.count == 1;
+                        } else if (desc.name == "pos") {
+                            has_pos = desc.dtype == 'R' && desc.count == 3;
+                        }
+                    }
+                    if (!has_species || !has_pos) {
+                        p.error = "Properties must include species:S:1 and pos:R:3";
+                    }
+                    if (p.error.empty()) {
+                        normalise_pbc_and_validate_cell(p.lattice, p.add, p.error);
+                    }
+                    if (dbg) {
+                        std::fprintf(stderr, "[fastxyz] frame %zu props=%zu\n", i, p.props.size());
+                        std::fflush(stderr);
+                    }
+
+                    if (!p.error.empty()) {
+                        parsed[i] = std::move(p);
+                        continue;
+                    }
+
+                    // Allocate arrays and resolve direct per-column pointers once per frame.
+                    std::vector<ColTarget> cols;
+                    cols.reserve(p.props.size());
+                    FrameSpeciesTable species_table;
+                    species_table.type_map.reserve(8);
+                    for (const auto& d : p.props) {
+                        size_t total = (p.num_atoms > 0 && d.count > 0)
+                                       ? (static_cast<size_t>(p.num_atoms) * static_cast<size_t>(d.count))
+                                       : 0u;
+                        ColTarget col;
+                        col.dtype = d.dtype;
+                        col.count = d.count;
+                        if (s_mode == SpeciesMode::ID && d.name == "species" && d.dtype == 'S' && d.count == 1) {
+                            p.has_species_id = true;
+                            p.species_id_count = total;
+                            p.species_ids = std::unique_ptr<int32_t[]>(new int32_t[total]());
+                            col.is_species_id = true;
+                            col.iptr = p.species_ids.get();
+                        } else {
+                            p.totals[d.name] = total;
+                            switch (d.dtype) {
+                                case 'R': {
+                                    auto ptr = std::unique_ptr<Real[]>(new Real[total]());
+                                    col.rptr = ptr.get();
+                                    p.rbuf[d.name] = std::move(ptr);
+                                    break;
+                                }
+                                case 'I': {
+                                    auto ptr = std::unique_ptr<int32_t[]>(new int32_t[total]());
+                                    col.iptr = ptr.get();
+                                    p.ibuf[d.name] = std::move(ptr);
+                                    break;
+                                }
+                                case 'L': {
+                                    auto ptr = std::unique_ptr<uint8_t[]>(new uint8_t[total]());
+                                    col.lptr = ptr.get();
+                                    p.lbuf[d.name] = std::move(ptr);
+                                    break;
+                                }
+                                case 'S': default: {
+                                    auto& vec = p.sprops[d.name];
+                                    vec.assign(total, std::string());
+                                    col.svec = &vec;
+                                    break;
+                                }
+                            }
+                        }
+                        cols.push_back(col);
+                        if (dbg) {
+                            std::fprintf(stderr, "[fastxyz] frame %zu alloc prop name=%s type=%c count=%d total=%zu\n",
+                                         i, d.name.c_str(), d.dtype, d.count, total);
+                            std::fflush(stderr);
+                        }
+                    }
+
+                    // parse atom lines
+                    const char* d = base + fi.off_data;
+                    const char* dend = base + fi.end;
+                    int actual_rows = 0;
+                    for (; actual_rows < p.num_atoms && d < dend && p.error.empty(); ++actual_rows) {
+                        const char* l0 = d;
+                        const char* le = find_eol(l0, dend);
+                        const char* q = l0;
+                        bool row_ok = true;
+                        // For speed, scan tokens sequentially across properties
+                        for (const auto& col : cols) {
+                            const size_t row_base =
+                                static_cast<size_t>(actual_rows) * static_cast<size_t>(col.count);
+                            for (int k = 0; k < col.count; ++k) {
+                                q = skip_ws(q, le);
+                                if (q >= le) {
+                                    row_ok = false;
+                                    p.error = "atom row has fewer columns than declared by Properties";
+                                    break;
+                                }
+                                const size_t idx = row_base + static_cast<size_t>(k);
+                                if (col.dtype == 'R') {
+                                    double v = 0.0;
+                                    if (!parse_double_token(q, le, v)) {
+                                        row_ok = false;
+                                        p.error = "atom row contains an invalid floating-point value";
+                                        break;
+                                    }
+                                    col.rptr[idx] = static_cast<Real>(v);
+                                } else if (col.dtype == 'I') {
+                                    int v = 0;
+                                    if (!parse_int_token(q, le, v)) {
+                                        row_ok = false;
+                                        p.error = "atom row contains an invalid integer value";
+                                        break;
+                                    }
+                                    col.iptr[idx] = v;
+                                } else if (col.dtype == 'L') {
+                                    uint8_t v = 0;
+                                    if (!parse_bool_token(q, le, v)) {
+                                        row_ok = false;
+                                        p.error = "atom row contains an invalid logical value";
+                                        break;
+                                    }
+                                    col.lptr[idx] = v;
+                                } else if (col.is_species_id) {
+                                    const char* t0 = q;
+                                    while (q < le && !std::isspace(static_cast<unsigned char>(*q))) ++q;
+                                    col.iptr[idx] = species_table.intern(
+                                        std::string_view(t0, static_cast<size_t>(q - t0))
+                                    );
+                                } else { // 'S'
+                                    const char* t0 = q;
+                                    while (q < le && !std::isspace(static_cast<unsigned char>(*q))) ++q;
+                                    (*col.svec)[idx].assign(t0, static_cast<size_t>(q - t0));
+                                }
+                            }
+                            if (!row_ok) break;
+                        }
+                        if (!row_ok) break;
+                        q = skip_ws(q, le);
+                        if (q != le) {
+                            p.error = "atom row has more columns than declared by Properties";
+                            break;
+                        }
+                        d = (le < dend ? le + 1 : le);
+                    }
+                    if (p.error.empty() && actual_rows < p.num_atoms) {
+                        p.error = "frame ended before all declared atom rows were read";
+                    }
+                    if (p.has_species_id) {
+                        p.species_type_map = std::move(species_table.type_map);
+                    }
+
+                    parsed[i] = std::move(p);
                 }
             }
-        }
-        if (p.props.empty()) {
-            p.error = "Properties is required";
-        }
-        bool has_species = false;
-        bool has_pos = false;
-        std::unordered_map<std::string, bool> property_names;
-        for (const auto& desc : p.props) {
-            if (desc.name.empty() || property_names.count(desc.name) != 0) {
-                p.error = "property names must be non-empty and unique";
-                break;
-            }
-            property_names[desc.name] = true;
-            if (
-                desc.count <= 0
-                || (desc.dtype != 'S' && desc.dtype != 'R' && desc.dtype != 'I' && desc.dtype != 'L')
-            ) {
-                p.error = "Properties contains an invalid type or column count";
-                break;
-            }
-            if (desc.name == "species") {
-                has_species = desc.dtype == 'S' && desc.count == 1;
-            } else if (desc.name == "pos") {
-                has_pos = desc.dtype == 'R' && desc.count == 3;
-            }
-        }
-        if (!has_species || !has_pos) {
-            p.error = "Properties must include species:S:1 and pos:R:3";
-        }
-        if (p.error.empty()) {
-            normalise_pbc_and_validate_cell(p.lattice, p.add, p.error);
-        }
-        if (dbg) {
-            std::fprintf(stderr, "[fastxyz] frame %lld props=%zu\n", (long long)i, p.props.size());
-            std::fflush(stderr);
-        }
-
-        // allocate arrays
-        for (const auto& d : p.props) {
-            size_t total = (p.num_atoms > 0 && d.count > 0)
-                           ? (static_cast<size_t>(p.num_atoms) * static_cast<size_t>(d.count))
-                           : 0u;
-            p.totals[d.name] = total;
-            switch (d.dtype) {
-                case 'R': p.rbuf[d.name] = std::unique_ptr<float[]>(new float[total]()); break;
-                case 'I': p.ibuf[d.name] = std::unique_ptr<int32_t[]>(new int32_t[total]()); break;
-                case 'L': p.lbuf[d.name] = std::unique_ptr<uint8_t[]>(new uint8_t[total]()); break;
-                case 'S': default: p.sprops[d.name].assign(total, std::string()); break;
-            }
-            if (dbg) {
-                std::fprintf(stderr, "[fastxyz] frame %lld alloc prop name=%s type=%c count=%d total=%zu\n",
-                             (long long)i, d.name.c_str(), d.dtype, d.count, total);
-                std::fflush(stderr);
-            }
-        }
-
-        // parse atom lines
-        const char* d = base + fi.off_data;
-        const char* dend = base + fi.end;
-        int actual_rows = 0;
-        for (; actual_rows < p.num_atoms && d < dend && p.error.empty(); ++actual_rows) {
-            const char* l0 = d;
-            const char* le = find_eol(l0, dend);
-            const char* q = l0;
-            bool row_ok = true;
-            // For speed, scan tokens sequentially across properties
-            for (const auto& desc : p.props) {
-                for (int k = 0; k < desc.count; ++k) {
-                    q = skip_ws(q, le);
-                    if (q >= le) {
-                        row_ok = false;
-                        p.error = "atom row has fewer columns than declared by Properties";
-                        break;
-                    }
-                    if (desc.dtype == 'R') {
-                        double v = 0.0;
-                        if (!parse_double_token(q, le, v)) {
-                            row_ok = false;
-                            p.error = "atom row contains an invalid floating-point value";
-                            break;
-                        }
-                        size_t idx = static_cast<size_t>(actual_rows) * static_cast<size_t>(desc.count) + static_cast<size_t>(k);
-                        p.rbuf[desc.name][idx] = static_cast<float>(v);
-                    } else if (desc.dtype == 'I') {
-                        int v = 0;
-                        if (!parse_int_token(q, le, v)) {
-                            row_ok = false;
-                            p.error = "atom row contains an invalid integer value";
-                            break;
-                        }
-                        size_t idx = static_cast<size_t>(actual_rows) * static_cast<size_t>(desc.count) + static_cast<size_t>(k);
-                        p.ibuf[desc.name][idx] = v;
-                    } else if (desc.dtype == 'L') {
-                        uint8_t v = 0;
-                        if (!parse_bool_token(q, le, v)) {
-                            row_ok = false;
-                            p.error = "atom row contains an invalid logical value";
-                            break;
-                        }
-                        size_t idx = static_cast<size_t>(actual_rows) * static_cast<size_t>(desc.count) + static_cast<size_t>(k);
-                        p.lbuf[desc.name][idx] = v;
-                    } else { // 'S'
-                        // string token
-                        const char* t0 = q;
-                        while (q < le && !std::isspace(static_cast<unsigned char>(*q))) ++q;
-                        std::string tok(t0, q);
-                        size_t idx = static_cast<size_t>(actual_rows) * static_cast<size_t>(desc.count) + static_cast<size_t>(k);
-                        p.sprops[desc.name][idx] = std::move(tok);
-                    }
-                }
-                if (!row_ok) break;
-            }
-            if (!row_ok) break;
-            q = skip_ws(q, le);
-            if (q != le) {
-                p.error = "atom row has more columns than declared by Properties";
-                break;
-            }
-            d = (le < dend ? le + 1 : le);
-        }
-        if (p.error.empty() && actual_rows < p.num_atoms) {
-            p.error = "frame ended before all declared atom rows were read";
-        }
-
-            parsed[static_cast<size_t>(i)] = std::move(p);
-        }
+        );
     }
 
     auto t_par1 = clock::now();
@@ -738,13 +861,6 @@ static py::list parse_all_impl(py::buffer bbuf, int max_workers) {
     // Intern cache local to this call to avoid lifetime/threading issues
     std::unordered_map<std::string, py::object> s_intern_cache;
     s_intern_cache.reserve(256);
-    SpeciesMode s_mode = _species_mode();
-    static bool warned_z = false;
-    if (s_mode == SpeciesMode::Z_UNSUPPORTED && !warned_z) {
-        std::fprintf(stderr, "[fastxyz] species mode 'z' not implemented; falling back to 'id'\n");
-        warned_z = true;
-        s_mode = SpeciesMode::ID;
-    }
 
     for (size_t fi = 0; fi < parsed.size(); ++fi) {
         auto& p = parsed[fi];
@@ -753,13 +869,13 @@ static py::list parse_all_impl(py::buffer bbuf, int max_workers) {
             std::fflush(stderr);
         }
         py::dict frame;
-        // lattice (list of 9 floats or empty)
+        // lattice (9 doubles or empty)
         if (!p.lattice.empty()) {
-            py::array_t<float> arr(p.lattice.size());
-            std::memcpy(arr.mutable_data(), p.lattice.data(), p.lattice.size()*sizeof(float));
+            py::array_t<double> arr(p.lattice.size());
+            std::memcpy(arr.mutable_data(), p.lattice.data(), p.lattice.size() * sizeof(double));
             frame["lattice"] = std::move(arr);
         } else {
-            frame["lattice"] = py::array_t<float>(0);
+            frame["lattice"] = py::array_t<double>(0);
         }
         // properties (list of dicts)
         py::list props;
@@ -784,12 +900,12 @@ static py::list parse_all_impl(py::buffer bbuf, int max_workers) {
 
         // atomic_properties
         py::dict ap;
-    for (auto& kv : p.rbuf) {
+        for (auto& kv : p.rbuf) {
             const std::string& name = kv.first;
-            float* raw = kv.second.release();
+            Real* raw = kv.second.release();
             size_t total = p.totals[name];
-            py::capsule c(raw, [](void* p){ delete[] static_cast<float*>(p); });
-            py::array_t<float> arr({ (py::ssize_t) total }, raw, c);
+            py::capsule c(raw, [](void* p){ delete[] static_cast<Real*>(p); });
+            py::array_t<Real> arr(static_cast<py::ssize_t>(total), raw, c);
             // reshape if count > 1
             int count = 1;
             for (auto& d : p.props) if (d.name == name) { count = d.count; break; }
@@ -809,7 +925,7 @@ static py::list parse_all_impl(py::buffer bbuf, int max_workers) {
             int32_t* raw = kv.second.release();
             size_t total = p.totals[name];
             py::capsule c(raw, [](void* p){ delete[] static_cast<int32_t*>(p); });
-            py::array_t<int32_t> arr({ (py::ssize_t) total }, raw, c);
+            py::array_t<int32_t> arr(static_cast<py::ssize_t>(total), raw, c);
             int count = 1;
             for (auto& d : p.props) if (d.name == name) { count = d.count; break; }
             if (count > 1) {
@@ -828,7 +944,7 @@ static py::list parse_all_impl(py::buffer bbuf, int max_workers) {
             uint8_t* raw = kv.second.release();
             size_t total = p.totals[name];
             py::capsule c(raw, [](void* p){ delete[] static_cast<uint8_t*>(p); });
-            py::array_t<uint8_t> arr({ (py::ssize_t) total }, raw, c);
+            py::array_t<uint8_t> arr(static_cast<py::ssize_t>(total), raw, c);
             int count = 1;
             for (auto& d : p.props) if (d.name == name) { count = d.count; break; }
             if (count > 1) {
@@ -841,6 +957,23 @@ static py::list parse_all_impl(py::buffer bbuf, int max_workers) {
                 }
             }
             ap[name.c_str()] = arr;
+        }
+        if (p.has_species_id) {
+            int32_t* raw = p.species_ids.release();
+            py::capsule c(raw, [](void* ptr){ delete[] static_cast<int32_t*>(ptr); });
+            ap["species_id"] = py::array_t<int32_t>(
+                static_cast<py::ssize_t>(p.species_id_count), raw, c
+            );
+            py::list tm;
+            for (const auto& s : p.species_type_map) {
+                auto it = s_intern_cache.find(s);
+                if (it == s_intern_cache.end()) {
+                    py::str ps(s);
+                    it = s_intern_cache.emplace(s, ps).first;
+                }
+                tm.append(it->second);
+            }
+            ap["__type_map__"] = tm;
         }
         for (auto& kv : p.sprops) {
             const std::string& name = kv.first;
@@ -915,8 +1048,11 @@ static py::list parse_all_impl(py::buffer bbuf, int max_workers) {
             switch (val.type) {
                 case AddType::DOUBLE: add[key.c_str()] = py::float_(val.d); break;
                 case AddType::FLOATS: {
-                    py::array_t<float> arr(val.vf.size());
-                    std::memcpy(arr.mutable_data(), val.vf.data(), val.vf.size()*sizeof(float));
+                    py::array_t<Real> arr(val.vf.size());
+                    Real* dst = arr.mutable_data();
+                    for (size_t k = 0; k < val.vf.size(); ++k) {
+                        dst[k] = static_cast<Real>(val.vf[k]);
+                    }
                     add[key.c_str()] = std::move(arr);
                     break;
                 }
@@ -994,6 +1130,16 @@ static py::list index_only_impl(py::buffer bbuf) {
 PYBIND11_MODULE(_io, m) {
     m.doc() = "Fast EXTXYZ parser for NepTrainKit (mmap buffer input)";
     m.def("index_frames", &index_only_impl, "Return frame offsets from a memory buffer");
-    m.def("parse_all", &parse_all_impl, py::arg("buffer"), py::arg("max_workers") = -1,
-          "Parse all frames from an mmap-backed bytes-like object. Set NEPKIT_FASTXYZ_DEBUG=1 to print timings.");
+    m.def(
+        "parse_all",
+        [](py::buffer buffer, int max_workers, bool float64, const std::string& species_mode) {
+            return float64 ? parse_all_impl<double>(buffer, max_workers, species_mode)
+                           : parse_all_impl<float>(buffer, max_workers, species_mode);
+        },
+        py::arg("buffer"),
+        py::arg("max_workers") = -1,
+        py::arg("float64") = false,
+        py::arg("species_mode") = "",
+        "Parse all frames from an mmap-backed bytes-like object. Set NEPKIT_FASTXYZ_DEBUG=1 to print timings."
+    );
 }

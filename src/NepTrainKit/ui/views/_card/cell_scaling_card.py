@@ -242,25 +242,4 @@ class CellScalingCard(MakeDataCard):
 
     def from_dict(self, data_dict):
         super().from_dict(data_dict)
-        raw_params = data_dict.get("params")
-        if raw_params:
-            params = CellScalingParams(
-                engine_type=raw_params.get("engine_type", 1),
-                max_scaling=raw_params.get("max_scaling", 0.04),
-                max_num=raw_params.get("max_num", 50),
-                perturb_angle=raw_params.get("perturb_angle", True),
-                identify_organic=raw_params.get("identify_organic", False),
-                use_seed=raw_params.get("use_seed", False),
-                seed=raw_params.get("seed", 0),
-            )
-        else:
-            params = CellScalingParams(
-                engine_type=data_dict.get("engine_type", 1),
-                max_scaling=data_dict.get("scaling_condition", [0.04])[0],
-                max_num=data_dict.get("num_condition", [50])[0],
-                perturb_angle=data_dict.get("perturb_angle", True),
-                identify_organic=data_dict.get("organic", False),
-                use_seed=data_dict.get("use_seed", False),
-                seed=data_dict.get("seed", [0])[0],
-            )
-        self.set_params(params)
+        self.restore_params_from_dict(CellScalingParams, data_dict)

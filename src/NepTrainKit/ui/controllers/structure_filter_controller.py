@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any, Callable
 
 from PySide6.QtCore import QObject, Signal
 
+from NepTrainKit.core.query_expr import (
+    active_plot_context,
+    expression_uses_plot_coordinates,
+)
 from NepTrainKit.core.search import StructureFilterEngine, StructureFilterValidationError
-from NepTrainKit.core.types import StructureFilterResult, StructureFilterSpec
+from NepTrainKit.core.types import FilterField, StructureFilterResult, StructureFilterSpec
 from NepTrainKit.ui.threads import run_in_thread
 
 
@@ -31,11 +36,53 @@ class StructureFilterController(QObject):
         super().__init__(parent)
         self.state = StructureFilterState()
         self._dataset = None
+        self._plot_context_provider: Callable[[], Any] | None = None
+        self._static_plot_context: Any = None
+        self._result_plot_key: Any = None
         self._job_id = 0
         # Only one evaluation runs at a time; newer requests rerun it once.
         self._busy = False
         self._running_job_id = 0
         self._rerun = False
+
+    def set_plot_context_provider(self, provider: Callable[[], Any] | None) -> None:
+        """Register a GUI-thread callable returning the active plot coordinate snapshot."""
+        self._plot_context_provider = provider
+        self._static_plot_context = None
+
+    def set_plot_context(self, context: Any) -> None:
+        """Attach an explicit plot coordinate snapshot (for tests or headless callers)."""
+        self._plot_context_provider = None
+        self._static_plot_context = context
+
+    def _resolve_plot_context(self) -> Any:
+        provider = self._plot_context_provider
+        if callable(provider):
+            try:
+                return provider()
+            except Exception:
+                return None
+        return self._static_plot_context
+
+    def uses_plot_coordinates(self) -> bool:
+        for condition in self.state.spec.conditions:
+            if not getattr(condition, "enabled", True):
+                continue
+            if getattr(condition, "field", None) != FilterField.EXPRESSION:
+                continue
+            values = getattr(condition, "text_values", ())
+            if values and expression_uses_plot_coordinates(str(values[0])):
+                return True
+        return False
+
+    @staticmethod
+    def _plot_context_key(context: Any) -> Any:
+        if context is None:
+            return None
+        key = getattr(context, "plot_key", None)
+        if key is not None:
+            return key
+        return id(context)
 
     @property
     def dataset(self):
@@ -45,6 +92,7 @@ class StructureFilterController(QObject):
         self._job_id += 1
         self._rerun = False
         self._dataset = dataset
+        self._result_plot_key = None
         self.state.result = None
         self.state.error = None
         self.state.running = False
@@ -71,6 +119,7 @@ class StructureFilterController(QObject):
     def clear(self) -> None:
         self._job_id += 1
         self._rerun = False
+        self._result_plot_key = None
         self.state = StructureFilterState()
         self.stateChanged.emit(self.state)
 
@@ -78,6 +127,10 @@ class StructureFilterController(QObject):
         result = self.state.result
         if result is None or self.state.stale or self._dataset is None:
             return False
+        if self.uses_plot_coordinates():
+            current_key = self._plot_context_key(self._resolve_plot_context())
+            if current_key != self._result_plot_key:
+                return False
         return (
             result.spec == self.state.spec
             and result.dataset_version == StructureFilterEngine.dataset_version(self._dataset)
@@ -108,13 +161,16 @@ class StructureFilterController(QObject):
         self._running_job_id = job_id
         self._busy = True
         dataset_id = id(dataset)
+        plot_context = self._resolve_plot_context() if self.uses_plot_coordinates() else None
+        plot_key = self._plot_context_key(plot_context)
         self.state.running = True
         self.state.error = None
         self.stateChanged.emit(self.state)
 
         def _compute():
             try:
-                return StructureFilterEngine.evaluate(dataset, spec)
+                with active_plot_context(plot_context):
+                    return StructureFilterEngine.evaluate(dataset, spec)
             except StructureFilterValidationError as exc:
                 return exc
 
@@ -130,6 +186,7 @@ class StructureFilterController(QObject):
                 self.previewFailed.emit(value)
             else:
                 self.state.result = value
+                self._result_plot_key = plot_key
                 self.state.error = None
                 self.state.stale = False
                 self.previewReady.emit(value)

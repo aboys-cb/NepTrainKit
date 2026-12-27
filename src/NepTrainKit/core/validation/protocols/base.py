@@ -62,6 +62,19 @@ class ModelCapabilities:
     model_kind: str
     elements: tuple[str, ...]
     is_spin: bool = False
+    supports_live_energy: bool = True
+    supports_live_descriptors: bool = False
+    supports_relaxation: bool = False
+    supports_reference_free_diagnostic: bool | None = None
+    model_type: str = "NEP"
+
+    def __post_init__(self) -> None:
+        if self.supports_reference_free_diagnostic is None:
+            object.__setattr__(
+                self,
+                "supports_reference_free_diagnostic",
+                bool(self.supports_live_energy),
+            )
 
 
 class ValidationProtocol(ABC):
@@ -88,6 +101,20 @@ class ValidationProtocol(ABC):
         """Return a reason when the model cannot be evaluated, else ``None``."""
         if model.is_spin and not self.supports_spin:
             return "This protocol does not support spin models yet."
+        if self.kind == "diagnostic" and (
+            not model.supports_reference_free_diagnostic or not model.supports_live_energy
+        ):
+            return (
+                f"{model.model_type} models do not support reference-free diagnostic "
+                "protocols because live inference is unavailable."
+            )
+        if self.mode == MODEL_RELAXED and (
+            not model.supports_relaxation or not model.supports_live_energy
+        ):
+            return (
+                f"{model.model_type} models do not support model-relaxed protocols "
+                "because live relaxation is unavailable."
+            )
         return None
 
     @abstractmethod
@@ -126,9 +153,16 @@ def _virial_per_atom(atoms: Atoms) -> np.ndarray | None:
         raw = atoms.info.get("virials")
     if raw is not None:
         virial = np.asarray(raw, dtype=float).reshape(-1)
-        if virial.size == 6:  # Voigt xx yy zz yz xz xy
-            xx, yy, zz, yz, xz, xy = virial
-            virial = np.array([xx, xy, xz, xy, yy, yz, xz, yz, zz])
+        if virial.size == 6:
+            order_raw = atoms.info.get("neptrain_virial_order")
+            order = order_raw.strip().lower() if isinstance(order_raw, str) else ""
+            if order in {"voigt", "ase_voigt", "ase"}:
+                xx, yy, zz, yz, xz, xy = virial
+                virial = np.array([xx, xy, xz, xy, yy, yz, xz, yz, zz], dtype=float)
+            else:
+                # GPUMD/NEP 6-component order: xx yy zz xy yz zx
+                xx, yy, zz, xy, yz, zx = virial
+                virial = np.array([xx, xy, zx, xy, yy, yz, zx, yz, zz], dtype=float)
         return virial.reshape(9) / len(atoms)
     try:
         stress = atoms.get_stress(voigt=False)
@@ -148,7 +182,7 @@ def _energy(atoms: Atoms) -> float:
 
 def _forces(atoms: Atoms) -> np.ndarray | None:
     try:
-        return np.asarray(atoms.get_forces(), dtype=float)
+        return np.asarray(atoms.get_forces(apply_constraint=False), dtype=float)
     except Exception:
         # NEP/GPUMD files name the column ``force``, which ASE keeps as a plain array.
         for key in ("forces", "force"):

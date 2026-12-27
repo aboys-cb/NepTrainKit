@@ -176,10 +176,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "Importing and configuring the application failed with exit code $LASTEXITCODE."
           }
-          python -c "from NepTrainKit.core.dataset.catalog import load_dataset_catalog; load_dataset_catalog()"
-          if ($LASTEXITCODE -ne 0) {
-            throw "Required dataset catalog is invalid or missing before compilation."
-          }
           $qtOpenGl = python tools/ci/find_qt_software_opengl.py
           if ($LASTEXITCODE -ne 0) { throw "Could not locate Qt software OpenGL DLL." }
           python -c "import ctypes, sys; ctypes.WinDLL(sys.argv[1])" "$qtOpenGl"
@@ -205,7 +201,6 @@ jobs:
           windows-console-mode: disable
           include-qt-plugins: sqldrivers
           include-package-data: vispy,ase
-          include-data-dir: NepTrainKit/core/dataset/catalogs=NepTrainKit/core/dataset/catalogs
           upx-binary: ${{ github.workspace }}/src/NepTrainKit/upx${{ runner.os == 'Windows' && '.exe' || '' }}
           enable-plugins: pyside6,upx
           windows-icon-from-ico: NepTrainKit/src/images/logo.png
@@ -237,19 +232,6 @@ jobs:
           Copy-Item -Recurse -Path ${{ github.workspace }}/src/NepTrainKit/translations -Destination "$dist/translations" -Force
           Copy-Item -Recurse -Path ${{ github.workspace }}/src/NepTrainKit/workflow_templates -Destination "$dist/workflow_templates" -Force
           Copy-Item ${{ github.workspace }}/src/NepTrainKit/update.exe "$dist/update.exe"
-
-          # importlib.resources resolves this path inside the compiled package.
-          $catalogSource = "${{ github.workspace }}/src/NepTrainKit/core/dataset/catalogs"
-          $catalogDestination = "$dist/NepTrainKit/core/dataset/catalogs"
-          foreach ($catalog in Get-ChildItem -LiteralPath $catalogSource -Filter "*.json" -File) {
-            $packagedCatalog = Join-Path $catalogDestination $catalog.Name
-            if (-not (Test-Path -LiteralPath $packagedCatalog -PathType Leaf)) {
-              throw "Dataset catalog missing from standalone package: $packagedCatalog"
-            }
-            if ((Get-FileHash $catalog.FullName).Hash -ne (Get-FileHash $packagedCatalog).Hash) {
-              throw "Packaged dataset catalog differs from source: $packagedCatalog"
-            }
-          }
 
           # Nuitka's Qt plugin only adds this fallback with QML/all enabled.
           # Widgets/VisPy also need it on Windows runners without a GPU driver.

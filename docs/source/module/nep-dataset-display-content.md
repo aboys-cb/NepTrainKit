@@ -43,7 +43,6 @@
 | <img src="../_static/image/generated/show_nep_icons/undo_delete.svg" width="20" /> | `撤销删除` | 否 | 恢复最近一次删除 |
 | <img src="../_static/image/generated/show_nep_icons/delete.svg" width="20" /> | `删除选中项` | 否 | 删除当前选中结构 |
 | <img src="../_static/image/generated/show_nep_icons/edit_info.svg" width="20" /> | `编辑信息` | 是 | 批量编辑结构 metadata |
-| <img src="../_static/image/generated/show_nep_icons/export.svg" width="20" /> | `导出结构描述符` | 是（文件路径） | 导出当前结构描述符 |
 | <img src="../_static/image/generated/show_nep_icons/alignment.svg" width="20" /> | `能量基线平移` | 是 | 对能量基线做平移校正 |
 | <img src="../_static/image/generated/show_nep_icons/dft_d3.png" width="20" /> | `DFT D3` | 是 | 配置并应用 DFT-D3 校正 |
 | <img src="../_static/image/generated/show_nep_icons/summary.svg" width="20" /> | `训练集评估` | 否（打开评估页） | 查看整体组成、数据质量、标签、结构相和磁类型 |
@@ -71,6 +70,7 @@
 | <img src="../_static/image/generated/show_nep_icons/open.svg" width="20" /> | `打开文件…` | 是 | 选择 `xyz` / `extxyz` 等结构文件 |
 | <img src="../_static/image/generated/show_nep_icons/open.svg" width="20" /> | `打开文件夹…` | 是 | 选择目录（常用于训练输出目录或 `deepmd/npy`） |
 | <img src="../_static/image/generated/show_nep_icons/save.svg" width="20" /> | `导出全部…` 等导出菜单 | 是 | 先选导出格式，再选保存路径 |
+| <img src="../_static/image/generated/show_nep_icons/export.svg" width="20" /> | `导出所选结构描述符（N）…` | 是（文件路径） | 直接选择文本文件的保存路径 |
 <!-- display-top-actions-end -->
 
 <!-- display-main-tools-start -->
@@ -199,15 +199,7 @@
 ![编辑信息对话框](../_static/image/generated/show_nep_reference/g_editinfo_dialog.png)
 <!-- display-edit-info-end -->
 
-#### I. `导出结构描述符`（路径选择）
-
-<!-- display-export-descriptor-start -->
-- 导出范围：只导出当前选中的结构；没有选中时提示后不生成文件。
-- 默认文件名：`export_descriptor_data.out`。
-- 文件格式：制表符分隔的文本，每行一个结构；前两列是描述符图上的坐标，数据中有能量时第三列是每原子能量。
-<!-- display-export-descriptor-end -->
-
-#### J. `能量基线平移`
+#### I. `能量基线平移`
 
 <!-- display-energy-shift-start -->
 - 预设区：`基线预设`，以及导入、导出和删除按钮。
@@ -218,7 +210,7 @@
 ![能量基线平移对话框](../_static/image/generated/show_nep_reference/g_shift_dialog.png)
 <!-- display-energy-shift-end -->
 
-#### K. `DFT D3`
+#### J. `DFT D3`
 
 <!-- display-dft-d3-start -->
 - 输入控件：`交换-相关泛函`、`D3 截断半径`、`配位数截断半径`和`修正方式（加上/减去）`。
@@ -227,7 +219,7 @@
 ![DFT-D3 修正对话框](../_static/image/generated/show_nep_reference/g_dftd3_dialog.png)
 <!-- display-dft-d3-end -->
 
-#### L. `训练集评估`
+#### K. `训练集评估`
 
 <!-- display-training-audit-start -->
 - 位置：主图工具栏中 `删除选中项` 后面的分隔线右侧。
@@ -240,7 +232,7 @@
 完整操作顺序和识别原理见 [训练集评估](training-set-assessment.md)。
 <!-- display-training-audit-end -->
 
-#### M. `数据分布`
+#### L. `数据分布`
 
 <!-- display-distributions-start -->
 - 入口：点击工具栏 `训练集评估`，再切到「数据地图 → 数据分布」。工具栏不再单独提供分布按钮。
@@ -264,7 +256,7 @@
 
 ### 4.2 `显示箭头`
 
-- 前提：结构绘图后端需要支持箭头。若提示 `当前结构绘图后端不支持箭头叠加。`，在 `设置` 中把绘图后端切换到 `VisPy`。
+- 前提：三维结构视图（VisPy）需正常初始化。如果因为远程桌面或显卡驱动问题退回到了只读占位视图，可先在 `设置` 中开启 `软件 OpenGL 渲染` 并重启。
 - 输入控件：
   - `属性`：只列出每个原子都有三维向量的属性（`N × 3`），例如力或磁矩
   - `缩放`：箭头长度系数，范围 `[0, 1000]`，默认 `1.0`
@@ -313,9 +305,10 @@
 | `导出已选择结构（N）…` | 当前选中的结构 |
 | `导出已移除结构（N）…` | 已经删除的结构，便于留档 |
 | `导出当前保留结构（N）…` | 删除后仍保留的结构，通常就是清洗后的数据集 |
+| `导出所选结构描述符（N）…` | [所选结构的描述符](nep-main-tool-export-descriptor.md) |
 
 - 括号里的 N 是当前数量；数量为 0 或数据仍在加载时，对应菜单项不可用。
-- 点击后先选择导出格式，再选择保存路径。
+- 导出结构时先选格式，再选保存路径。导出描述符时直接选择保存路径。
 
 ![导出菜单](../_static/image/show_nep/m_export_menu.png)
 
@@ -328,6 +321,12 @@
 
 ![NEP 模型下拉框](../_static/image/show_nep/m_nep_combo.png)
 <!-- display-data-actions-end -->
+
+<!-- display-export-descriptor-start -->
+- 只导出当前选中结构的描述符。未选中结构或数据中没有描述符时，该菜单项不可用。
+- 默认文件名：`export_descriptor_data.out`。
+- 文件格式：制表符分隔的文本，每行一个结构；前两列是描述符图上的坐标，数据中有能量时第三列是每原子能量。
+<!-- display-export-descriptor-end -->
 
 <!-- display-filter-start -->
 ## 6. 结构筛选栏
@@ -716,7 +715,7 @@ expression 模式使用单独的动态补全，不和 `tag/formula/elements` 共
 | `没有可导出的已移除结构。` | 导出已移除结构时数量为 0 |
 | `没有可撤销的删除操作！` | 无可撤销删除 |
 | `没有可用的矢量数据` | 箭头所需向量属性不存在 |
-| `当前结构绘图后端不支持箭头叠加。` | 当前结构绘图后端不支持箭头，可在 `设置` 中切换到 `VisPy` |
+| `当前结构绘图后端不支持箭头叠加。` | 当前三维结构画布未处于可绘制状态（例如回退到了只读占位视图）；可在 `设置` 中开启 `软件 OpenGL 渲染` 后重启 |
 | `Invalid regex pattern.` | `Config_type` 或 `化学式` 模式输入了非法正则 |
 | `未知元素符号：Xx。请使用标准大小写，例如 'Fe'。` | `元素` 模式输入了未知元素 |
 | `Unknown field in expression: xxx` | `表达式` 使用了不存在的字段 |

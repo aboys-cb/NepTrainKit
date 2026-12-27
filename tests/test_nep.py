@@ -498,209 +498,26 @@ class TestNepResultPlotWidgetShiftEnergyBaseline(unittest.TestCase):
 
 
 class TestNepResultPlotWidgetCanvasFactory(unittest.TestCase):
-    def _set_canvas_config(self, canvas_type, threshold=50):
-        previous_canvas = Config.get("widget", "canvas_type", CanvasMode.PYQTGRAPH.value)
-        threshold_option = nep_view_module.AUTO_VISPY_THRESHOLD_OPTION
-        previous_threshold = Config.get("widget", threshold_option, None)
-        self.addCleanup(lambda: Config.set("widget", "canvas_type", previous_canvas))
-        if previous_threshold is None:
-            self.addCleanup(lambda: Config.delete("widget", threshold_option))
-        else:
-            self.addCleanup(lambda: Config.set("widget", threshold_option, previous_threshold))
-        Config.set("widget", "canvas_type", canvas_type)
-        Config.set("widget", threshold_option, threshold)
-
-    @staticmethod
-    def _plot_dataset(points):
-        return SimpleNamespace(datasets=[SimpleNamespace(x=np.zeros(points, dtype=np.float32))])
-
-    def test_auto_canvas_prefers_pyqtgraph_below_threshold(self):
-        self._set_canvas_config(CanvasMode.AUTO.value, threshold=50)
+    def test_apply_canvas_mode_is_noop_when_unified_on_vispy(self):
         widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
-        widget._vispy_unavailable = False
+        self.assertFalse(nep_view_module.NepResultPlotWidget.apply_canvas_mode(widget, CanvasMode.VISPY.value))
 
-        canvas_type = nep_view_module.NepResultPlotWidget._desired_canvas_type_for_dataset(
-            widget, self._plot_dataset(49)
-        )
-
-        self.assertEqual(canvas_type, CanvasMode.PYQTGRAPH.value)
-
-    def test_auto_canvas_prefers_vispy_at_threshold(self):
-        self._set_canvas_config(CanvasMode.AUTO.value, threshold=50)
+    def test_set_dataset_plots_directly_on_vispy_canvas(self):
         widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
-        widget._vispy_unavailable = False
-
-        canvas_type = nep_view_module.NepResultPlotWidget._desired_canvas_type_for_dataset(
-            widget, self._plot_dataset(50)
-        )
-
-        self.assertEqual(canvas_type, CanvasMode.VISPY.value)
-
-    def test_auto_canvas_uses_total_points_across_result_plots(self):
-        self._set_canvas_config(CanvasMode.AUTO.value, threshold=50)
-        widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
-        widget._vispy_unavailable = False
-        dataset = SimpleNamespace(
-            datasets=[
-                SimpleNamespace(x=np.zeros(30, dtype=np.float32)),
-                SimpleNamespace(x=np.zeros(30, dtype=np.float32)),
-            ]
-        )
-
-        canvas_type = nep_view_module.NepResultPlotWidget._desired_canvas_type_for_dataset(widget, dataset)
-
-        self.assertEqual(canvas_type, CanvasMode.VISPY.value)
-
-    def test_manual_canvas_setting_overrides_auto_threshold(self):
-        self._set_canvas_config(CanvasMode.PYQTGRAPH.value, threshold=50)
-        widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
-        widget._vispy_unavailable = False
-
-        canvas_type = nep_view_module.NepResultPlotWidget._desired_canvas_type_for_dataset(
-            widget, self._plot_dataset(5000)
-        )
-
-        self.assertEqual(canvas_type, CanvasMode.PYQTGRAPH.value)
-
-    def test_manual_vispy_uses_pyqtgraph_when_vispy_unavailable(self):
-        self._set_canvas_config(CanvasMode.VISPY.value, threshold=50)
-        widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
-        widget._vispy_unavailable = True
-
-        canvas_type = nep_view_module.NepResultPlotWidget._desired_canvas_type_for_dataset(
-            widget, self._plot_dataset(5000)
-        )
-
-        self.assertEqual(canvas_type, CanvasMode.PYQTGRAPH.value)
-
-    def test_auto_canvas_uses_pyqtgraph_when_vispy_unavailable(self):
-        self._set_canvas_config(CanvasMode.AUTO.value, threshold=50)
-        widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
-        widget._vispy_unavailable = True
-
-        canvas_type = nep_view_module.NepResultPlotWidget._desired_canvas_type_for_dataset(
-            widget, self._plot_dataset(5000)
-        )
-
-        self.assertEqual(canvas_type, CanvasMode.PYQTGRAPH.value)
-
-    def test_set_dataset_switches_canvas_before_plotting(self):
-        widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
-        widget._canvas_type = CanvasMode.PYQTGRAPH.value
         widget.last_figure_num = 1
-        new_canvas = SimpleNamespace(
+        widget.canvas = SimpleNamespace(
             init_axes=MagicMock(),
             set_nep_result_data=MagicMock(),
             plot_nep_result=MagicMock(),
         )
         dataset = SimpleNamespace(datasets=[object(), object()])
 
-        def switch_canvas(canvas_type, *, dataset, preserve_state):
-            widget._canvas_type = canvas_type
-            widget.canvas = new_canvas
-            new_canvas.init_axes(len(dataset.datasets))
-            new_canvas.set_nep_result_data(dataset)
-            new_canvas.plot_nep_result(preserve_selection=preserve_state)
-            return True
+        nep_view_module.NepResultPlotWidget.set_dataset(widget, dataset)
 
-        widget.swith_canvas = MagicMock(side_effect=switch_canvas)
-
-        with patch.object(
-            nep_view_module.NepResultPlotWidget,
-            "_desired_canvas_type_for_dataset",
-            return_value=CanvasMode.VISPY.value,
-        ):
-            nep_view_module.NepResultPlotWidget.set_dataset(widget, dataset)
-
-        widget.swith_canvas.assert_called_once_with(
-            CanvasMode.VISPY.value,
-            dataset=dataset,
-            preserve_state=True,
-        )
-        new_canvas.init_axes.assert_called_once_with(2)
-        new_canvas.set_nep_result_data.assert_called_once_with(dataset)
-        new_canvas.plot_nep_result.assert_called_once_with(preserve_selection=True)
-
-    def test_manual_pyqtgraph_can_accept_one_time_large_result_switch(self):
-        self._set_canvas_config(CanvasMode.PYQTGRAPH.value, threshold=50)
-        widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
-        widget._canvas_type = CanvasMode.PYQTGRAPH.value
-        widget._vispy_unavailable = False
-        widget.last_figure_num = 1
-        widget.canvas = SimpleNamespace(nep_result_data=None)
-        dataset = self._plot_dataset(50)
-        widget.swith_canvas = MagicMock(return_value=True)
-
-        with patch.object(widget, "_confirm_large_dataset_vispy_switch", return_value=True) as confirm_mock:
-            nep_view_module.NepResultPlotWidget.set_dataset(widget, dataset)
-
-        confirm_mock.assert_called_once_with(50)
-        widget.swith_canvas.assert_called_once_with(
-            CanvasMode.VISPY.value,
-            dataset=dataset,
-            preserve_state=True,
-        )
-
-    def test_large_result_switch_prompt_is_only_shown_once(self):
-        option = nep_view_module.LARGE_DATASET_CANVAS_PROMPTED_OPTION
-        previous = Config.get("widget", option, None)
-        self.addCleanup(
-            lambda: Config.delete("widget", option)
-            if previous is None
-            else Config.set("widget", option, previous)
-        )
-        Config.delete("widget", option)
-        widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
-        widget._parent = None
-        box = SimpleNamespace(
-            yesButton=SimpleNamespace(setText=MagicMock()),
-            cancelButton=SimpleNamespace(setText=MagicMock()),
-            setClosableOnMaskClicked=MagicMock(),
-            exec=MagicMock(return_value=True),
-        )
-
-        with patch.object(nep_view_module, "MessageBox", return_value=box) as message_box:
-            first = nep_view_module.NepResultPlotWidget._confirm_large_dataset_vispy_switch(widget, 100000)
-            second = nep_view_module.NepResultPlotWidget._confirm_large_dataset_vispy_switch(widget, 100000)
-
-        self.assertTrue(first)
-        self.assertFalse(second)
-        message_box.assert_called_once()
-
-    def test_auto_switch_notice_is_only_sent_once(self):
-        option = nep_view_module.AUTO_VISPY_NOTICE_SHOWN_OPTION
-        previous = Config.get("widget", option, None)
-        self.addCleanup(
-            lambda: Config.delete("widget", option)
-            if previous is None
-            else Config.set("widget", option, previous)
-        )
-        Config.delete("widget", option)
-        widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
-
-        with patch.object(nep_view_module.MessageManager, "send_info_message") as info_mock:
-            nep_view_module.NepResultPlotWidget._show_auto_vispy_notice_once(widget, 100000)
-            nep_view_module.NepResultPlotWidget._show_auto_vispy_notice_once(widget, 100000)
-
-        info_mock.assert_called_once()
-
-    def test_apply_canvas_mode_hot_switches_loaded_dataset(self):
-        self._set_canvas_config(CanvasMode.VISPY.value, threshold=50)
-        dataset = self._plot_dataset(10)
-        widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
-        widget._canvas_type = CanvasMode.PYQTGRAPH.value
-        widget._vispy_unavailable = False
-        widget.canvas = SimpleNamespace(nep_result_data=dataset)
-        widget.swith_canvas = MagicMock(return_value=True)
-
-        switched = nep_view_module.NepResultPlotWidget.apply_canvas_mode(widget, CanvasMode.VISPY.value)
-
-        self.assertTrue(switched)
-        widget.swith_canvas.assert_called_once_with(
-            CanvasMode.VISPY.value,
-            dataset=dataset,
-            preserve_state=True,
-        )
+        widget.canvas.init_axes.assert_called_once_with(2)
+        widget.canvas.set_nep_result_data.assert_called_once_with(dataset)
+        widget.canvas.plot_nep_result.assert_called_once_with()
+        self.assertEqual(widget.last_figure_num, 2)
 
     def test_failed_prepared_switch_keeps_existing_canvas(self):
         widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
@@ -746,7 +563,7 @@ class TestNepResultPlotWidgetCanvasFactory(unittest.TestCase):
             nep_view_module.NepResultPlotWidget.swith_canvas(widget, "pyqtgraph")
 
         self.assertIs(widget.canvas, canvas_obj)
-        create_mock.assert_called_once_with("pyqtgraph", widget)
+        create_mock.assert_called_once_with("vispy", widget)
         resolve_mock.assert_called_once_with(canvas_obj)
         widget._layout.addWidget.assert_called_once_with(host_widget)
 
@@ -768,7 +585,7 @@ class TestNepResultPlotWidgetCanvasFactory(unittest.TestCase):
             nep_view_module.NepResultPlotWidget.swith_canvas(widget, "vispy")
 
         warn_mock.assert_called_once_with(
-            "Current canvas backend is vispy, but vispy canvas failed to initialize; fallback to pyqtgraph."
+            "VisPy 2D scatter canvas failed to initialize; switched to read-only placeholder. Try enabling Software OpenGL rendering in Settings."
         )
         self.assertTrue(widget._canvas_fallback_warned)
 
@@ -803,7 +620,7 @@ class TestTrainingOverlayDialog(unittest.TestCase):
         ) as resolve_mock:
             dlg = dialog_module.TrainingOverlayDialog(parent=None, pca_data=pca_data, canvas_type="pyqtgraph")
 
-        create_mock.assert_called_once_with("pyqtgraph", dlg)
+        create_mock.assert_called_once_with("vispy", dlg)
         resolve_mock.assert_called_once_with(fake_canvas)
         fake_canvas.init_axes.assert_called_once_with(1)
         fake_canvas.plot_nep_result.assert_called_once()
@@ -836,7 +653,7 @@ class TestTrainingOverlayDialog(unittest.TestCase):
         ):
             dlg = dialog_module.TrainingOverlayDialog(parent=None, pca_data={}, canvas_type="vispy")
 
-        self.assertIn("fallback to pyqtgraph", dlg._plot_hint_label.text().lower())
+        self.assertIn("read-only placeholder", dlg._plot_hint_label.text().lower())
 
 
 class _SparseBoxControl:
@@ -2025,6 +1842,348 @@ def test_parallel_dataset_result_inverse_select(tmp_path, result_cls, fixture, d
     assert len(result.select_index) == result.num - 2
     assert 1 not in result.select_index
     assert 3 not in result.select_index
+
+
+def test_nep_raw_shares_force_dataset_and_norm_syncs_aux_and_hidden_stress(tmp_path):
+    data_dir = tmp_path / "nep"
+    shutil.copytree(Path(__file__).parent / "data/nep", data_dir)
+    prev_mode = Config.get("widget", "forces_data", ForcesMode.Raw)
+    try:
+        Config.set("widget", "forces_data", ForcesMode.Raw)
+        raw_res = NepTrainResultData.from_path(data_dir / "train.xyz")
+        raw_res.load()
+        assert raw_res.force is raw_res._force_vector_dataset
+        raw_res.remove(0)
+        raw_res.remove(1)
+        raw_res.revoke()
+        assert raw_res.structure.now_indices.tolist()[0] == 1
+        assert raw_res.energy.num == 24
+        assert raw_res.force.num == int(np.sum(raw_res.atoms_num_list[1:]))
+
+        Config.set("widget", "forces_data", ForcesMode.Norm)
+        norm_res = NepTrainResultData.from_path(data_dir / "train.xyz")
+        norm_res.load()
+        assert norm_res.force is not norm_res._force_vector_dataset
+        # Simulate spin model hiding _stress_dataset from datasets property
+        norm_res.is_spin_model = True
+        assert norm_res.stress not in norm_res.datasets
+
+        orig_atoms = norm_res._force_vector_dataset.num
+        atoms0 = int(norm_res.atoms_num_list[0])
+        norm_res.remove(0)
+        assert norm_res.force.num == 24
+        assert norm_res._force_vector_dataset.num == orig_atoms - atoms0
+        assert norm_res.stress.num == 24
+
+        norm_res.revoke()
+        assert norm_res.force.num == 25
+        assert norm_res._force_vector_dataset.num == orig_atoms
+        assert norm_res.stress.num == 25
+    finally:
+        Config.set("widget", "forces_data", prev_mode if prev_mode is not None else ForcesMode.Raw)
+
+
+def test_remove_discards_stale_select_index_and_keeps_repr_and_export_consistent(tmp_path):
+    data_dir = tmp_path / "nep"
+    shutil.copytree(Path(__file__).parent / "data/nep", data_dir)
+    result = NepTrainResultData.from_path(data_dir / "train.xyz")
+    result.load()
+
+    result.select([0, 1, 2])
+    result.remove(1)
+    assert result.select_index == {0, 2}
+    assert len(result.get_selected_structures()) == 2
+    assert "Sel: 2 Unsel: 22" in repr(result)
+
+    out_xyz = tmp_path / "selected_after_remove.xyz"
+    result.export_selected_xyz(out_xyz)
+    assert len(Structure.read_multiple(str(out_xyz))) == 2
+
+    # Set input works cleanly too
+    result.remove({0, 2})
+    assert result.select_index == set()
+    assert "Sel: 0 Unsel: 22" in repr(result)
+
+
+def test_save_helpers_and_response_use_active_atoms_num_after_deletion(tmp_path):
+    data_dir = tmp_path / "nep"
+    shutil.copytree(Path(__file__).parent / "data/nep", data_dir)
+    result = NepTrainResultData.from_path(data_dir / "train.xyz")
+    result.load()
+    result.set_cache_outputs_override(False)
+    # Give distinct atom counts so slicing bugs show up numerically as well as by shape
+    result.atoms_num_list = np.arange(1, len(result.atoms_num_list) + 1, dtype=np.int64)
+    result.remove([0, 2])
+
+    active_count = len(result.structure.now_indices)
+    potentials = np.arange(active_count, dtype=np.float64) * 10.0
+    saved_e = result._save_energy_data(potentials)
+    assert saved_e.shape == (active_count, 2)
+    expected_atoms = result.atoms_num_list[result.structure.now_indices]
+    assert_allclose(saved_e[:, 0], potentials / expected_atoms, rtol=1e-5)
+
+    virials = np.ones((active_count, 6), dtype=np.float64)
+    saved_v, saved_s = result._save_virial_and_stress_data(virials)
+    assert saved_v.shape == (active_count, 12)
+    assert saved_s.shape == (active_count, 12)
+
+    # _NepResponseResultData._load_response after deletion
+    dipole_dir = tmp_path / "dipole"
+    shutil.copytree(Path(__file__).parent / "data/dipole", dipole_dir)
+    dipole = NepDipoleResultData.from_path(dipole_dir / "train.xyz")
+    dipole.set_cache_outputs_override(False)
+    dipole.load_structures()
+    dipole._dipole_dataset = NepPlotData(np.zeros((dipole.structure.num, 6)), title="dipole")
+    dipole._descriptor_dataset = NepPlotData(np.zeros((dipole.structure.num, 2)), title="descriptor")
+    dipole.remove([0, 1])
+    dipole._force_recalculate_outputs = True
+    n_active = len(dipole.structure.now_indices)
+    dipole.nep_calc = SimpleNamespace(
+        dipoles=lambda frames: np.ones((len(frames), 3), dtype=np.float64) * 6.0
+    )
+    response = dipole._load_response()
+    assert response.shape == (n_active, 6)
+    assert_allclose(
+        response[:, :3],
+        (np.ones((n_active, 3)) * 6.0) / dipole.atoms_num_list[dipole.structure.now_indices, None],
+        rtol=1e-5,
+    )
+
+
+def test_dft_d3_live_race_applies_to_captured_indices_and_guards_replacement(tmp_path):
+    data_dir = tmp_path / "nep"
+    shutil.copytree(Path(__file__).parent / "data/nep", data_dir)
+    result = NepTrainResultData.from_path(data_dir / "train.xyz")
+    result.load()
+    result.remove(list(range(3, result.structure.num)))  # Keep structures [0, 1, 2]
+
+    orig_energies = [float(result.structure.all_data[i].energy) for i in (0, 1, 2)]
+    orig_energy_ver = result.energy.data.version
+
+    captured_indices, captured_structures = result.snapshot_dft_d3_targets()
+    assert captured_indices.tolist() == [0, 1, 2]
+
+    fake_pred = SimpleNamespace(
+        energy=np.array([10.0, 20.0, 30.0], dtype=np.float64),
+        force_blocks=lambda: [np.zeros_like(s.forces, dtype=np.float64) for s in captured_structures],
+        structure_virials=np.zeros((3, 9), dtype=np.float64),
+    )
+    with patch("NepTrainKit.core.io.base.NepCalculator") as calc_cls:
+        calc_cls.return_value.predict_dftd3.return_value = fake_pred
+        computed = result.compute_dft_d3_correction(
+            functional="pbe",
+            cutoff=12.0,
+            cutoff_cn=6.0,
+            source_indices=captured_indices,
+            structures=captured_structures,
+        )
+
+    # Worker compute must not mutate ResultData before GUI completion
+    assert [float(result.structure.all_data[i].energy) for i in (0, 1, 2)] == orig_energies
+    assert result.energy.data.version == orig_energy_ver
+
+    # Simulate user deleting structure 0 while worker was running!
+    result.remove(0)
+
+    # Now apply computed results on GUI thread
+    applied = result.apply_dft_d3_results(0, *computed)
+    assert applied.tolist() == [1, 2]
+    # Structure 0 was deleted: untouched; 1 gets +20 (NOT +10!), 2 gets +30 (NOT +20!)
+    assert result.structure.all_data[0].energy == pytest.approx(orig_energies[0])
+    assert result.structure.all_data[1].energy == pytest.approx(orig_energies[1] + 20.0)
+    assert result.structure.all_data[2].energy == pytest.approx(orig_energies[2] + 30.0)
+    assert result.energy.data.version > orig_energy_ver
+    assert result.is_dirty is True
+
+
+def test_calc_dft_d3_connects_before_start_blocks_reentry_and_discards_replaced_dataset(tmp_path):
+    data_dir = tmp_path / "nep"
+    shutil.copytree(Path(__file__).parent / "data/nep", data_dir)
+    data_a = NepTrainResultData.from_path(data_dir / "train.xyz")
+    data_a.load()
+    data_b = NepTrainResultData.from_path(data_dir / "train.xyz")
+    data_b.load()
+
+    widget = nep_view_module.NepResultPlotWidget.__new__(nep_view_module.NepResultPlotWidget)
+    widget._parent = None
+    widget._dft_d3_task = None
+    widget._dft_d3_job = None
+    widget._dft_d3_token = 0
+    widget.canvas = SimpleNamespace(nep_result_data=data_a, plot_nep_result=MagicMock())
+
+    events: list[str] = []
+
+    class FakeSignal:
+        def __init__(self, name):
+            self.name = name
+            self.slots = []
+
+        def connect(self, slot):
+            events.append(f"connect:{self.name}")
+            self.slots.append(slot)
+
+        def emit(self, *args):
+            for slot in list(self.slots):
+                slot(*args)
+
+    class FakeTask:
+        def __init__(self, *_a, **_kw):
+            self.succeeded = FakeSignal("succeeded")
+            self.failed = FakeSignal("failed")
+            self.finished = FakeSignal("finished")
+            self.running = False
+            self.outcome = "idle"
+            self.start_args = None
+
+        def isRunning(self):
+            return self.running
+
+        def start_work(self, func, *args, **kwargs):
+            events.append("start_work")
+            self.running = True
+            self.start_args = (func, args, kwargs)
+
+    fake_box = SimpleNamespace(
+        functionEdit=SimpleNamespace(setText=lambda _v: None, text=lambda: "pbe"),
+        d1SpinBox=SimpleNamespace(setValue=lambda _v: None, value=lambda: 12.0),
+        d1cnSpinBox=SimpleNamespace(setValue=lambda _v: None, value=lambda: 6.0),
+        modeCombo=SimpleNamespace(setCurrentIndex=lambda _v: None, currentIndex=lambda: 0),
+        exec=lambda: True,
+    )
+    created_tasks: list[FakeTask] = []
+
+    def make_task(*args, **kwargs):
+        task = FakeTask(*args, **kwargs)
+        created_tasks.append(task)
+        return task
+
+    with (
+        patch.object(nep_view_module, "DFTD3MessageBox", return_value=fake_box),
+        patch.object(nep_view_module, "BackgroundTask", side_effect=make_task),
+        patch.object(nep_view_module.MessageManager, "send_info_message") as info_mock,
+    ):
+        widget.calc_dft_d3()
+        # Signals must be connected strictly before start_work
+        assert events.index("connect:succeeded") < events.index("start_work")
+        assert events.index("connect:failed") < events.index("start_work")
+        assert events.index("connect:finished") < events.index("start_work")
+        assert len(created_tasks) == 1
+        assert created_tasks[0].start_args[0] == data_a.compute_dft_d3_correction
+
+        # Second concurrent invocation while running must be ignored
+        widget.calc_dft_d3()
+        assert len(created_tasks) == 1
+        assert any("already running" in call.args[0] for call in info_mock.call_args_list)
+
+    # Replace active dataset before D3 completes -> stale result must be discarded!
+    widget.canvas.nep_result_data = data_b
+    orig_a0 = float(data_a.structure.all_data[0].energy)
+    orig_b0 = float(data_b.structure.all_data[0].energy)
+    created_tasks[0].outcome = "succeeded"
+    created_tasks[0].running = False
+    created_tasks[0].succeeded.emit(
+        (
+            np.array([0], dtype=np.int64),
+            np.array([999.0], dtype=np.float64),
+            [np.zeros_like(data_a.structure.all_data[0].forces)],
+            np.zeros((1, 9), dtype=np.float64),
+        )
+    )
+    created_tasks[0].finished.emit()
+    assert float(data_a.structure.all_data[0].energy) == pytest.approx(orig_a0)
+    assert float(data_b.structure.all_data[0].energy) == pytest.approx(orig_b0)
+    widget.canvas.plot_nep_result.assert_not_called()
+    assert widget._dft_d3_task is None
+
+
+def test_nep_data_convert_index_identity_csr_fast_paths_and_fallback(monkeypatch):
+    import NepTrainKit.core.io.selection as selection_module
+    from NepTrainKit.core.io.selection import DataBase, NepData
+
+    def forbid_isin(*_args, **_kwargs):
+        raise AssertionError("np.isin must not run on identity/CSR fast paths")
+
+    # 1. Identity 1-to-1 group_list=1
+    identity = NepData(np.arange(10, dtype=np.float32).reshape(5, 2), group_list=1)
+    with monkeypatch.context() as mp:
+        mp.setattr(selection_module.np, "isin", forbid_isin)
+        np.testing.assert_array_equal(identity.convert_index(2), np.array([2], dtype=np.int32))
+        np.testing.assert_array_equal(identity.convert_index(99), np.array([], dtype=np.int32))
+        np.testing.assert_array_equal(
+            identity.convert_index([4, 1, 4, -2, 8]),
+            np.array([1, 4], dtype=np.int32),
+        )
+        np.testing.assert_array_equal(identity.convert_index([]), np.array([], dtype=np.int32))
+        identity.remove([1, 3])
+        np.testing.assert_array_equal(identity.convert_index([3, 1]), np.array([1, 3], dtype=np.int32))
+        identity.revoke()
+        assert identity.convert_index(0).dtype == np.int32
+
+    # 2. Contiguous per-structure CSR counts including a zero-atom entry
+    counts = [3, 0, 5, 2]
+    grouped = NepData(np.zeros((sum(counts), 2), dtype=np.float32), group_list=counts)
+    with monkeypatch.context() as mp:
+        mp.setattr(selection_module.np, "isin", forbid_isin)
+        np.testing.assert_array_equal(grouped.convert_index(0), np.array([0, 1, 2], dtype=np.int32))
+        np.testing.assert_array_equal(grouped.convert_index(1), np.array([], dtype=np.int32))
+        np.testing.assert_array_equal(grouped.convert_index(2), np.array([3, 4, 5, 6, 7], dtype=np.int32))
+        np.testing.assert_array_equal(
+            grouped.convert_index([3, 1, 0, 3, -1, 10]),
+            np.array([0, 1, 2, 8, 9], dtype=np.int32),
+        )
+        np.testing.assert_array_equal(grouped.convert_index([1]), np.array([], dtype=np.int32))
+        grouped.remove([2])
+        np.testing.assert_array_equal(grouped.convert_index(2), np.array([3, 4, 5, 6, 7], dtype=np.int32))
+
+    # 3. Fallback when custom non-monotonic index_list is provided
+    custom = NepData(np.zeros((4, 2), dtype=np.float32), index_list=[2, 0, 2, 1])
+    np.testing.assert_array_equal(custom.convert_index(2), np.array([0, 2], dtype=np.int32))
+
+    # 4. Fallback when group_array is mutated (with touch or direct in-place edit) or replaced
+    grouped.group_array.all_data[0] = 3
+    grouped.group_array.touch()
+    np.testing.assert_array_equal(grouped.convert_index(3), np.array([0, 8, 9], dtype=np.int32))
+
+    identity2 = NepData(np.zeros((4, 2), dtype=np.float32), group_list=1)
+    identity2.group_array.all_data[2] = 0
+    np.testing.assert_array_equal(identity2.convert_index(2), np.array([], dtype=np.int32))
+    np.testing.assert_array_equal(identity2.convert_index(0), np.array([0, 2], dtype=np.int32))
+
+    identity3 = NepData(np.zeros((3, 2), dtype=np.float32), group_list=1)
+    identity3.group_array = DataBase(np.array([5, 5, 1], dtype=np.uint32))
+    np.testing.assert_array_equal(identity3.convert_index(5), np.array([0, 1], dtype=np.int32))
+
+
+def test_snapshot_card_dataset_single_pass_clones_arrays_and_nested_info():
+    from ase.build import bulk
+    from ase.calculators.singlepoint import SinglePointCalculator
+    from NepTrainKit.ui.widgets.card_widget import snapshot_card_dataset
+
+    atoms = bulk("Fe", "bcc", a=2.86).repeat((2, 1, 1))
+    atoms.info["nested"] = {"tags": ["a", "b"], "meta": {"step": 1}}
+    atoms.calc = SinglePointCalculator(atoms, energy=-10.0)
+
+    copy_calls = 0
+    real_copy = atoms.copy
+
+    def tracked_copy():
+        nonlocal copy_calls
+        copy_calls += 1
+        return real_copy()
+
+    atoms.copy = tracked_copy
+    with patch("NepTrainKit.ui.widgets.card_widget.deepcopy", wraps=__import__("copy").deepcopy) as dc_mock:
+        cloned = snapshot_card_dataset([atoms])
+
+    assert copy_calls == 1
+    assert dc_mock.call_count == 1
+    assert dc_mock.call_args.args[0] is atoms.info
+    assert len(cloned) == 1
+    assert cloned[0].calc is None
+    assert not np.shares_memory(cloned[0].positions, atoms.positions)
+    cloned[0].positions[0, 0] += 10.0
+    cloned[0].info["nested"]["tags"].append("c")
+    assert atoms.info["nested"]["tags"] == ["a", "b"]
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ from __future__ import annotations
 import importlib
 from collections.abc import Callable
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from loguru import logger
 
@@ -32,7 +32,23 @@ class ResultLoader(Protocol):
         ...
 
 
+DumpImportPromptHandler = Callable[[Any, Any], Any]
+
 _RESULT_LOADERS: list[ResultLoader] = []
+_DUMP_IMPORT_PROMPT_HANDLER: DumpImportPromptHandler | None = None
+
+
+def set_dump_import_prompt_handler(
+    handler: DumpImportPromptHandler | None,
+) -> None:
+    """Register or clear the interactive prompt handler for LAMMPS dump imports."""
+    global _DUMP_IMPORT_PROMPT_HANDLER
+    _DUMP_IMPORT_PROMPT_HANDLER = handler
+
+
+def get_dump_import_prompt_handler() -> DumpImportPromptHandler | None:
+    """Return the registered interactive prompt handler for LAMMPS dump imports."""
+    return _DUMP_IMPORT_PROMPT_HANDLER
 
 
 def register_result_loader(loader: ResultLoader) -> ResultLoader:
@@ -218,31 +234,33 @@ class TaceXYZLoader(ResultLoader):
 
 
 class NepModelTypeLoader(ResultLoader):
-    """Loader that selects NEP result data based on associated model type."""
+    """Stateless loader that selects NEP result data based on associated model type."""
 
     def __init__(self, name: str, model_types: set[int], factory: NepTrainResultData|NepDipoleResultData|NepPolarizabilityResultData):
-        """Bind a NEP model-type loader to ``model_types`` and ``factory_path``."""
+        """Bind a NEP model-type loader to ``model_types`` and ``factory``."""
         self.name = name
-        self._types = set(model_types)
-
+        self._types = frozenset(model_types)
         self._factory = factory
-        self.model_type: int | None = None
+
+    @staticmethod
+    def _detect_model_type(candidate: Path) -> int:
+        """Inspect ``nep.txt`` next to ``candidate`` without mutating shared loader state."""
+        return get_nep_type(candidate.parent / 'nep.txt')
 
     def matches(self, path: PathLike) -> bool:
         """Return ``True`` when ``path`` is an XYZ file associated with target NEP types."""
         candidate = as_path(path)
-        if candidate.is_dir():
+        if candidate.is_dir() or candidate.suffix.lower() != '.xyz':
             return False
-        dir_path = candidate.parent
-        self.model_type = get_nep_type(dir_path / 'nep.txt')
-        return self.model_type in self._types and candidate.suffix.lower() == '.xyz'
+        model_type = self._detect_model_type(candidate)
+        return model_type in self._types
 
     def load(self, path: PathLike, **nep_options):
         """Materialise the configured NEP result loader for ``path``."""
-
         candidate = as_path(path)
-        if self._factory is  NepTrainResultData :
-            return self._factory.from_path(str(candidate), model_type=self.model_type, **nep_options)
+        if self._factory is NepTrainResultData:
+            model_type = self._detect_model_type(candidate)
+            return self._factory.from_path(str(candidate), model_type=model_type, **nep_options)
         return self._factory.from_path(str(candidate))
 
 
@@ -328,10 +346,22 @@ class OtherLoader(ResultLoader):
 
     @staticmethod
     def _prompt_element_mapping(suggestion, overrides=None):
-        """Open the dump import dialog on the GUI thread for unresolved types."""
-        from NepTrainKit.ui.widgets.dump_import_dialog import DumpImportDialog
+        """Invoke the registered dump-import prompt handler or fail in headless mode."""
+        handler = get_dump_import_prompt_handler()
+        if handler is None:
+            from .lammps_dump import LammpsDumpError
 
-        return DumpImportDialog.ask_on_gui_thread(suggestion, overrides)
+            missing = tuple(getattr(suggestion, "missing", ()) or ())
+            missing_text = (
+                ", ".join(str(value) for value in missing)
+                if missing
+                else "unknown"
+            )
+            raise LammpsDumpError(
+                f"Missing element mapping for LAMMPS dump atom type(s) ({missing_text}) "
+                "in headless/CLI mode; pass an explicit element_map."
+            )
+        return handler(suggestion, overrides)
 
 
 register_result_loader(DeepmdFolderLoader())

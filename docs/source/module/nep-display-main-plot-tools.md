@@ -1,7 +1,7 @@
 # 主图区：看图、选择与处理数据
 
-这一页对应软件左侧主图区及其竖向工具栏。目录顺序与界面按钮从上到下保持一致。
-点击左侧目录中的具体工具，可以直接查看参数、默认行为和执行结果。
+主图区上方的工具栏会随左侧面板宽度自动收放。点击 `⋯` 可以找到收起的工具。
+导出描述符时，请使用窗口顶部 `保存` 旁的下拉菜单。
 
 ```{toctree}
 :maxdepth: 1
@@ -23,7 +23,7 @@ nep-main-tool-training-audit
 nep-main-tool-distributions
 ```
 
-## 按界面顺序选择工具
+## 选择工具
 
 | 界面按钮 | 什么时候用 | 参数入口 |
 | --- | --- | --- |
@@ -36,7 +36,7 @@ nep-main-tool-distributions
 | `查找非物理结构` | 查找近邻距离异常结构 | [查找非物理结构](nep-main-tool-nonphysical.md) |
 | `检查净力` | 按净力阈值检查标签 | [检查净力](nep-main-tool-net-force.md) |
 | `编辑信息` | 批量增加、删除或重命名 metadata | [编辑信息](nep-main-tool-edit-info.md) |
-| `导出结构描述符` | 导出当前数据的结构描述符 | [导出结构描述符](nep-main-tool-export-descriptor.md) |
+| 顶部 `保存` → `导出所选结构描述符（N）…` | 将选中结构的描述符保存为文本 | [导出结构描述符](nep-main-tool-export-descriptor.md) |
 | `能量基线平移` | 拟合并应用能量基线平移 | [能量基线平移](nep-main-tool-energy-shift.md) |
 | `DFT D3` | 增加或移除 DFT-D3 修正 | [DFT-D3 修正](nep-main-tool-dft-d3.md) |
 | `训练集评估` | 打开训练集整体质量评估 | [训练集评估](nep-main-tool-training-audit.md) |

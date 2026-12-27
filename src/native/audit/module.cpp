@@ -10,13 +10,29 @@
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
+#include "neptrainkit/native/parallel.hpp"
 #include "neptrainkit/native/periodic_neighbors.hpp"
 
 namespace py = pybind11;
 
 namespace {
+
+template <typename Scalar>
+using ContiguousArray = py::array_t<Scalar, py::array::c_style | py::array::forcecast>;
+
+inline py::array ensure_array(const py::object& obj, const char* name) {
+    if (py::isinstance<py::array>(obj)) {
+        return py::reinterpret_borrow<py::array>(obj);
+    }
+    py::array arr = py::array::ensure(obj);
+    if (!arr) {
+        throw std::invalid_argument(std::string(name) + " must be a numeric array");
+    }
+    return arr;
+}
 
 struct NeighborFrame {
     std::vector<std::int32_t> centers;
@@ -36,7 +52,24 @@ Scalar determinant(const Scalar* a) {
          + a[2] * (a[3] * a[7] - a[4] * a[6]);
 }
 
-int periodic_independence(const double* cell, const std::uint8_t* pbc) {
+template <typename CoordReal>
+double determinant_d(const CoordReal* a) {
+    const double a0 = static_cast<double>(a[0]);
+    const double a1 = static_cast<double>(a[1]);
+    const double a2 = static_cast<double>(a[2]);
+    const double a3 = static_cast<double>(a[3]);
+    const double a4 = static_cast<double>(a[4]);
+    const double a5 = static_cast<double>(a[5]);
+    const double a6 = static_cast<double>(a[6]);
+    const double a7 = static_cast<double>(a[7]);
+    const double a8 = static_cast<double>(a[8]);
+    return a0 * (a4 * a8 - a5 * a7)
+         - a1 * (a3 * a8 - a5 * a6)
+         + a2 * (a3 * a7 - a4 * a6);
+}
+
+template <typename CoordReal>
+int periodic_independence(const CoordReal* cell, const std::uint8_t* pbc) {
     double basis[9] = {0.0};
     int basis_count = 0;
     bool ambiguous = false;
@@ -44,7 +77,11 @@ int periodic_independence(const double* cell, const std::uint8_t* pbc) {
         if (!pbc[row]) {
             continue;
         }
-        double vector[3] = {cell[3 * row], cell[3 * row + 1], cell[3 * row + 2]};
+        double vector[3] = {
+            static_cast<double>(cell[3 * row]),
+            static_cast<double>(cell[3 * row + 1]),
+            static_cast<double>(cell[3 * row + 2]),
+        };
         for (int pass = 0; pass < 2; ++pass) {
             for (int previous = 0; previous < basis_count; ++previous) {
                 const double* direction = basis + 3 * previous;
@@ -72,9 +109,10 @@ int periodic_independence(const double* cell, const std::uint8_t* pbc) {
     return ambiguous ? 2 : 1;
 }
 
-std::uint8_t cell_status(const double* cell, const std::uint8_t* pbc) {
+template <typename CoordReal>
+std::uint8_t cell_status(const CoordReal* cell, const std::uint8_t* pbc) {
     for (int value = 0; value < 9; ++value) {
-        if (!std::isfinite(cell[value])) {
+        if (!std::isfinite(static_cast<double>(cell[value]))) {
             return 0;
         }
     }
@@ -86,10 +124,10 @@ std::uint8_t cell_status(const double* cell, const std::uint8_t* pbc) {
         if (!pbc[row]) {
             continue;
         }
-        const double squared_norm =
-            cell[3 * row] * cell[3 * row]
-            + cell[3 * row + 1] * cell[3 * row + 1]
-            + cell[3 * row + 2] * cell[3 * row + 2];
+        const double x = static_cast<double>(cell[3 * row]);
+        const double y = static_cast<double>(cell[3 * row + 1]);
+        const double z = static_cast<double>(cell[3 * row + 2]);
+        const double squared_norm = x * x + y * y + z * z;
         if (squared_norm <= 1.0e-24) {
             return 0;
         }
@@ -101,16 +139,16 @@ std::uint8_t cell_status(const double* cell, const std::uint8_t* pbc) {
     if (independence == 2) {
         return 4;
     }
-    const bool invertible = std::abs(determinant(cell)) > 1.0e-12;
+    const bool invertible = std::abs(determinant_d(cell)) > 1.0e-12;
     return static_cast<std::uint8_t>(1 | (invertible ? 2 : 0));
 }
 
-
+template <typename CoordReal>
 void collect_cutoff_neighbors_frame(
-    const double* positions,
+    const CoordReal* positions,
     std::int64_t begin,
     std::int64_t end,
-    const double* cell,
+    const CoordReal* cell,
     const std::uint8_t* pbc,
     double cutoff,
     NeighborFrame& output
@@ -187,30 +225,39 @@ py::array_t<std::uint8_t> scaled_radii_collision_mask(
     auto* result_data = result.mutable_data();
     {
         py::gil_scoped_release release;
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static)
-#endif
-        for (py::ssize_t frame = 0; frame < frame_count; ++frame) {
-            const std::int64_t begin = offset_data[frame];
-            const std::int64_t end = offset_data[frame + 1];
-            if (end - begin < 2) {
-                result_data[frame] = 0;
-                continue;
+        const std::size_t count = static_cast<std::size_t>(frame_count);
+        const std::size_t chunk_size = neptrainkit::native::adaptive_dynamic_chunk_size(
+            count, neptrainkit::native::default_worker_count(), 8
+        );
+        neptrainkit::native::parallel_for_dynamic_chunks(
+            count,
+            0,
+            chunk_size,
+            [&](std::size_t begin_frame, std::size_t end_frame) {
+                for (std::size_t idx = begin_frame; idx < end_frame; ++idx) {
+                    const py::ssize_t frame = static_cast<py::ssize_t>(idx);
+                    const std::int64_t begin = offset_data[frame];
+                    const std::int64_t end = offset_data[frame + 1];
+                    if (end - begin < 2) {
+                        result_data[frame] = 0;
+                        continue;
+                    }
+                    const std::uint8_t* raw_flags = pbc_data + 3 * frame;
+                    const bool flags[3] = {
+                        raw_flags[0] != 0, raw_flags[1] != 0, raw_flags[2] != 0
+                    };
+                    const neptrainkit::native::PeriodicNeighborSearch<float> search(
+                        position_data + 3 * begin,
+                        end - begin,
+                        cell_data + 9 * frame,
+                        flags
+                    );
+                    result_data[frame] = search.any_distinct_pair_below_scaled_radii(
+                        radius_data + begin, coefficient
+                    ) ? 1 : 0;
+                }
             }
-            const std::uint8_t* raw_flags = pbc_data + 3 * frame;
-            const bool flags[3] = {
-                raw_flags[0] != 0, raw_flags[1] != 0, raw_flags[2] != 0
-            };
-            const neptrainkit::native::PeriodicNeighborSearch<float> search(
-                position_data + 3 * begin,
-                end - begin,
-                cell_data + 9 * frame,
-                flags
-            );
-            result_data[frame] = search.any_distinct_pair_below_scaled_radii(
-                radius_data + begin, coefficient
-            ) ? 1 : 0;
-        }
+        );
     }
     return result;
 }
@@ -299,11 +346,12 @@ py::array_t<std::int32_t> scaled_radii_collision_pairs(
     return result;
 }
 
-py::array_t<std::uint8_t> short_distance_mask(
-    py::array_t<double, py::array::c_style | py::array::forcecast> positions,
-    py::array_t<std::int64_t, py::array::c_style | py::array::forcecast> offsets,
-    py::array_t<double, py::array::c_style | py::array::forcecast> cells,
-    py::array_t<std::uint8_t, py::array::c_style | py::array::forcecast> pbc,
+template <typename CoordReal>
+py::array_t<std::uint8_t> short_distance_mask_impl(
+    ContiguousArray<CoordReal> positions,
+    ContiguousArray<std::int64_t> offsets,
+    ContiguousArray<CoordReal> cells,
+    ContiguousArray<std::uint8_t> pbc,
     double cutoff
 ) {
     const auto position_info = positions.request();
@@ -340,51 +388,99 @@ py::array_t<std::uint8_t> short_distance_mask(
         }
     }
 
-    const auto* cell_data = static_cast<const double*>(cell_info.ptr);
+    const auto* cell_data = static_cast<const CoordReal*>(cell_info.ptr);
     const auto* pbc_data = static_cast<const std::uint8_t*>(pbc_info.ptr);
     for (py::ssize_t frame = 0; frame < frame_count; ++frame) {
         const std::uint8_t* flags = pbc_data + 3 * frame;
         if ((flags[0] || flags[1] || flags[2]) &&
-            std::abs(determinant(cell_data + 9 * frame)) <= 1.0e-12) {
+            std::abs(determinant_d(cell_data + 9 * frame)) <= 1.0e-12) {
             throw std::invalid_argument("periodic native scans require a nonsingular cell");
         }
     }
 
     py::array_t<std::uint8_t> result(frame_count);
     auto* result_data = result.mutable_data();
-    const auto* position_data = static_cast<const double*>(position_info.ptr);
+    const auto* position_data = static_cast<const CoordReal*>(position_info.ptr);
 
     {
         py::gil_scoped_release release;
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static)
-#endif
-        for (py::ssize_t frame = 0; frame < frame_count; ++frame) {
-            const std::int64_t begin = offset_data[frame];
-            const std::int64_t end = offset_data[frame + 1];
-            if (end - begin < 2) {
-                result_data[frame] = 0;
-                continue;
+        const std::size_t count = static_cast<std::size_t>(frame_count);
+        const std::size_t chunk_size = neptrainkit::native::adaptive_dynamic_chunk_size(
+            count, neptrainkit::native::default_worker_count(), 8
+        );
+        neptrainkit::native::parallel_for_dynamic_chunks(
+            count,
+            0,
+            chunk_size,
+            [&](std::size_t begin_frame, std::size_t end_frame) {
+                for (std::size_t idx = begin_frame; idx < end_frame; ++idx) {
+                    const py::ssize_t frame = static_cast<py::ssize_t>(idx);
+                    const std::int64_t begin = offset_data[frame];
+                    const std::int64_t end = offset_data[frame + 1];
+                    if (end - begin < 2) {
+                        result_data[frame] = 0;
+                        continue;
+                    }
+                    const std::uint8_t* raw_flags = pbc_data + 3 * frame;
+                    const bool flags[3] = {
+                        raw_flags[0] != 0, raw_flags[1] != 0, raw_flags[2] != 0
+                    };
+                    const neptrainkit::native::PeriodicNeighborSearch<double> search(
+                        position_data + 3 * begin,
+                        end - begin,
+                        cell_data + 9 * frame,
+                        flags
+                    );
+                    result_data[frame] = search.any_distinct_pair_within(cutoff) ? 1 : 0;
+                }
             }
-            const std::uint8_t* raw_flags = pbc_data + 3 * frame;
-            const bool flags[3] = {
-                raw_flags[0] != 0, raw_flags[1] != 0, raw_flags[2] != 0
-            };
-            const neptrainkit::native::PeriodicNeighborSearch<double> search(
-                position_data + 3 * begin,
-                end - begin,
-                cell_data + 9 * frame,
-                flags
-            );
-            result_data[frame] = search.any_distinct_pair_within(cutoff) ? 1 : 0;
-        }
+        );
     }
     return result;
 }
 
-py::array_t<std::uint8_t> cell_status_mask(
-    py::array_t<double, py::array::c_style | py::array::forcecast> cells,
-    py::array_t<std::uint8_t, py::array::c_style | py::array::forcecast> pbc
+py::array_t<std::uint8_t> short_distance_mask(
+    const py::object& positions_obj,
+    ContiguousArray<std::int64_t> offsets,
+    const py::object& cells_obj,
+    ContiguousArray<std::uint8_t> pbc,
+    double cutoff
+) {
+    const py::array positions_arr = ensure_array(positions_obj, "positions");
+    const py::array cells_arr = ensure_array(cells_obj, "cells");
+    if (py::isinstance<py::array_t<float>>(positions_arr) &&
+        py::isinstance<py::array_t<float>>(cells_arr)) {
+        auto typed_positions = ContiguousArray<float>::ensure(positions_arr);
+        auto typed_cells = ContiguousArray<float>::ensure(cells_arr);
+        if (!typed_positions || !typed_cells) {
+            throw std::invalid_argument("positions and cells must be numeric arrays");
+        }
+        return short_distance_mask_impl<float>(
+            std::move(typed_positions),
+            std::move(offsets),
+            std::move(typed_cells),
+            std::move(pbc),
+            cutoff
+        );
+    }
+    auto typed_positions = ContiguousArray<double>::ensure(positions_arr);
+    auto typed_cells = ContiguousArray<double>::ensure(cells_arr);
+    if (!typed_positions || !typed_cells) {
+        throw std::invalid_argument("positions and cells must be numeric arrays");
+    }
+    return short_distance_mask_impl<double>(
+        std::move(typed_positions),
+        std::move(offsets),
+        std::move(typed_cells),
+        std::move(pbc),
+        cutoff
+    );
+}
+
+template <typename CoordReal>
+py::array_t<std::uint8_t> cell_status_mask_impl(
+    ContiguousArray<CoordReal> cells,
+    ContiguousArray<std::uint8_t> pbc
 ) {
     const auto cell_info = cells.request();
     const auto pbc_info = pbc.request();
@@ -395,27 +491,54 @@ py::array_t<std::uint8_t> cell_status_mask(
     if (pbc_info.ndim != 2 || pbc_info.shape[0] != frame_count || pbc_info.shape[1] != 3) {
         throw std::invalid_argument("pbc must have shape (M, 3)");
     }
-    const auto* cell_data = static_cast<const double*>(cell_info.ptr);
+    const auto* cell_data = static_cast<const CoordReal*>(cell_info.ptr);
     const auto* pbc_data = static_cast<const std::uint8_t*>(pbc_info.ptr);
     py::array_t<std::uint8_t> result(frame_count);
     auto* result_data = result.mutable_data();
     {
         py::gil_scoped_release release;
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static)
-#endif
-        for (py::ssize_t frame = 0; frame < frame_count; ++frame) {
-            result_data[frame] = cell_status(cell_data + 9 * frame, pbc_data + 3 * frame);
-        }
+        neptrainkit::native::parallel_for_chunks(
+            static_cast<std::size_t>(frame_count),
+            0,
+            [&](std::size_t begin_frame, std::size_t end_frame) {
+                for (std::size_t idx = begin_frame; idx < end_frame; ++idx) {
+                    const py::ssize_t frame = static_cast<py::ssize_t>(idx);
+                    result_data[frame] = cell_status(
+                        cell_data + 9 * frame, pbc_data + 3 * frame
+                    );
+                }
+            },
+            1024
+        );
     }
     return result;
 }
 
-py::tuple cutoff_neighbor_pairs(
-    py::array_t<double, py::array::c_style | py::array::forcecast> positions,
-    py::array_t<std::int64_t, py::array::c_style | py::array::forcecast> offsets,
-    py::array_t<double, py::array::c_style | py::array::forcecast> cells,
-    py::array_t<std::uint8_t, py::array::c_style | py::array::forcecast> pbc,
+py::array_t<std::uint8_t> cell_status_mask(
+    const py::object& cells_obj,
+    ContiguousArray<std::uint8_t> pbc
+) {
+    const py::array cells_arr = ensure_array(cells_obj, "cells");
+    if (py::isinstance<py::array_t<float>>(cells_arr)) {
+        auto typed_cells = ContiguousArray<float>::ensure(cells_arr);
+        if (!typed_cells) {
+            throw std::invalid_argument("cells must be a numeric array");
+        }
+        return cell_status_mask_impl<float>(std::move(typed_cells), std::move(pbc));
+    }
+    auto typed_cells = ContiguousArray<double>::ensure(cells_arr);
+    if (!typed_cells) {
+        throw std::invalid_argument("cells must be a numeric array");
+    }
+    return cell_status_mask_impl<double>(std::move(typed_cells), std::move(pbc));
+}
+
+template <typename CoordReal>
+py::tuple cutoff_neighbor_pairs_impl(
+    ContiguousArray<CoordReal> positions,
+    ContiguousArray<std::int64_t> offsets,
+    ContiguousArray<CoordReal> cells,
+    ContiguousArray<std::uint8_t> pbc,
     double cutoff
 ) {
     const auto position_info = positions.request();
@@ -439,9 +562,9 @@ py::tuple cutoff_neighbor_pairs(
     if (pbc_info.ndim != 2 || pbc_info.shape[0] != frame_count || pbc_info.shape[1] != 3) {
         throw std::invalid_argument("pbc must have shape (M, 3)");
     }
-    const auto* position_data = static_cast<const double*>(position_info.ptr);
+    const auto* position_data = static_cast<const CoordReal*>(position_info.ptr);
     const auto* offset_data = static_cast<const std::int64_t*>(offset_info.ptr);
-    const auto* cell_data = static_cast<const double*>(cell_info.ptr);
+    const auto* cell_data = static_cast<const CoordReal*>(cell_info.ptr);
     const auto* pbc_data = static_cast<const std::uint8_t*>(pbc_info.ptr);
     const std::int64_t atom_count = static_cast<std::int64_t>(position_info.shape[0]);
     if (offset_data[0] != 0 || offset_data[frame_count] != atom_count) {
@@ -453,7 +576,7 @@ py::tuple cutoff_neighbor_pairs(
         }
         const std::uint8_t* flags = pbc_data + 3 * frame;
         if ((flags[0] || flags[1] || flags[2]) &&
-            std::abs(determinant(cell_data + 9 * frame)) <= 1.0e-12) {
+            std::abs(determinant_d(cell_data + 9 * frame)) <= 1.0e-12) {
             throw std::invalid_argument("periodic native scans require a nonsingular cell");
         }
     }
@@ -461,19 +584,29 @@ py::tuple cutoff_neighbor_pairs(
     std::vector<NeighborFrame> frames(static_cast<std::size_t>(frame_count));
     {
         py::gil_scoped_release release;
-#ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 8)
-#endif
-        for (py::ssize_t frame = 0; frame < frame_count; ++frame) {
-            collect_cutoff_neighbors_frame(
-                position_data,
-                offset_data[frame],
-                offset_data[frame + 1],
-                cell_data + 9 * frame,
-                pbc_data + 3 * frame,
-                cutoff,
-                frames[static_cast<std::size_t>(frame)]);
-        }
+        const std::size_t count = static_cast<std::size_t>(frame_count);
+        const std::size_t chunk_size = neptrainkit::native::adaptive_dynamic_chunk_size(
+            count, neptrainkit::native::default_worker_count(), 8
+        );
+        neptrainkit::native::parallel_for_dynamic_chunks(
+            count,
+            0,
+            chunk_size,
+            [&](std::size_t begin_frame, std::size_t end_frame) {
+                for (std::size_t idx = begin_frame; idx < end_frame; ++idx) {
+                    const py::ssize_t frame = static_cast<py::ssize_t>(idx);
+                    collect_cutoff_neighbors_frame(
+                        position_data,
+                        offset_data[frame],
+                        offset_data[frame + 1],
+                        cell_data + 9 * frame,
+                        pbc_data + 3 * frame,
+                        cutoff,
+                        frames[idx]
+                    );
+                }
+            }
+        );
     }
 
     py::array_t<std::int64_t> pair_offsets(frame_count + 1);
@@ -503,14 +636,53 @@ py::tuple cutoff_neighbor_pairs(
     return py::make_tuple(pair_offsets, centers, neighbors, distances);
 }
 
-py::tuple local_chemistry_summary(
-    py::array_t<double, py::array::c_style | py::array::forcecast> positions,
-    py::array_t<std::int64_t, py::array::c_style | py::array::forcecast> atom_offsets,
-    py::array_t<double, py::array::c_style | py::array::forcecast> cells,
-    py::array_t<std::uint8_t, py::array::c_style | py::array::forcecast> pbc,
-    py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> atom_types,
-    py::array_t<double, py::array::c_style | py::array::forcecast> cutoff_matrices,
-    py::array_t<std::uint8_t, py::array::c_style | py::array::forcecast> detail_mask
+py::tuple cutoff_neighbor_pairs(
+    const py::object& positions_obj,
+    ContiguousArray<std::int64_t> offsets,
+    const py::object& cells_obj,
+    ContiguousArray<std::uint8_t> pbc,
+    double cutoff
+) {
+    const py::array positions_arr = ensure_array(positions_obj, "positions");
+    const py::array cells_arr = ensure_array(cells_obj, "cells");
+    if (py::isinstance<py::array_t<float>>(positions_arr) &&
+        py::isinstance<py::array_t<float>>(cells_arr)) {
+        auto typed_positions = ContiguousArray<float>::ensure(positions_arr);
+        auto typed_cells = ContiguousArray<float>::ensure(cells_arr);
+        if (!typed_positions || !typed_cells) {
+            throw std::invalid_argument("positions and cells must be numeric arrays");
+        }
+        return cutoff_neighbor_pairs_impl<float>(
+            std::move(typed_positions),
+            std::move(offsets),
+            std::move(typed_cells),
+            std::move(pbc),
+            cutoff
+        );
+    }
+    auto typed_positions = ContiguousArray<double>::ensure(positions_arr);
+    auto typed_cells = ContiguousArray<double>::ensure(cells_arr);
+    if (!typed_positions || !typed_cells) {
+        throw std::invalid_argument("positions and cells must be numeric arrays");
+    }
+    return cutoff_neighbor_pairs_impl<double>(
+        std::move(typed_positions),
+        std::move(offsets),
+        std::move(typed_cells),
+        std::move(pbc),
+        cutoff
+    );
+}
+
+template <typename CoordReal>
+py::tuple local_chemistry_summary_impl(
+    ContiguousArray<CoordReal> positions,
+    ContiguousArray<std::int64_t> atom_offsets,
+    ContiguousArray<CoordReal> cells,
+    ContiguousArray<std::uint8_t> pbc,
+    ContiguousArray<std::int32_t> atom_types,
+    ContiguousArray<double> cutoff_matrices,
+    ContiguousArray<std::uint8_t> detail_mask
 ) {
     const auto position_info = positions.request();
     const auto offset_info = atom_offsets.request();
@@ -541,9 +713,9 @@ py::tuple local_chemistry_summary(
         throw std::invalid_argument("detail_mask must have shape (S, T * (T + 1) / 2)");
     }
 
-    const auto* position_data = static_cast<const double*>(position_info.ptr);
+    const auto* position_data = static_cast<const CoordReal*>(position_info.ptr);
     const auto* offset_data = static_cast<const std::int64_t*>(offset_info.ptr);
-    const auto* cell_data = static_cast<const double*>(cell_info.ptr);
+    const auto* cell_data = static_cast<const CoordReal*>(cell_info.ptr);
     const auto* pbc_data = static_cast<const std::uint8_t*>(pbc_info.ptr);
     const auto* type_data = static_cast<const std::int32_t*>(type_info.ptr);
     const auto* cutoff_data = static_cast<const double*>(cutoff_info.ptr);
@@ -570,7 +742,7 @@ py::tuple local_chemistry_summary(
         }
         const std::uint8_t* flags = pbc_data + 3 * frame;
         if ((flags[0] || flags[1] || flags[2]) &&
-            std::abs(determinant(cell_data + 9 * frame)) <= 1.0e-12) {
+            std::abs(determinant_d(cell_data + 9 * frame)) <= 1.0e-12) {
             throw std::invalid_argument("periodic local chemistry requires a nonsingular cell");
         }
     }
@@ -588,181 +760,190 @@ py::tuple local_chemistry_summary(
 
     {
         py::gil_scoped_release release;
-#ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 8)
-#endif
-        for (py::ssize_t frame = 0; frame < frame_count; ++frame) {
-            const std::int64_t atom_begin = offset_data[frame];
-            const std::int64_t atom_end = offset_data[frame + 1];
-            const std::int32_t frame_atom_count = static_cast<std::int32_t>(atom_end - atom_begin);
-            NeighborFrame edges;
-            collect_cutoff_neighbors_frame(
-                position_data,
-                atom_begin,
-                atom_end,
-                cell_data + 9 * frame,
-                pbc_data + 3 * frame,
-                maximum_cutoff,
-                edges
-            );
-
-            std::vector<std::int32_t> populations(static_cast<std::size_t>(type_count), 0);
-            for (std::int64_t atom = atom_begin; atom < atom_end; ++atom) {
-                ++populations[static_cast<std::size_t>(type_data[atom])];
-            }
-            const std::size_t scope_pair_count = static_cast<std::size_t>(scope_count * type_pair_count);
-            std::vector<std::int32_t> nonself_opportunities(scope_pair_count, 0);
-            std::vector<std::int32_t> self_opportunities(scope_pair_count, 0);
-            std::vector<std::int32_t> contacts(scope_pair_count, 0);
-            std::vector<std::uint8_t> first_exposed(
-                scope_pair_count * static_cast<std::size_t>(frame_atom_count), 0
-            );
-            std::vector<std::uint8_t> second_exposed(
-                scope_pair_count * static_cast<std::size_t>(frame_atom_count), 0
-            );
-            std::vector<std::vector<double>> normalized_by_code(scope_pair_count);
-            std::vector<double> code_cutoffs(scope_pair_count, 0.0);
-            std::vector<std::uint8_t> active_codes(scope_pair_count, 0);
-            std::vector<std::size_t> nonself_codes;
-            std::vector<std::size_t> self_codes;
-            nonself_codes.reserve(scope_pair_count);
-            self_codes.reserve(static_cast<std::size_t>(scope_count * type_count));
-            std::int32_t active_type_pair = 0;
-            for (std::int32_t first = 0; first < type_count; ++first) {
-                for (
-                    std::int32_t second = first;
-                    second < type_count;
-                    ++second, ++active_type_pair
-                ) {
-                    const bool same_type = first == second;
-                    const bool co_occurring =
-                        populations[static_cast<std::size_t>(first)] >= (same_type ? 2 : 1) &&
-                        populations[static_cast<std::size_t>(second)] >= 1;
-                    if (!co_occurring) continue;
-                    for (py::ssize_t scope = 0; scope < scope_count; ++scope) {
-                        const std::size_t code = static_cast<std::size_t>(
-                            scope * type_pair_count + active_type_pair
-                        );
-                        code_cutoffs[code] = cutoff_data[
-                            (scope * type_count + first) * type_count + second
-                        ];
-                        active_codes[code] = 1;
-                        nonself_codes.push_back(code);
-                        if (same_type) self_codes.push_back(code);
-                    }
-                }
-            }
-
-            for (std::size_t edge = 0; edge < edges.centers.size(); ++edge) {
-                const std::int32_t center = edges.centers[edge];
-                const std::int32_t neighbor = edges.neighbors[edge];
-                const double distance = edges.distances[edge];
-                const std::int32_t center_type = type_data[atom_begin + center];
-                const std::int32_t neighbor_type = type_data[atom_begin + neighbor];
-                const bool same_parent = center == neighbor;
-                for (py::ssize_t scope = 0; scope < scope_count; ++scope) {
-                    const double cutoff = cutoff_data[
-                        (scope * type_count + center_type) * type_count + neighbor_type
-                    ];
-                    if (distance < cutoff) {
-                        const std::int64_t global_center = atom_begin + center;
-                        ++count_data[scope * total_atoms + global_center];
-                        ++type_count_data[
-                            (scope * total_atoms + global_center) * type_count + neighbor_type
-                        ];
-                    }
-                }
-
-                const auto& opportunity_codes = same_parent ? self_codes : nonself_codes;
-                for (const std::size_t code : opportunity_codes) {
-                    if (distance >= code_cutoffs[code]) continue;
-                    if (same_parent) {
-                        ++self_opportunities[code];
-                    } else {
-                        ++nonself_opportunities[code];
-                    }
-                }
-
-                const std::int32_t first_type = std::min(center_type, neighbor_type);
-                const std::int32_t second_type = std::max(center_type, neighbor_type);
-                const std::int32_t actual_type_pair =
-                    first_type * type_count - first_type * (first_type - 1) / 2
-                    + second_type - first_type;
-                for (py::ssize_t scope = 0; scope < scope_count; ++scope) {
-                    const std::size_t code = static_cast<std::size_t>(
-                        scope * type_pair_count + actual_type_pair
+        const std::size_t count = static_cast<std::size_t>(frame_count);
+        const std::size_t chunk_size = neptrainkit::native::adaptive_dynamic_chunk_size(
+            count, neptrainkit::native::default_worker_count(), 8
+        );
+        neptrainkit::native::parallel_for_dynamic_chunks(
+            count,
+            0,
+            chunk_size,
+            [&](std::size_t begin_frame, std::size_t end_frame) {
+                for (std::size_t idx = begin_frame; idx < end_frame; ++idx) {
+                    const py::ssize_t frame = static_cast<py::ssize_t>(idx);
+                    const std::int64_t atom_begin = offset_data[frame];
+                    const std::int64_t atom_end = offset_data[frame + 1];
+                    const std::int32_t frame_atom_count = static_cast<std::int32_t>(atom_end - atom_begin);
+                    NeighborFrame edges;
+                    collect_cutoff_neighbors_frame(
+                        position_data,
+                        atom_begin,
+                        atom_end,
+                        cell_data + 9 * frame,
+                        pbc_data + 3 * frame,
+                        maximum_cutoff,
+                        edges
                     );
-                    const double cutoff = code_cutoffs[code];
-                    if (!active_codes[code] || distance >= cutoff) continue;
-                    ++contacts[code];
-                    const std::size_t exposure_base =
-                        code * static_cast<std::size_t>(frame_atom_count);
-                    if (center_type == first_type) {
-                        first_exposed[exposure_base + static_cast<std::size_t>(center)] = 1;
-                    } else {
-                        second_exposed[exposure_base + static_cast<std::size_t>(center)] = 1;
-                    }
-                    if (detail_data[code]) {
-                        normalized_by_code[code].push_back(distance / cutoff);
-                    }
-                }
-            }
 
-            std::int32_t type_pair = 0;
-            for (std::int32_t first = 0; first < type_count; ++first) {
-                for (std::int32_t second = first; second < type_count; ++second, ++type_pair) {
-                    const bool same_type = first == second;
-                    const std::int32_t first_count = populations[static_cast<std::size_t>(first)];
-                    const std::int32_t second_count = populations[static_cast<std::size_t>(second)];
-                    const bool co_occurring = first_count >= (same_type ? 2 : 1) && second_count >= 1;
-                    if (!co_occurring || frame_atom_count == 0) continue;
-                    for (py::ssize_t scope = 0; scope < scope_count; ++scope) {
-                        const std::size_t code = static_cast<std::size_t>(
-                            scope * type_pair_count + type_pair
-                        );
-                        const std::int64_t metric_base =
-                            (((frame * scope_count + scope) * type_pair_count + type_pair) * 8);
-                        metric_data[metric_base] = 1.0;
-                        metric_data[metric_base + 1] =
-                            nonself_opportunities[code] + self_opportunities[code];
-                        const double denominator = frame_atom_count < 2
-                            ? 1.0
-                            : static_cast<double>(frame_atom_count) * (frame_atom_count - 1);
-                        const double probability = frame_atom_count < 2
-                            ? 0.0
-                            : same_type
-                                ? static_cast<double>(first_count) * (first_count - 1) / denominator
-                                : 2.0 * first_count * second_count / denominator;
-                        metric_data[metric_base + 2] = nonself_opportunities[code] * probability
-                            + (same_type
-                                ? self_opportunities[code] * first_count /
-                                    static_cast<double>(frame_atom_count)
-                                : 0.0);
-                        metric_data[metric_base + 3] = contacts[code];
-                        metric_data[metric_base + 4] = first_count;
-                        metric_data[metric_base + 5] = same_type ? 0.0 : second_count;
-                        const std::size_t exposure_base =
-                            code * static_cast<std::size_t>(frame_atom_count);
-                        metric_data[metric_base + 6] = std::count(
-                            first_exposed.begin() + exposure_base,
-                            first_exposed.begin() + exposure_base + frame_atom_count,
-                            std::uint8_t(1)
-                        );
-                        metric_data[metric_base + 7] = std::count(
-                            second_exposed.begin() + exposure_base,
-                            second_exposed.begin() + exposure_base + frame_atom_count,
-                            std::uint8_t(1)
-                        );
-                        for (const double value : normalized_by_code[code]) {
-                            normalized[static_cast<std::size_t>(frame)].codes.push_back(
-                                static_cast<std::int32_t>(code)
+                    std::vector<std::int32_t> populations(static_cast<std::size_t>(type_count), 0);
+                    for (std::int64_t atom = atom_begin; atom < atom_end; ++atom) {
+                        ++populations[static_cast<std::size_t>(type_data[atom])];
+                    }
+                    const std::size_t scope_pair_count = static_cast<std::size_t>(scope_count * type_pair_count);
+                    std::vector<std::int32_t> nonself_opportunities(scope_pair_count, 0);
+                    std::vector<std::int32_t> self_opportunities(scope_pair_count, 0);
+                    std::vector<std::int32_t> contacts(scope_pair_count, 0);
+                    std::vector<std::uint8_t> first_exposed(
+                        scope_pair_count * static_cast<std::size_t>(frame_atom_count), 0
+                    );
+                    std::vector<std::uint8_t> second_exposed(
+                        scope_pair_count * static_cast<std::size_t>(frame_atom_count), 0
+                    );
+                    std::vector<std::vector<double>> normalized_by_code(scope_pair_count);
+                    std::vector<double> code_cutoffs(scope_pair_count, 0.0);
+                    std::vector<std::uint8_t> active_codes(scope_pair_count, 0);
+                    std::vector<std::size_t> nonself_codes;
+                    std::vector<std::size_t> self_codes;
+                    nonself_codes.reserve(scope_pair_count);
+                    self_codes.reserve(static_cast<std::size_t>(scope_count * type_count));
+                    std::int32_t active_type_pair = 0;
+                    for (std::int32_t first = 0; first < type_count; ++first) {
+                        for (
+                            std::int32_t second = first;
+                            second < type_count;
+                            ++second, ++active_type_pair
+                        ) {
+                            const bool same_type = first == second;
+                            const bool co_occurring =
+                                populations[static_cast<std::size_t>(first)] >= (same_type ? 2 : 1) &&
+                                populations[static_cast<std::size_t>(second)] >= 1;
+                            if (!co_occurring) continue;
+                            for (py::ssize_t scope = 0; scope < scope_count; ++scope) {
+                                const std::size_t code = static_cast<std::size_t>(
+                                    scope * type_pair_count + active_type_pair
+                                );
+                                code_cutoffs[code] = cutoff_data[
+                                    (scope * type_count + first) * type_count + second
+                                ];
+                                active_codes[code] = 1;
+                                nonself_codes.push_back(code);
+                                if (same_type) self_codes.push_back(code);
+                            }
+                        }
+                    }
+
+                    for (std::size_t edge = 0; edge < edges.centers.size(); ++edge) {
+                        const std::int32_t center = edges.centers[edge];
+                        const std::int32_t neighbor = edges.neighbors[edge];
+                        const double distance = edges.distances[edge];
+                        const std::int32_t center_type = type_data[atom_begin + center];
+                        const std::int32_t neighbor_type = type_data[atom_begin + neighbor];
+                        const bool same_parent = center == neighbor;
+                        for (py::ssize_t scope = 0; scope < scope_count; ++scope) {
+                            const double cutoff = cutoff_data[
+                                (scope * type_count + center_type) * type_count + neighbor_type
+                            ];
+                            if (distance < cutoff) {
+                                const std::int64_t global_center = atom_begin + center;
+                                ++count_data[scope * total_atoms + global_center];
+                                ++type_count_data[
+                                    (scope * total_atoms + global_center) * type_count + neighbor_type
+                                ];
+                            }
+                        }
+
+                        const auto& opportunity_codes = same_parent ? self_codes : nonself_codes;
+                        for (const std::size_t code : opportunity_codes) {
+                            if (distance >= code_cutoffs[code]) continue;
+                            if (same_parent) {
+                                ++self_opportunities[code];
+                            } else {
+                                ++nonself_opportunities[code];
+                            }
+                        }
+
+                        const std::int32_t first_type = std::min(center_type, neighbor_type);
+                        const std::int32_t second_type = std::max(center_type, neighbor_type);
+                        const std::int32_t actual_type_pair =
+                            first_type * type_count - first_type * (first_type - 1) / 2
+                            + second_type - first_type;
+                        for (py::ssize_t scope = 0; scope < scope_count; ++scope) {
+                            const std::size_t code = static_cast<std::size_t>(
+                                scope * type_pair_count + actual_type_pair
                             );
-                            normalized[static_cast<std::size_t>(frame)].values.push_back(value);
+                            const double cutoff = code_cutoffs[code];
+                            if (!active_codes[code] || distance >= cutoff) continue;
+                            ++contacts[code];
+                            const std::size_t exposure_base =
+                                code * static_cast<std::size_t>(frame_atom_count);
+                            if (center_type == first_type) {
+                                first_exposed[exposure_base + static_cast<std::size_t>(center)] = 1;
+                            } else {
+                                second_exposed[exposure_base + static_cast<std::size_t>(center)] = 1;
+                            }
+                            if (detail_data[code]) {
+                                normalized_by_code[code].push_back(distance / cutoff);
+                            }
+                        }
+                    }
+
+                    std::int32_t type_pair = 0;
+                    for (std::int32_t first = 0; first < type_count; ++first) {
+                        for (std::int32_t second = first; second < type_count; ++second, ++type_pair) {
+                            const bool same_type = first == second;
+                            const std::int32_t first_count = populations[static_cast<std::size_t>(first)];
+                            const std::int32_t second_count = populations[static_cast<std::size_t>(second)];
+                            const bool co_occurring = first_count >= (same_type ? 2 : 1) && second_count >= 1;
+                            if (!co_occurring || frame_atom_count == 0) continue;
+                            for (py::ssize_t scope = 0; scope < scope_count; ++scope) {
+                                const std::size_t code = static_cast<std::size_t>(
+                                    scope * type_pair_count + type_pair
+                                );
+                                const std::int64_t metric_base =
+                                    (((frame * scope_count + scope) * type_pair_count + type_pair) * 8);
+                                metric_data[metric_base] = 1.0;
+                                metric_data[metric_base + 1] =
+                                    nonself_opportunities[code] + self_opportunities[code];
+                                const double denominator = frame_atom_count < 2
+                                    ? 1.0
+                                    : static_cast<double>(frame_atom_count) * (frame_atom_count - 1);
+                                const double probability = frame_atom_count < 2
+                                    ? 0.0
+                                    : same_type
+                                        ? static_cast<double>(first_count) * (first_count - 1) / denominator
+                                        : 2.0 * first_count * second_count / denominator;
+                                metric_data[metric_base + 2] = nonself_opportunities[code] * probability
+                                    + (same_type
+                                        ? self_opportunities[code] * first_count /
+                                            static_cast<double>(frame_atom_count)
+                                        : 0.0);
+                                metric_data[metric_base + 3] = contacts[code];
+                                metric_data[metric_base + 4] = first_count;
+                                metric_data[metric_base + 5] = same_type ? 0.0 : second_count;
+                                const std::size_t exposure_base =
+                                    code * static_cast<std::size_t>(frame_atom_count);
+                                metric_data[metric_base + 6] = std::count(
+                                    first_exposed.begin() + exposure_base,
+                                    first_exposed.begin() + exposure_base + frame_atom_count,
+                                    std::uint8_t(1)
+                                );
+                                metric_data[metric_base + 7] = std::count(
+                                    second_exposed.begin() + exposure_base,
+                                    second_exposed.begin() + exposure_base + frame_atom_count,
+                                    std::uint8_t(1)
+                                );
+                                for (const double value : normalized_by_code[code]) {
+                                    normalized[idx].codes.push_back(
+                                        static_cast<std::int32_t>(code)
+                                    );
+                                    normalized[idx].values.push_back(value);
+                                }
+                            }
                         }
                     }
                 }
             }
-        }
+        );
     }
 
     std::size_t normalized_count = 0;
@@ -779,6 +960,50 @@ py::tuple local_chemistry_summary(
         }
     }
     return py::make_tuple(counts, type_counts, metrics, normalized_codes, normalized_values);
+}
+
+py::tuple local_chemistry_summary(
+    const py::object& positions_obj,
+    ContiguousArray<std::int64_t> atom_offsets,
+    const py::object& cells_obj,
+    ContiguousArray<std::uint8_t> pbc,
+    ContiguousArray<std::int32_t> atom_types,
+    ContiguousArray<double> cutoff_matrices,
+    ContiguousArray<std::uint8_t> detail_mask
+) {
+    const py::array positions_arr = ensure_array(positions_obj, "positions");
+    const py::array cells_arr = ensure_array(cells_obj, "cells");
+    if (py::isinstance<py::array_t<float>>(positions_arr) &&
+        py::isinstance<py::array_t<float>>(cells_arr)) {
+        auto typed_positions = ContiguousArray<float>::ensure(positions_arr);
+        auto typed_cells = ContiguousArray<float>::ensure(cells_arr);
+        if (!typed_positions || !typed_cells) {
+            throw std::invalid_argument("positions and cells must be numeric arrays");
+        }
+        return local_chemistry_summary_impl<float>(
+            std::move(typed_positions),
+            std::move(atom_offsets),
+            std::move(typed_cells),
+            std::move(pbc),
+            std::move(atom_types),
+            std::move(cutoff_matrices),
+            std::move(detail_mask)
+        );
+    }
+    auto typed_positions = ContiguousArray<double>::ensure(positions_arr);
+    auto typed_cells = ContiguousArray<double>::ensure(cells_arr);
+    if (!typed_positions || !typed_cells) {
+        throw std::invalid_argument("positions and cells must be numeric arrays");
+    }
+    return local_chemistry_summary_impl<double>(
+        std::move(typed_positions),
+        std::move(atom_offsets),
+        std::move(typed_cells),
+        std::move(pbc),
+        std::move(atom_types),
+        std::move(cutoff_matrices),
+        std::move(detail_mask)
+    );
 }
 
 

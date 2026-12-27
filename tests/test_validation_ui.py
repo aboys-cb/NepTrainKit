@@ -318,8 +318,8 @@ def test_import_dialog_requires_explicit_type_and_previews_reference(make_servic
     host = QWidget()
     dialog = BenchmarkImportDialog(host, service.suites())
     assert not dialog.yesButton.isEnabled()
-    assert "Choose a validation type" in dialog.status_label.text()
-    assert not dialog.browse_button.isEnabled()
+    assert dialog.browse_button.isEnabled()
+    assert dialog.path_edit.isEnabled()
     dialog.protocol_combo.setCurrentIndex(dialog.protocol_combo.findData("eos"))
     assert dialog.browse_button.isEnabled()
 
@@ -357,6 +357,20 @@ def test_import_dialog_requires_explicit_type_and_previews_reference(make_servic
     assert dialog.current_protocol().kind == "eos"
     assert [issue.level for issue in dialog.issues] == ["error"]
     assert not dialog.yesButton.isEnabled() and dialog.reference_summary is None
+
+
+def test_accuracy_entry_keeps_a_recognised_scan_in_labelled_error_mode(make_service, tmp_path):
+    service = make_service()
+    dialog = BenchmarkImportDialog(suite_name="Accuracy")
+    dialog.protocol_combo.setCurrentIndex(dialog.protocol_combo.findData("accuracy"))
+    dialog.load_file(write_xyz(tmp_path / "eos.xyz", eos_frames()))
+    assert dialog.validate() and dialog.current_protocol().spec.mode == "slices"
+    record, = dialog.import_into(service, lambda _: True)
+    assert record["protocol"] == "response" and record["summary"]["analysis"]["mode"] == "slices"
+    assert record["summary"]["label_counts"]["force"]["components"] > 0
+    dialog.protocol_combo.setCurrentIndex(dialog.protocol_combo.findData("response"))
+    assert dialog.analysis_editor.preset.isEnabled() and dialog.current_protocol().spec.mode == "scan"
+    dialog.close()
 
 
 def test_import_preview_invalidates_on_file_edit_and_type_change(make_service, tmp_path):
@@ -411,7 +425,7 @@ def test_eos_flow_chinese_labels_and_errors(make_service, tmp_path):
         host = QWidget()
         dialog = BenchmarkImportDialog(host, [], "PbTe 验证")
         assert dialog.windowTitle() == "导入参考基准集"
-        assert dialog.supplementary_button.text() == "补充信息（可选）"
+        assert dialog.notes_edit.isVisibleTo(dialog)
         assert dialog.group_field_label.text() == "分组字段"
         assert "每个构型的注释行" in dialog.group_hint.text()
         assert "config_type=B1" in dialog.group_hint.text()
@@ -478,14 +492,9 @@ def test_import_optional_notes_round_trip(make_service, tmp_path, protocol, note
         dialog.load_file(path)
         dialog.analysis_editor.set_settings({"mode": "slices"})
     assert dialog.validate() and dialog.yesButton.isEnabled()
-    assert dialog.supplementary_panel.isHidden()
+    assert not dialog.notes_edit.isHidden()
     if notes:
-        dialog.supplementary_button.click()
-        assert not dialog.supplementary_panel.isHidden()
         dialog.notes_edit.setText(f"  {notes}  ")
-        dialog.supplementary_button.click()
-        assert dialog.supplementary_panel.isHidden()
-        dialog.supplementary_button.click()
         assert dialog.notes_edit.text().strip() == notes
     record, = dialog.import_into(service, lambda _: True)
     saved = service.get_set(record["id"])
@@ -589,7 +598,6 @@ def test_import_dialog_resizes_without_squeezing_controls(tmp_path, language):
             frame.info["config_type"] = "B1"
         dialog.load_file(write_xyz(tmp_path / "eos.xyz", frames))
         dialog.group_field_combo.setCurrentIndex(dialog.group_field_combo.findData("config_type"))
-        dialog.supplementary_button.click()
         dialog.show()
         for width, height in [(1120, 740), (960, 700), (760, 600), (1120, 740)]:
             dialog.resize(width, height)
@@ -683,6 +691,7 @@ def _viewer_stub(model_id, opened, imported=None):
         validation_dot_badge=DotInfoBadge.info(),
         _validation_model_id=model_id,
         _validation_draft=None,
+        _validation_hash=None,
         _validation_library_root=library_module.resolve_library_root(),
         _validation_library_changed=False,
         _validation_status=None,
@@ -1049,6 +1058,30 @@ def test_library_switch_does_not_star_an_old_scorecard_id(scored, tmp_path, monk
     assert widget.current_model_row()["name"] == "unrelated"
 
 
+def test_viewer_checks_loaded_hash_after_same_library_reuses_id(make_service, tmp_path, monkeypatch):
+    from NepTrainKit.core.dataset.services import ModelService
+    from NepTrainKit.ui.pages.show_nep import ShowNepWidget
+
+    service = make_service()
+    monkeypatch.setenv(library_module.ENV_VAR, str(service.library.root))
+    opened = []
+    viewer = _viewer_stub(None, opened)
+    first = _capture(service, tmp_path, "first")
+    viewer.nep_result_data = SimpleNamespace(nep_txt_path=first["source_path"])
+    ShowNepWidget._associate_model_version(viewer)
+    ModelService(service.db).remove_model(first["id"])
+    replacement = _capture(service, tmp_path, "replacement")
+    assert replacement["id"] == first["id"] and replacement["content_hash"] != first["content_hash"]
+    with patch("NepTrainKit.ui.pages.show_nep.MessageManager"):
+        viewer.toggle_validation_star()
+    viewer.open_validation_scorecard()
+    assert opened == [(None, None, viewer._validation_draft)]
+    assert viewer._validation_draft.content_hash == first["content_hash"]
+    assert not service.get_model(replacement["id"])["starred"]
+    with pytest.raises(ValueError):
+        service.star_model(first["id"], expected_hash=first["content_hash"])
+
+
 def test_viewer_menu_stars_the_current_version(scored, monkeypatch):
     monkeypatch.setenv(library_module.ENV_VAR, str(scored.service.library.root))
     stub = _viewer_stub(scored.fresh["id"], [])
@@ -1111,8 +1144,16 @@ def test_viewer_footer_has_compact_validation_entry(viewer):
     assert (layout.columnStretch(0), layout.columnStretch(1)) == (1, 0)
 
 
-@pytest.mark.parametrize("width", [1100, 1450])
-def test_viewer_footer_controls_stay_put_as_dataset_status_changes(viewer, width):
+@pytest.mark.parametrize(
+    ("width", "file_name"),
+    [
+        (1360, "train_dataset.xyz"),
+        (1450, "long_training_dataset_name.xyz"),
+    ],
+)
+def test_viewer_footer_controls_stay_put_as_dataset_status_changes(viewer, width, file_name):
+    from NepTrainKit import palette
+
     viewer.resize(width, 720)
     viewer.show()
     QApplication.processEvents()
@@ -1124,14 +1165,42 @@ def test_viewer_footer_controls_stay_put_as_dataset_status_changes(viewer, width
 
     initial = positions()
     assert [point.x() for point in initial] == sorted(point.x() for point in initial)
-    assert initial[-1].x() < viewer.dataset_info_label.mapTo(viewer, viewer.dataset_info_label.rect().topLeft()).x()
-    viewer._set_path_label_text("Current file: {file_name}", file_name="long_training_dataset_name.xyz")
-    viewer.dataset_info_label.setText("Orig 2448 | Now 2440 | Rm 8 | Sel 256 | Rej 100")
+    assert initial[-1].x() < viewer.dataset_pills_strip.mapTo(viewer, viewer.dataset_pills_strip.rect().topLeft()).x()
+
+    viewer._set_path_label_text("Current file: {file_name}", file_name=file_name)
+    QApplication.processEvents()
+    loaded_positions = positions()
+    assert [point.x() for point in loaded_positions] == sorted(point.x() for point in loaded_positions)
+    path_right = viewer.path_label.mapTo(viewer, viewer.path_label.rect().topRight()).x()
+    assert path_right < loaded_positions[0].x()
+
+    viewer.dataset_info_label.setText("Total 2,448 | Active 2,440 | Sel 256 | Rm 8 | Bad 100")
+    viewer.dataset_pills_strip.set_pills(
+        [
+            ("Total 2,448", palette.TEXT_PRIMARY, palette.SURFACE_SUBTLE, palette.BORDER_SUBTLE),
+            ("Active 2,440", palette.ACCENT_PRESSED, palette.ACCENT_SOFT, palette.ACCENT_BORDER),
+            ("Sel 256", "#C2410C", "#FFF4E6", "#FED7AA"),
+            ("Rm 8", palette.WARNING, palette.WARNING_SOFT, palette.WARNING_BORDER),
+            ("Bad 100", palette.DANGER, palette.DANGER_SOFT, palette.DANGER_BORDER),
+        ]
+    )
+    viewer._sync_status_counter_separators()
     for badge in ("dot", 123, None):
         viewer._show_validation_badge(badge)
         QApplication.processEvents()
-        assert positions() == initial
-        assert viewer.dataset_info_label.width() >= viewer.dataset_info_label.sizeHint().width()
+        assert positions() == loaded_positions
+        pills_left = viewer.dataset_pills_strip.mapTo(viewer, viewer.dataset_pills_strip.rect().topLeft()).x()
+        assert loaded_positions[-1].x() + viewer.validation_button.width() < pills_left
+        assert viewer.dataset_pills_strip.width() >= viewer.dataset_pills_strip.sizeHint().width()
+        if badge is None:
+            assert viewer._validation_badge_slot.isHidden()
+        else:
+            assert not viewer._validation_badge_slot.isHidden()
+            slot_left = viewer._validation_badge_slot.mapTo(
+                viewer, viewer._validation_badge_slot.rect().topLeft()
+            ).x()
+            val_right = loaded_positions[-1].x() + viewer.validation_button.width()
+            assert 0 <= slot_left - val_right <= 4
 
 
 def test_viewer_elides_only_the_file_name(viewer):
@@ -1500,3 +1569,144 @@ def test_subplot_wheel_scrolls_by_default_and_zoom_is_explicit_and_gentle(axis):
     np.testing.assert_allclose(plot.viewRange(), before)
     assert scroll.value() > 50
     panel.close(); panel.deleteLater()
+
+
+def test_virial_only_result_is_visible_in_overview_and_group_table(make_service, model_file, tmp_path):
+    import numpy as np
+    from ase.io import write
+    from NepTrainKit.ui.views.validation_workspace import ValidationWorkspace
+
+    service = make_service()
+    frame = efv_frames(1)[0]
+    frame.calc = None
+    frame.info["virial"] = np.zeros(9)
+    path = tmp_path / "virial.xyz"
+    write(path, frame)
+    reference = service.import_set(path, name="virial", protocol="efv", provenance={})
+    suite = service.create_suite("stress", [reference["id"]])
+    model = service.capture_model(model_file)
+    service.run_suite(model["id"], suite["id"])
+    widget = ValidationWorkspace(service=service)
+    widget.open_scorecard(suite["id"], model["id"])
+    assert widget.item_table.item(0, 5).text() == "0 meV/atom"
+    table = widget.metrics_model
+    assert table._metric_keys == ("virial_rmse",)
+    assert table.headerData(1, Qt.Orientation.Horizontal) == "Virial RMSE\n(meV/atom)"
+    assert table.index(0, 1).data() == "0"
+    assert table.index(0, 2).data() == "Completed"
+    widget.deleteLater()
+
+
+@pytest.mark.parametrize("outcome", ["draft", "missing", "another_project", "preferred_project"])
+def test_viewer_handoff_checks_the_scorecard_rows_before_selecting(tmp_path, make_service, monkeypatch, outcome):
+    from NepTrainKit.core.dataset.services import ModelService
+    from NepTrainKit.core.validation.service import ModelDraft
+    from NepTrainKit.main import NepTrainKitMainWindow
+    from NepTrainKit.ui.pages import data_manager
+    from NepTrainKit.ui.pages.show_nep import ShowNepWidget
+
+    service = make_service()
+    monkeypatch.setenv(library_module.ENV_VAR, str(service.library.root))
+    first = _capture(service, tmp_path, "loaded")
+    draft = ModelDraft.from_file(first["source_path"])
+    original = first
+    if outcome in ("another_project", "preferred_project"):
+        original = service.save_model(draft, project_name="other project", name="same weights")
+
+    page = data_manager.DataManagerWidget()
+    receiver = page.library_widget.service()
+    scorecard = receiver.scorecard
+
+    def read_after_registry_change(*args, **kwargs):
+        monkeypatch.setattr(receiver, "scorecard", scorecard)
+        if outcome != "preferred_project":
+            ModelService(service.db).remove_model(original["id"])
+            replacement = _capture(service, tmp_path, "replacement")
+            assert replacement["id"] == original["id"]
+        return scorecard(*args, **kwargs)
+
+    monkeypatch.setattr(receiver, "scorecard", read_after_registry_change)
+    viewer = _viewer_stub(None, [])
+    host = SimpleNamespace(data_manager_interface=page)
+    viewer._parent.open_model_scorecard = NepTrainKitMainWindow.open_model_scorecard.__get__(host)
+    viewer.nep_result_data = SimpleNamespace(nep_txt_path=draft.source_path)
+    ShowNepWidget._associate_model_version(viewer)
+    viewer._validation_model_id = original["id"]
+    if outcome == "missing":
+        viewer._validation_draft = None
+    with patch("NepTrainKit.ui.views.model_library.MessageManager"):
+        viewer.open_validation_scorecard()
+    selected = page.library_widget.current_model_row()
+    if outcome == "missing":
+        assert selected is None
+    else:
+        expected = {"draft": 0, "another_project": first["id"], "preferred_project": original["id"]}[outcome]
+        assert selected["model_id"] == expected and selected["content_hash"] == draft.content_hash
+    page.deleteLater()
+
+
+def test_scorecard_curve_stays_with_the_displayed_run(scored, monkeypatch):
+    widget = ModelLibraryWidget(service=scored.service)
+    widget.open_scorecard(scored.suite["id"], scored.new["id"])
+    row = widget.current_model_row()
+    other = scored.service.latest_run(scored.old["id"], scored.eos["id"])
+    monkeypatch.setattr(scored.service, "latest_run", lambda *_args, **_kwargs: other)
+    entry, = widget._curve_entries(scored.eos, [row])
+    assert entry[2] is None
+    widget.deleteLater()
+
+
+def test_show_nep_switcher_discovers_starred_and_baseline_registered_models(scored, monkeypatch):
+    from NepTrainKit.ui.pages.show_nep import ShowNepWidget
+
+    monkeypatch.setenv(library_module.ENV_VAR, str(scored.service.library.root))
+    scored.service.star_model(scored.new["id"], True)
+    viewer = ShowNepWidget()
+    try:
+        viewer._update_nep_model_combo()
+        old_snapshot = scored.service.library.object_path(scored.old["content_hash"]).resolve()
+        new_snapshot = scored.service.library.object_path(scored.new["content_hash"]).resolve()
+        fresh_snapshot = scored.service.library.object_path(scored.fresh["content_hash"]).resolve()
+        assert old_snapshot in viewer._library_nep_models
+        assert new_snapshot in viewer._library_nep_models
+        assert fresh_snapshot not in viewer._library_nep_models
+        assert "(baseline model)" in viewer._library_nep_models[old_snapshot]
+        assert viewer._library_nep_models[new_snapshot].startswith("★ ")
+    finally:
+        viewer.close()
+        viewer.deleteLater()
+
+
+def test_import_dialog_file_first_auto_detects_eos_and_efv(make_service, tmp_path):
+    service = make_service()
+    host = QWidget()
+
+    # EOS file loaded BEFORE choosing a validation type -> auto-detected as EOS with default suite
+    eos_path = write_xyz(tmp_path / "shuffled_eos.xyz", list(reversed(eos_frames())))
+    dialog = BenchmarkImportDialog(host, service.suites())
+    assert dialog.protocol_combo.currentData() is None
+    assert dialog.browse_button.isEnabled()
+    dialog.load_file(eos_path)
+    assert dialog.protocol_combo.currentData() == "eos"
+    assert dialog.current_protocol().kind == "eos"
+    assert not dialog.auto_detect_banner.isHidden()
+    assert dialog.suite_combo.text().strip() != ""
+    assert dialog.yesButton.isEnabled()
+    dialog.close()
+    dialog.deleteLater()
+
+    # Labelled EFV file loaded BEFORE choosing a type -> auto-detected as accuracy (slices)
+    efv_path = write_xyz(tmp_path / "labelled_efv.xyz", efv_frames())
+    dialog2 = BenchmarkImportDialog(host, service.suites())
+    dialog2.load_file(efv_path)
+    assert dialog2.protocol_combo.currentData() == "accuracy"
+    assert dialog2.current_protocol().kind == "response"
+    assert dialog2.current_protocol().spec.mode == "slices"
+    assert not dialog2.auto_detect_banner.isHidden()
+    assert dialog2.analysis_editor.advanced_toggle.isHidden()
+    assert dialog2.analysis_editor.preset.isHidden()
+    assert dialog2.analysis_editor.role.isHidden()
+    assert dialog2.yesButton.isEnabled()
+    dialog2.close()
+    dialog2.deleteLater()
+    host.deleteLater()

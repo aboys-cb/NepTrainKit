@@ -155,8 +155,8 @@ class TestConditionalReplaceCards(BaseCardTest):
         np.testing.assert_array_equal(result.positions, base.positions)
         np.testing.assert_array_equal(result.cell.array, base.cell.array)
         np.testing.assert_array_equal(result.pbc, base.pbc)
-        np.testing.assert_array_equal(result.arrays["spin"], spin)
-        np.testing.assert_array_equal(result.arrays["initial_magmoms"], magmoms)
+        self.assertNotIn("spin", result.arrays)
+        self.assertNotIn("initial_magmoms", result.arrays)
         self.assertEqual(result.info["Config_type"], "surface|Repl(O->F,Cl)")
 
         card = ConditionalReplaceCard()

@@ -97,6 +97,7 @@ class _PeriodicElementButton(QAbstractButton):
         family = _element_family(self.atomic_number, int(info.get("group", 0)), self.symbol)
         self.family_color = QColor(_ELEMENT_FAMILY_COLORS[family])
         self.search_match = True
+        self.available = True
         self.setCheckable(True)
         self.setFixedSize(30, 30)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -106,6 +107,10 @@ class _PeriodicElementButton(QAbstractButton):
 
     def set_search_match(self, matches: bool) -> None:
         self.search_match = bool(matches)
+        self.update()
+
+    def set_available(self, available: bool) -> None:
+        self.available = bool(available)
         self.update()
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 - Qt event API
@@ -120,6 +125,8 @@ class _PeriodicElementButton(QAbstractButton):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         if not self.search_match:
             painter.setOpacity(0.22)
+        elif not self.available and not self.isChecked():
+            painter.setOpacity(0.38)
 
         dark = isDarkTheme()
         surface = QColor(self.family_color)
@@ -167,13 +174,15 @@ class _PeriodicElementButton(QAbstractButton):
 
 
 class PeriodicTableDialog(FramelessDialog):
-    """Searchable Fluent-style single-element picker."""
+    """Searchable Fluent-style single- or multi-element picker."""
 
     elementSelected = Signal(str)
+    elementsSelected = Signal(list)
 
-    def __init__(self, parent=None):
-        """Create the single-selection periodic-table dialog."""
+    def __init__(self, parent=None, *, multi_select: bool = False):
+        """Create the periodic-table dialog (single-selection by default)."""
         super().__init__(parent)
+        self._multi_select = bool(multi_select)
         self.setTitleBar(FluentTitleBar(self))
         self.setWindowTitle(self.tr("Periodic table"))
         self.setWindowIcon(QIcon(":/images/src/images/logo.png"))
@@ -184,9 +193,10 @@ class PeriodicTableDialog(FramelessDialog):
             self.table_data = {int(k): v for k, v in json.load(f).items()}
 
         self.selected_symbol = ""
+        self.selected_symbols: list[str] = []
         self.element_buttons: dict[str, _PeriodicElementButton] = {}
         self._button_group = QButtonGroup(self)
-        self._button_group.setExclusive(True)
+        self._button_group.setExclusive(not self._multi_select)
 
         FluentStyleSheet.DIALOG.apply(self)
         self.__layout = QVBoxLayout(self)
@@ -198,9 +208,14 @@ class PeriodicTableDialog(FramelessDialog):
         header.setSpacing(12)
         heading = QVBoxLayout()
         heading.setSpacing(2)
-        self.heading_label = StrongBodyLabel(self.tr("Choose an element"), self)
+        self.heading_label = StrongBodyLabel(
+            self.tr("Filter by elements") if self._multi_select else self.tr("Choose an element"),
+            self,
+        )
         self.help_label = CaptionLabel(
-            self.tr("Search or select an element from its periodic-table position."),
+            self.tr("Click elements to toggle multi-selection. Matching potentials contain all chosen elements.")
+            if self._multi_select
+            else self.tr("Search or select an element from its periodic-table position."),
             self,
         )
         heading.addWidget(self.heading_label)
@@ -252,9 +267,15 @@ class PeriodicTableDialog(FramelessDialog):
         footer.setSpacing(8)
         self.selection_label = BodyLabel(self.tr("No element selected"), self)
         footer.addWidget(self.selection_label, 1)
+        self.clear_button = PushButton(self.tr("Clear"), self)
+        self.clear_button.clicked.connect(self.clear_selection)
+        self.clear_button.setVisible(self._multi_select)
         self.cancel_button = PushButton(self.tr("Cancel"), self)
-        self.choose_button = PrimaryPushButton(self.tr("Choose"), self)
-        self.choose_button.setEnabled(False)
+        self.choose_button = PrimaryPushButton(
+            self.tr("Apply") if self._multi_select else self.tr("Choose"), self
+        )
+        self.choose_button.setEnabled(self._multi_select)
+        footer.addWidget(self.clear_button)
         footer.addWidget(self.cancel_button)
         footer.addWidget(self.choose_button)
         self.__layout.addLayout(footer)
@@ -309,9 +330,35 @@ class PeriodicTableDialog(FramelessDialog):
         for button in self.element_buttons.values():
             button.update()
 
+    def _sync_multi_selection_ui(self) -> None:
+        ordered = sorted(
+            (btn for btn in self.element_buttons.values() if btn.isChecked()),
+            key=lambda btn: btn.atomic_number,
+        )
+        self.selected_symbols = [btn.symbol for btn in ordered]
+        self.selected_symbol = self.selected_symbols[0] if self.selected_symbols else ""
+        if self.selected_symbols:
+            self.selection_label.setText(
+                self.tr("Selected ({count}): {elements}").format(
+                    count=len(self.selected_symbols),
+                    elements=", ".join(self.selected_symbols),
+                )
+            )
+            self.choose_button.setText(
+                self.tr("Apply ({count})").format(count=len(self.selected_symbols))
+            )
+        else:
+            self.selection_label.setText(self.tr("No element selected"))
+            self.choose_button.setText(self.tr("Apply"))
+        self.clear_button.setEnabled(bool(self.selected_symbols))
+        self.choose_button.setEnabled(True)
+
     def _select_element(self, symbol: str) -> None:
         button = self.element_buttons.get(symbol)
         if button is None:
+            return
+        if self._multi_select:
+            self._sync_multi_selection_ui()
             return
         self.selected_symbol = symbol
         button.setChecked(True)
@@ -328,7 +375,37 @@ class PeriodicTableDialog(FramelessDialog):
 
     def set_selected_element(self, symbol: str) -> None:
         """Preselect an element without committing or closing the dialog."""
+        if self._multi_select:
+            self.set_selected_elements([symbol])
+            return
         self._select_element(str(symbol).strip())
+
+    def set_selected_elements(self, symbols: list[str] | tuple[str, ...] | set[str]) -> None:
+        """Preselect multiple elements without committing or closing the dialog."""
+        wanted = {str(s).strip() for s in symbols if str(s).strip()}
+        for sym, button in self.element_buttons.items():
+            button.setChecked(sym in wanted)
+        if self._multi_select:
+            self._sync_multi_selection_ui()
+        elif wanted:
+            self._select_element(next(iter(wanted)))
+
+    def set_available_elements(self, symbols: set[str] | list[str] | tuple[str, ...] | None) -> None:
+        """Highlight elements present in the current library while softly dimming others."""
+        if not symbols:
+            for button in self.element_buttons.values():
+                button.set_available(True)
+            return
+        present = {str(s).strip() for s in symbols}
+        for sym, button in self.element_buttons.items():
+            button.set_available(sym in present)
+
+    def clear_selection(self) -> None:
+        """Uncheck all elements in multi-select mode."""
+        for button in self.element_buttons.values():
+            button.setChecked(False)
+        if self._multi_select:
+            self._sync_multi_selection_ui()
 
     def set_prompt(self, heading: str, help_text: str = "") -> None:
         """Adapt the picker guidance for a specific element-input workflow."""
@@ -337,6 +414,12 @@ class PeriodicTableDialog(FramelessDialog):
         self.help_label.setVisible(bool(str(help_text).strip()))
 
     def _commit_element(self, symbol: str) -> None:
+        if self._multi_select:
+            button = self.element_buttons.get(symbol)
+            if button is not None:
+                button.setChecked(True)
+                self._sync_multi_selection_ui()
+            return
         self._select_element(symbol)
         self._commit_selection()
 
@@ -349,11 +432,20 @@ class PeriodicTableDialog(FramelessDialog):
     def _select_first_match(self) -> None:
         for button in self.element_buttons.values():
             if button.search_match:
-                self._select_element(button.symbol)
+                if self._multi_select:
+                    button.setChecked(not button.isChecked())
+                    self._sync_multi_selection_ui()
+                else:
+                    self._select_element(button.symbol)
                 button.setFocus(Qt.FocusReason.ShortcutFocusReason)
                 return
 
     def _commit_selection(self) -> None:
+        if self._multi_select:
+            self._sync_multi_selection_ui()
+            self.elementsSelected.emit(list(self.selected_symbols))
+            self.accept()
+            return
         if not self.selected_symbol:
             return
         self.elementSelected.emit(self.selected_symbol)

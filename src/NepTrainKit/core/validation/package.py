@@ -16,9 +16,9 @@ import zipfile
 from sqlalchemy import select
 
 from NepTrainKit.core.dataset.models import BenchmarkSet, BenchmarkSuite, BenchmarkSuiteSet, BenchmarkSuiteGroup, ModelVersion, Project
+from .adapters import inspect_model_bytes
 from .library import sha256_bytes
 from .protocols import get_protocol, read_frames
-from .service import parse_model_header
 
 FORMAT = "neptrainkit-validation"
 VERSION = 1
@@ -67,7 +67,7 @@ def build_package(service, suite_id: int, model_ids=()) -> PackagePreview:
     baseline = None
     for row in service.suite_items(suite_id):
         if row["protocol"] == "diagnostic":
-            raise ValueError("无参考诊断方案暂不支持 v1 分享包，请先保存到本地；旧参考验证方案仍可分享。")
+            raise ValueError("Reference-free diagnostic plans are not supported in v1 sharing packages yet; save the plan locally instead. Reference validation suites can still be shared.")
         data = service.library.open_object(row["object_hash"]).read_bytes()
         group = row["source_ref"].get("eos_group")
         if group:
@@ -166,11 +166,10 @@ def _inspect_checked(data):
         for row in refs:
             _text(row["name"], "reference name")
             if row["protocol"] == "diagnostic":
-                raise ValueError("v1 分享包不支持无参考诊断协议。")
+                raise ValueError("v1 sharing packages do not support the reference-free diagnostic protocol.")
             protocol = get_protocol(row["protocol"], analysis=row.get("analysis"))
-            if row["protocol_version"] != protocol.version and not (
-                protocol.kind in ("efv", "eos") and row["protocol_version"] == 1 and protocol.version == 2
-            ):
+            # Packages contain reference inputs, which are checked again with the current protocol.
+            if type(row["protocol_version"]) is not int or not 1 <= row["protocol_version"] <= protocol.version:
                 raise ValueError(f"Unsupported protocol version: {protocol.kind} {row['protocol_version']}")
             if not isinstance(row.get("provenance", {}), dict):
                 raise ValueError("Invalid reference metadata.")
@@ -194,7 +193,7 @@ def _inspect_checked(data):
         hashes = []
         for row in models:
             _text(row["name"], "model name", 80)
-            parse_model_header(objects[row["object"]])
+            inspect_model_bytes(objects[row["object"]], model_type=row.get("model_type"))
             hashes.append(row["object"])
         if len(hashes) != len(set(hashes)):
             raise ValueError("Duplicate model in package.")
@@ -235,10 +234,16 @@ def import_package(service, preview: PackagePreview, *, name: str, project_name=
             model = session.scalar(select(ModelVersion).where(
                 ModelVersion.project_id == project.id, ModelVersion.content_hash == digest))
             if model is None:
-                kind, elements = parse_model_header(payload)
-                model = ModelVersion(name=row["name"], project_id=project.id, model_type="NEP",
-                    model_path=str(service.library.object_path(digest)), content_hash=digest,
-                    model_kind=kind, elements=elements)
+                artifact = inspect_model_bytes(payload, model_type=row.get("model_type"))
+                model = ModelVersion(
+                    name=row["name"],
+                    project_id=project.id,
+                    model_type=artifact.model_type,
+                    model_path=str(service.library.object_path(digest)),
+                    content_hash=digest,
+                    model_kind=artifact.model_kind,
+                    elements=list(artifact.elements),
+                )
                 session.add(model)
                 session.flush()
             models[digest] = model.id
@@ -261,7 +266,8 @@ def import_package(service, preview: PackagePreview, *, name: str, project_name=
                 if row.get("group"):
                     reference["eos_group"] = dict(row["group"], indices=list(range(checked["frame_count"])))
                 benchmark = BenchmarkSet(id=identity, name=row["name"], protocol=row["protocol"],
-                    protocol_version=get_protocol(row["protocol"]).version, object_hash=digest, source_ref=reference,
+                    protocol_version=get_protocol(row["protocol"], analysis=row.get("analysis")).version,
+                    object_hash=digest, source_ref=reference,
                     provenance=row.get("provenance", {}), summary=checked["summary"], elements=checked["elements"])
                 session.add(benchmark)
                 session.flush()

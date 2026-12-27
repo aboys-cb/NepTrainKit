@@ -98,7 +98,8 @@ _RUNTIME_TEXT_REPLACEMENTS = (
     ("If official NEP .out files already exist, keep a complete set of energy, force, virial, and stress or mforce outputs in the dataset directory.", "如果已有官方 NEP .out 文件，请在数据集目录中保留完整的 energy、force、virial，以及 stress 或 mforce 输出。"),
     ("The calculation will continue on CPU. ", "本次计算将继续使用 CPU。"),
     ("To enable CUDA, install a Linux CPU+CUDA nep-adapters wheel with a compatible NVIDIA driver.", "如需启用 CUDA，请在 Linux 上安装包含 CPU 和 CUDA 后端的 nep-adapters wheel，并使用兼容的 NVIDIA 驱动。"),
-    ("Current canvas backend is vispy, but vispy canvas failed to initialize; fallback to pyqtgraph.", "当前画布后端是 vispy，但 vispy 画布初始化失败；已回退到 pyqtgraph。"),
+    ("VisPy 2D scatter canvas failed to initialize; switched to read-only placeholder. Try enabling Software OpenGL rendering in Settings.", "VisPy 二维散点画布初始化失败，已切换为只读占位视图。可尝试在设置中开启软件 OpenGL 渲染后重启。"),
+    ("VisPy 3D structure canvas failed to initialize; switched to read-only placeholder. Try enabling Software OpenGL rendering in Settings.", "VisPy 三维结构画布初始化失败，已切换为只读占位视图。可尝试在设置中开启软件 OpenGL 渲染后重启。"),
     ("No data selected!", "未选择数据！"),
     ("NEP data has not been loaded yet!", "尚未加载 NEP 数据！"),
     ("No active structures to summarise.", "没有可汇总的有效结构。"),
@@ -367,12 +368,33 @@ def _translate_complete_message(text):
     return None
 
 
+def _concise_runtime_error_detail(raw: str, max_length: int = 240) -> str:
+    """Extract a concise single-line failure reason while logging full details."""
+    lines = [line.strip() for line in str(raw or "").splitlines() if line.strip()]
+    if not lines:
+        return ""
+    if len(lines) > 1 and lines[0].startswith("Traceback ("):
+        concise = lines[-1]
+    else:
+        concise = " ".join(lines)
+    concise = re.sub(r"\s+", " ", concise).strip()
+    if len(concise) > max_length:
+        return concise[: max_length - 1].rstrip() + "…"
+    return concise
+
+
 def translate_runtime_error(error) -> str:
-    """Localize a failure reason, retaining unrecognized diagnostics in the log."""
+    """Localize a failure reason while keeping unrecognized diagnostics visible."""
     raw = str(error)
     translated = translate_runtime_message(error)
     if _zh_runtime_messages_enabled() and translated == raw and not re.search(r"[\u4e00-\u9fff]", raw):
         logger.warning("Runtime diagnostic: {}", raw)
+        concise = _concise_runtime_error_detail(raw)
+        if concise:
+            prefix = _tr("Operation failed")
+            if prefix == "Operation failed":
+                prefix = "操作失败"
+            return f"{prefix}：{concise}"
         return _tr("The operation failed. Details were written to the log.")
     return translated
 
@@ -420,7 +442,19 @@ def translate_runtime_message(message) -> str:
 
 def _runtime_message_catalog() -> None:
     """Literal catalog for lupdate; runtime translations are applied centrally."""
+    QCoreApplication.translate("RuntimeMessage", "Dense curve interpolation is only available for 1D energy scans and EOS curves.")
+    QCoreApplication.translate("RuntimeMessage", "Frames in this scan have different periodic boundary conditions.")
+    QCoreApplication.translate("RuntimeMessage", "Frames in this scan do not share the same atom ordering.")
+    QCoreApplication.translate("RuntimeMessage", "Scan contains non-periodic or degenerate cells.")
+    QCoreApplication.translate("RuntimeMessage", "Adjacent frames contain strictly antiparallel spins (180° rotation path is ambiguous); dense curve disabled.")
+    QCoreApplication.translate("RuntimeMessage", "Interpolated cell became degenerate.")
+    QCoreApplication.translate("RuntimeMessage", "Interpolated intermediate structures have overlapping atoms; dense curve disabled.")
+    QCoreApplication.translate("RuntimeMessage", "No eligible 1D scan branch found.")
+    QCoreApplication.translate("RuntimeMessage", "Missing model snapshot.")
+    QCoreApplication.translate("RuntimeMessage", "Invalid predicted energies.")
     QCoreApplication.translate("RuntimeMessage", "__language_probe__")
+    QCoreApplication.translate("RuntimeMessage", "Minimum outside the sampled interior; fit unavailable.")
+    QCoreApplication.translate("RuntimeMessage", "Unphysical or unbracketed fit")
     QCoreApplication.translate(
         "RuntimeMessage", "Raw structure descriptors are required for structured balanced FPS."
     )
@@ -429,7 +463,7 @@ def _runtime_message_catalog() -> None:
     )
     QCoreApplication.translate(
         "RuntimeMessage",
-        "Current canvas backend is vispy, but vispy structure canvas failed to initialize; fallback to pyqtgraph.",
+        "VisPy 3D structure canvas failed to initialize; switched to read-only placeholder. Try enabling Software OpenGL rendering in Settings.",
     )
     for text, _replacement in (
         *_RUNTIME_PREFIX_REPLACEMENTS,
@@ -444,6 +478,140 @@ def _runtime_message_catalog() -> None:
     QCoreApplication.translate(
         "RuntimeMessage",
         "CellStrain output-count preview disagrees with generation.",
+    )
+    # Reference-free diagnostic, validation package, and validation service errors.
+    QCoreApplication.translate("RuntimeMessage", "Choose a supported diagnostic type.")
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Parameters and direction must be finite numbers, and the direction cannot be zero.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "The scan range must include the initial state, with the lower bound smaller than the upper bound.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "The number of sample points must be between 3 and 101.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "The derivative step and absolute tolerance must be positive, and the relative tolerance must be within [0, 1].",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "The input structure is empty or contains non-finite coordinates.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Periodic structures require a nonsingular cell.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "The target atom index is out of range.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Volume scans require a valid cell and a positive volume scale factor.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Magnetic diagnostics require explicit 3D magnetic moments, and the target atom moment cannot be zero.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "The rotation axis is parallel to the target magnetic moment; choose another rotation axis.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Moment magnitude scaling must be non-negative, and the derivative step must be less than 1.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "CIF space-group information is incomplete or invalid and cannot be completed safely; provide a space-group number or name.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Each diagnostic experiment must have exactly one fixed initial structure.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Diagnostic parameters are missing. Create the experiment via New reference-free diagnostic.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "The model returned an unexpected number of energies or non-finite values.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "This model does not support magnetic inputs and cannot run spin-response diagnostics.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Magnetic models require explicit 3D magnetic moments; default moments are never filled in automatically.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Variable magnetic moment magnitude support has not been declared for this model; the magnitude experiment was skipped.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "The model returned non-finite forces, virials, or magnetic forces.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "The finite-difference derivative is not finite; adjust the step size or narrow the scan range.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Reference-free diagnostic plans are not supported in v1 sharing packages yet; save the plan locally instead. Reference validation suites can still be shared.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "v1 sharing packages do not support the reference-free diagnostic protocol.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Validation currently supports NEP models only.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Provide a local NEP file or a directory containing nep.txt.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Enter a plan name and select at least one experiment.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Select a temporary diagnostic plan and enter a new name.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "A plan with this name already exists; choose a different name.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Selected experiments have different initial structures or shared conditions; focus one experiment before editing a copy.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "This experiment uses a custom direction; the editor currently supports +X, +Y, and +Z directions only.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Enter a plan name and choose an initial structure.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Select at least one experiment.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Select or focus a reference-free diagnostic experiment first.",
+    )
+    QCoreApplication.translate(
+        "RuntimeMessage",
+        "Failed to load sampling draft workflow cards.",
     )
 
 

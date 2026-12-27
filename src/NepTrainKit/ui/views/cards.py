@@ -1,15 +1,17 @@
 """Console toolbar for creating and executing card instances."""
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QPoint, QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QAction
-from PySide6.QtWidgets import QGridLayout, QSizePolicy, QWidget
+from PySide6.QtWidgets import QApplication, QGridLayout, QSizePolicy, QWidget
 from qfluentwidgets import (
     PrimaryPushButton,
     PushButton,
     CommandBar,
     FluentIcon,
+    RoundMenu,
     ToolTipFilter,
     ToolTipPosition,
+    TransparentToolButton,
 )
 
 from NepTrainKit.paths import get_user_config_path, ensure_directory
@@ -44,8 +46,11 @@ class ConsoleWidget(QWidget):
 
     newCardSignal = Signal(str)
     viewOutputSignal = Signal()
+    viewAllOutputsSignal = Signal()
     stopSignal = Signal()
     runSignal = Signal()
+    forceRunSignal = Signal()
+    runFromSelectedSignal = Signal()
 
     def __init__(self, parent=None):
         """Initialize the widget and populate the initial actions."""
@@ -83,35 +88,109 @@ class ConsoleWidget(QWidget):
 
         self.view_output_action = QAction(
             QIcon(r":/images/src/images/show_nep.svg"),
-            self.tr("View all outputs"),
+            self.tr("View final output"),
             self,
         )
         self.view_output_action.setToolTip(
-            self.tr("Open outputs from all checked cards in NEP Dataset Display")
+            self.tr("Open the final workflow output in NEP Dataset Display")
         )
         self.view_output_action.setEnabled(False)
         self.view_output_action.triggered.connect(self.view_output)
         self.view_output_button = self.setting_command.addAction(
             self.view_output_action
         )
-        self.view_output_button.setText(self.tr("View all outputs"))
+        self.view_output_button.setText(self.tr("View final output"))
         self.view_output_button.setToolButtonStyle(
             Qt.ToolButtonStyle.ToolButtonTextBesideIcon
         )
         self.view_output_button.adjustSize()
-        self.view_output_button.setAccessibleName(self.tr("View all outputs"))
+        self.view_output_button.setAccessibleName(self.tr("View final output"))
+
+        self.view_all_outputs_action = QAction(
+            QIcon(r":/images/src/images/show_nep.svg"),
+            self.tr("View all stage outputs"),
+            self,
+        )
+        self.view_all_outputs_action.setToolTip(
+            self.tr("Open outputs from all checked stages in NEP Dataset Display")
+        )
+        self.view_all_outputs_action.setEnabled(False)
+        self.view_all_outputs_action.triggered.connect(self.view_all_outputs)
+
+        self.view_output_menu = RoundMenu(parent=self)
+        self.view_output_menu.addAction(self.view_output_action)
+        self.view_output_menu.addAction(self.view_all_outputs_action)
+
+        self.view_output_menu_button = TransparentToolButton(
+            FluentIcon.CHEVRON_DOWN_MED,
+            self,
+        )
+        self.view_output_menu_button.setFixedSize(24, 32)
+        self.view_output_menu_button.setIconSize(QSize(11, 11))
+        self.view_output_menu_button.setToolTip(self.tr("More view output options"))
+        self.view_output_menu_button.setAccessibleName(
+            self.tr("More view output options")
+        )
+        self.view_output_menu_button.setEnabled(False)
+        self.view_output_menu_button.installEventFilter(
+            ToolTipFilter(self.view_output_menu_button, 300, ToolTipPosition.TOP)
+        )
+        self.view_output_menu_button.clicked.connect(self._show_view_output_menu)
+        self.setting_command.addWidget(self.view_output_menu_button)
 
         self.run_button = PushButton(
             QIcon(r":/images/src/images/run.svg"),
             self.tr("Run"),
             self,
         )
-        self.run_button.setToolTip(self.tr("Run selected cards"))
+        self.run_button.setToolTip(
+            self.tr("Run selected cards (Shift+Click to force rerun all)")
+        )
         self.run_button.setAccessibleName(self.tr("Run selected cards"))
         self.run_button.installEventFilter(
             ToolTipFilter(self.run_button, 300, ToolTipPosition.TOP)
         )
         self.run_button.clicked.connect(self.run)
+
+        self.run_cached_action = QAction(
+            QIcon(r":/images/src/images/run.svg"),
+            self.tr("Run (reuse cached prefix)"),
+            self,
+        )
+        self.run_cached_action.triggered.connect(self.runSignal.emit)
+        self.force_run_action = QAction(
+            FluentIcon.SYNC.icon(),
+            self.tr("Force rerun all"),
+            self,
+        )
+        self.force_run_action.triggered.connect(self.forceRunSignal.emit)
+        self.run_from_selected_action = QAction(
+            FluentIcon.PLAY.icon(),
+            self.tr("Run from selected card"),
+            self,
+        )
+        self.run_from_selected_action.triggered.connect(
+            self.runFromSelectedSignal.emit
+        )
+
+        self.run_menu = RoundMenu(parent=self)
+        self.run_menu.addAction(self.run_cached_action)
+        self.run_menu.addAction(self.run_from_selected_action)
+        self.run_menu.addSeparator()
+        self.run_menu.addAction(self.force_run_action)
+
+        self.run_menu_button = TransparentToolButton(
+            FluentIcon.CHEVRON_DOWN_MED,
+            self,
+        )
+        self.run_menu_button.setFixedSize(24, 32)
+        self.run_menu_button.setIconSize(QSize(11, 11))
+        self.run_menu_button.setToolTip(self.tr("More run options"))
+        self.run_menu_button.setAccessibleName(self.tr("More run options"))
+        self.run_menu_button.installEventFilter(
+            ToolTipFilter(self.run_menu_button, 300, ToolTipPosition.TOP)
+        )
+        self.run_menu_button.clicked.connect(self._show_run_menu)
 
         self.stop_button = PushButton(
             QIcon(r":/images/src/images/stop.svg"),
@@ -129,7 +208,8 @@ class ConsoleWidget(QWidget):
         self.gridLayout.addWidget(self.new_card_button, 0, 0, 1, 1)
         self.gridLayout.addWidget(self.setting_command, 0, 1, 1, 1)
         self.gridLayout.addWidget(self.run_button, 0, 2, 1, 1)
-        self.gridLayout.addWidget(self.stop_button, 0, 3, 1, 1)
+        self.gridLayout.addWidget(self.run_menu_button, 0, 3, 1, 1)
+        self.gridLayout.addWidget(self.stop_button, 0, 4, 1, 1)
         self.gridLayout.setColumnStretch(1, 1)
 
     def show_card_library(self):
@@ -140,16 +220,46 @@ class ConsoleWidget(QWidget):
         self.card_popup.show_for(self.new_card_button)
 
     def run(self, *args, **kwargs):
-        """Emit the run signal to start card execution."""
-        self.runSignal.emit()
+        """Emit the run signal (or force-rerun when Shift is held)."""
+        if QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier:
+            self.forceRunSignal.emit()
+        else:
+            self.runSignal.emit()
+
+    def _show_run_menu(self) -> None:
+        """Show cached-run, run-from-selected, and force-rerun options."""
+        pos = self.run_menu_button.mapToGlobal(
+            QPoint(0, self.run_menu_button.height())
+        )
+        self.run_menu.exec(pos)
 
     def view_output(self, *args, **kwargs):
-        """Request opening outputs from all checked workflow cards."""
+        """Request opening the final workflow output."""
         self.viewOutputSignal.emit()
 
-    def set_output_available(self, available: bool) -> None:
-        """Keep the output handoff action aligned with workflow state."""
-        self.view_output_action.setEnabled(bool(available))
+    def view_all_outputs(self, *args, **kwargs):
+        """Request opening outputs from all checked workflow stages."""
+        self.viewAllOutputsSignal.emit()
+
+    def _show_view_output_menu(self) -> None:
+        """Show the secondary dropdown with final and all-stage view scopes."""
+        pos = self.view_output_menu_button.mapToGlobal(
+            QPoint(0, self.view_output_menu_button.height())
+        )
+        self.view_output_menu.exec(pos)
+
+    def set_output_available(
+        self,
+        available: bool,
+        *,
+        all_available: bool | None = None,
+    ) -> None:
+        """Keep the output handoff actions aligned with workflow state."""
+        final_available = bool(available)
+        any_available = final_available if all_available is None else bool(all_available)
+        self.view_output_action.setEnabled(final_available)
+        self.view_all_outputs_action.setEnabled(any_available)
+        self.view_output_menu_button.setEnabled(final_available or any_available)
 
     def stop(self, *args, **kwargs):
         """Emit the stop signal to abort card execution."""

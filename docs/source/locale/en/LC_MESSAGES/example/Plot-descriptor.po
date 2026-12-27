@@ -67,18 +67,8 @@ msgstr ""
 
 #: ../../source/example/Plot-descriptor.md:13 2a104196c0664fa4a64d52882b7206a6
 #
-msgid ""
-"点击工具栏 <img src=\"../_static/image/generated/show_nep_icons/export.svg\" "
-"alt=\"导出结构描述符\" width=\"24\" height=\"24\" /> `导出结构描述符`。"
-msgstr "Click <img src=\"../_static/image/generated/show_nep_icons/export.svg\" alt=\"Export structure descriptor\" width=\"24\" height=\"24\" /> `Export structure descriptor` on the toolbar."
-
-#: ../../source/example/Plot-descriptor.md:13 afb72b5a12fa4653b8f5fcb1539fcf84
-msgid "导出结构描述符"
-msgstr "Export structure descriptor"
-
-#: ../../source/example/Plot-descriptor.md:13 afb72b5a12fa4653b8f5fcb1539fcf84
-msgid ".. image:: ../_static/image/generated/show_nep_icons/export.svg"
-msgstr ""
+msgid "点击窗口顶部 `保存` 旁的下拉箭头，选择 `导出所选结构描述符（N）…`，核对括号里的结构数。"
+msgstr "Click the arrow next to `Save` at the top of the window, choose `Export Selected Descriptors (N)…`, and check the number of structures in parentheses."
 
 #: ../../source/example/Plot-descriptor.md:14 ad36f2ec68ad49ddbfc2838316cc52c2
 msgid "选择保存路径，例如 `cubic_descriptor.out`。"

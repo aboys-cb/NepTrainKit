@@ -8,16 +8,20 @@ import json
 import numpy as np
 from ase.io import read, write
 
-from NepTrainKit.core.magnetism import existing_moment_vectors, set_initial_magmoms_safe
+from NepTrainKit.core.magnetism import (
+    existing_moment_vectors,
+    set_initial_magmoms_safe,
+    structure_to_ase,
+)
 from NepTrainKit.core.magnetic_response import MagneticResponseScanOperation, LocalMagneticResponseParams
 from .base import Evaluation, Issue, Metric, ValidationProtocol
 
 CONFIG_KEY = "ntk_diagnostic"
 KINDS = {
-    "volume": ("体积响应", "ΔV/V (%)"),
-    "displacement": ("局部位移", "位移 (Å)"),
-    "spin_angle": ("局部磁矩转角", "转角 (°)"),
-    "spin_magnitude": ("局部磁矩幅值", "磁矩缩放系数"),
+    "volume": ("Volume response", "ΔV/V (%)"),
+    "displacement": ("Local displacement", "Displacement (Å)"),
+    "spin_angle": ("Local spin rotation", "Angle (°)"),
+    "spin_magnitude": ("Local spin magnitude", "Moment scale factor"),
 }
 
 
@@ -49,32 +53,33 @@ class DiagnosticSpec:
 
     def validate(self, seed):
         if self.kind not in KINDS:
-            raise ValueError("请选择支持的诊断类型。")
+            raise ValueError("Choose a supported diagnostic type.")
         numbers = [self.low, self.high, self.derivative_step, self.abs_tolerance, self.rel_tolerance, *self.axis]
         if not np.isfinite(numbers).all() or len(self.axis) != 3 or np.linalg.norm(self.axis) < 1e-10:
-            raise ValueError("参数和方向必须是有限数值，方向不能为零。")
+            raise ValueError("Parameters and direction must be finite numbers, and the direction cannot be zero.")
         if not self.low < self.high or not self.low <= self.origin <= self.high:
-            raise ValueError("扫描范围须包含初始状态，且下限小于上限。")
+            raise ValueError("The scan range must include the initial state, with the lower bound smaller than the upper bound.")
         if not isinstance(self.points, int) or not 3 <= self.points <= 101:
-            raise ValueError("采样点数须为 3–101。")
+            raise ValueError("The number of sample points must be between 3 and 101.")
         if self.derivative_step <= 0 or self.abs_tolerance <= 0 or not 0 <= self.rel_tolerance <= 1:
-            raise ValueError("差分步长和绝对容差须为正，相对容差须在 0–1 内。")
+            raise ValueError("The derivative step and absolute tolerance must be positive, and the relative tolerance must be within [0, 1].")
+        seed = as_ase_atoms(seed)
         if not len(seed) or not np.isfinite(seed.positions).all() or not np.isfinite(seed.cell).all():
-            raise ValueError("输入结构为空或包含非有限坐标。")
+            raise ValueError("The input structure is empty or contains non-finite coordinates.")
         if np.any(seed.pbc) and abs(np.linalg.det(seed.cell)) < 1e-10:
-            raise ValueError("周期结构需要非奇异晶胞。")
+            raise ValueError("Periodic structures require a nonsingular cell.")
         if not isinstance(self.atom, int) or not 0 <= self.atom < len(seed):
-            raise ValueError("目标原子编号超出范围。")
+            raise ValueError("The target atom index is out of range.")
         if self.kind == "volume" and (abs(np.linalg.det(seed.cell)) < 1e-10 or min(self.low, -self.derivative_step) <= -100):
-            raise ValueError("体积扫描需要有效晶胞，体积缩放比例须大于零。")
+            raise ValueError("Volume scans require a valid cell and a positive volume scale factor.")
         if self.kind.startswith("spin"):
             moments = existing_moment_vectors(seed, lift_scalar=False)
             if moments is None or not np.isfinite(moments).all() or np.linalg.norm(moments[self.atom]) < 1e-10:
-                raise ValueError("磁性诊断需要明确的三维磁矩；目标原子磁矩不能为零。")
+                raise ValueError("Magnetic diagnostics require explicit 3D magnetic moments, and the target atom moment cannot be zero.")
             if self.kind == "spin_angle" and np.linalg.norm(np.cross(moments[self.atom], self.axis)) < 1e-10:
-                raise ValueError("旋转轴与目标磁矩平行，请更换旋转轴。")
+                raise ValueError("The rotation axis is parallel to the target magnetic moment; choose another rotation axis.")
         if self.kind == "spin_magnitude" and (self.low < 0 or self.derivative_step >= 1):
-            raise ValueError("磁矩幅值缩放须非负，差分步长须小于 1。")
+            raise ValueError("Moment magnitude scaling must be non-negative, and the derivative step must be less than 1.")
 
 
 def read_seed_structures(path):
@@ -109,7 +114,7 @@ def read_seed_structures(path):
                 operations = [operations]
             identity_only = operations and all("".join(op.lower().split()) == "x,y,z" for op in operations)
             if any(block.get(key) is not None for key in identifiers) or not identity_only:
-                raise ValueError("CIF 空间群信息不完整或无效，不能安全补全；请提供空间群编号或名称。") from None
+                raise ValueError("CIF space-group information is incomplete or invalid and cannot be completed safely; provide a space-group number or name.") from None
             # Only the identity is explicitly supplied. Do not guess a group for
             # other operations, drop symmetry, or modify the user's source file.
             tags = dict(block)
@@ -124,10 +129,10 @@ def as_ase_atoms(frame):
 
     Seeds reach the diagnostics from two directions: files, which ``ase.io.read``
     already returns as ``Atoms``, and the viewer, which hands over NepTrainKit's
-    own :class:`~NepTrainKit.core.structure.Structure`. That class is a plain
-    container with no ``calc``, ``arrays`` or ``set_constraint``, so everything
-    below in this module must work on atoms and not on whichever object happened
-    to arrive.
+    own :class:`~NepTrainKit.core.structure.Structure`. Delegate directly to the
+    canonical :func:`NepTrainKit.core.magnetism.structure_to_ase` contract so
+    per-axis ``pbc``, 3x3 ``cell``, canonical ``spin``, and metadata are never
+    silently dropped or flattened.
 
     Parameters
     ----------
@@ -137,22 +142,9 @@ def as_ase_atoms(frame):
     Returns
     -------
     ase.Atoms
-        The same geometry as ASE atoms, so callers can rely on the ASE API.
+        The same geometry and magnetic state as ASE atoms.
     """
-    if hasattr(frame, "set_constraint") and hasattr(frame, "arrays"):
-        return frame
-    # Imported here so this module stays usable without the structure package.
-    from ase import Atoms
-
-    positions = np.asarray(frame.atomic_properties["pos"], dtype=float)
-    numbers = np.asarray(frame.atomic_properties["numbers"]).astype(int)
-    pbc = frame.additional_fields.get("pbc", True)
-    return Atoms(
-        positions=positions,
-        numbers=numbers,
-        cell=np.asarray(frame.lattice, dtype=float).reshape(3, 3),
-        pbc=bool(np.all(pbc)),
-    )
+    return structure_to_ase(frame)
 
 
 def clean_seed(atoms):
@@ -172,6 +164,7 @@ def clean_seed(atoms):
 
 
 def encode_experiment(seed, spec):
+    seed = as_ase_atoms(seed)
     spec.validate(seed)
     seed = clean_seed(seed)
     seed.info[CONFIG_KEY] = asdict(spec)
@@ -182,15 +175,16 @@ def encode_experiment(seed, spec):
 
 def experiment(frames):
     if len(frames) != 1:
-        raise ValueError("每项诊断实验须有一个固定初始结构。")
-    raw = frames[0].info.get(CONFIG_KEY)
+        raise ValueError("Each diagnostic experiment must have exactly one fixed initial structure.")
+    frame = as_ase_atoms(frames[0])
+    raw = frame.info.get(CONFIG_KEY)
     if isinstance(raw, str):
         raw = json.loads(raw)
     spec = DiagnosticSpec(**raw) if isinstance(raw, dict) else None
     if spec is None:
-        raise ValueError("缺少诊断参数。请通过新建无参考诊断创建实验。")
-    spec.validate(frames[0])
-    return clean_seed(frames[0]), spec
+        raise ValueError("Diagnostic parameters are missing. Create the experiment via New reference-free diagnostic.")
+    spec.validate(frame)
+    return clean_seed(frame), spec
 
 
 def scan_frames(seed, spec, coordinates):
@@ -226,7 +220,7 @@ def scan_frames(seed, spec, coordinates):
 def _energies(prediction, count):
     values = np.asarray(prediction.energy, dtype=float).reshape(-1)
     if len(values) != count or not np.isfinite(values).all():
-        raise ValueError("模型返回的能量数量不符或包含非有限值。")
+        raise ValueError("The model returned an unexpected number of energies or non-finite values.")
     return values
 
 
@@ -266,10 +260,10 @@ def _derivatives(prediction, frames, spec):
 
 class DiagnosticProtocol(ValidationProtocol):
     kind = "diagnostic"
-    title = "无参考诊断"
+    title = "Reference-free diagnostic"
     supports_spin = True
-    metrics = (Metric("energy_span", "响应能量跨度", "meV/atom", better="none", headline=True),
-               Metric("check_failures", "一致性检查异常", "", better="none", headline=True))
+    metrics = (Metric("energy_span", "Response energy span", "meV/atom", better="none", headline=True),
+               Metric("check_failures", "Consistency check failures", "", better="none", headline=True))
 
     def check(self, frames):
         try:
@@ -287,18 +281,18 @@ class DiagnosticProtocol(ValidationProtocol):
     def evaluate(self, predictor, frames):
         seed, spec = experiment(frames)
         if spec.kind.startswith("spin") and not getattr(predictor, "is_spin_model", False):
-            raise UnsupportedDiagnostic("该势不支持磁性输入，无法运行磁矩响应。")
+            raise UnsupportedDiagnostic("This model does not support magnetic inputs and cannot run spin-response diagnostics.")
         if getattr(predictor, "is_spin_model", False) and existing_moment_vectors(seed, lift_scalar=False) is None:
-            raise UnsupportedDiagnostic("磁性势需要明确的三维磁矩；不会自动填入默认磁矩。")
+            raise UnsupportedDiagnostic("Magnetic models require explicit 3D magnetic moments; default moments are never filled in automatically.")
         if spec.kind == "spin_magnitude" and not spec.variable_moments:
-            raise UnsupportedDiagnostic("尚未声明模型支持可变磁矩幅值，已跳过幅值实验。")
+            raise UnsupportedDiagnostic("Variable magnetic moment magnitude support has not been declared for this model; the magnitude experiment was skipped.")
         xs = spec.coordinates()
         structures = scan_frames(seed, spec, xs)
         prediction = predictor.predict(structures)
         energies = _energies(prediction, len(xs))
         derivatives = _derivatives(prediction, structures, spec)
         if derivatives is not None and not np.isfinite(derivatives).all():
-            raise ValueError("模型返回非有限力、维里或磁力。")
+            raise ValueError("The model returned non-finite forces, virials, or magnetic forces.")
         checks = []
         origin = int(np.argmin(abs(xs - spec.origin)))
         h = spec.derivative_step
@@ -306,19 +300,19 @@ class DiagnosticProtocol(ValidationProtocol):
         probe_e = _energies(predictor.predict(scan_frames(seed, spec, probes)), 6)
         numeric = [(probe_e[2*i+1] - probe_e[2*i]) / (2*h/divisor) for i, divisor in enumerate((1, 2, 4))]
         if not np.isfinite(numeric).all():
-            raise ValueError("差分导数非有限，请调整步长或缩小扫描范围。")
+            raise ValueError("The finite-difference derivative is not finite; adjust the step size or narrow the scan range.")
         drift = abs(numeric[-1] - numeric[-2])
         tolerance = spec.abs_tolerance + spec.rel_tolerance * abs(numeric[-1])
         analytic = None if derivatives is None else float(derivatives[origin])
         if analytic is None:
-            status, reason = "not_applicable", "后端未提供该坐标对应的力、维里或磁力。"
+            status, reason = "not_applicable", "The backend did not provide forces, virials, or magnetic forces for this coordinate."
         elif drift > tolerance:
-            status, reason = "undetermined", "减半步长后导数尚未收敛；请调整步长并重跑。"
+            status, reason = "undetermined", "The derivative did not converge after halving the step size; adjust the step size and rerun."
         else:
             tolerance = spec.abs_tolerance + spec.rel_tolerance * max(abs(numeric[-1]), abs(analytic))
             status = "pass" if abs(numeric[-1] - analytic) <= tolerance + drift else "fail"
-            reason = "初始状态的总能量中心差分与模型解析导数比较；不判断外部准确性。"
-        checks.append(dict(name="能量—广义力一致性", status=status, reason=reason, analytic=analytic,
+            reason = "Compares the central finite difference of total energy at the initial state against the model analytic derivative; external accuracy is not evaluated."
+        checks.append(dict(name="Energy–generalized force consistency", status=status, reason=reason, analytic=analytic,
                            numeric=numeric, steps=[h, h/2, h/4], drift=drift, tolerance=tolerance,
                            unit="eV / " + KINDS[spec.kind][1]))
         # Translational invariance is valid for these position-independent NEP models.
@@ -326,24 +320,35 @@ class DiagnosticProtocol(ValidationProtocol):
         shifted.positions += np.array([0.173, -0.219, 0.137])
         e_shift = _energies(predictor.predict([shifted]), 1)[0]
         delta = float(abs(e_shift - energies[origin]) / len(seed))
-        checks.append(dict(name="整体平移不变性", status="pass" if delta <= 1e-5 else "fail",
-                           reason="固定晶胞、磁矩不变，平移所有原子；容差 1e-5 eV/atom。", residual=delta, unit="eV/atom"))
+        checks.append(dict(name="Global translational invariance", status="pass" if delta <= 1e-5 else "fail",
+                           reason="Fixed cell and moments; translate all atoms; tolerance 1e-5 eV/atom.", residual=delta, unit="eV/atom"))
         if spec.kind.startswith("spin"):
             moments = existing_moment_vectors(seed, lift_scalar=False)
-            for title, enabled, reason, transform in (
-                ("时间反演对称性", spec.zero_field, "仅在零外场且无显式时间反演破缺项的假设下检查。", -moments),
-                ("整体自旋旋转不变性", spec.zero_field and spec.no_soc,
-                 "仅在无 SOC、零外场、无自旋各向异性项的假设下检查。", moments @ np.array([[0,1,0],[0,0,1],[1,0,0]])),
+            for title, enabled, disabled_reason, enabled_reason, transform in (
+                (
+                    "Time-reversal symmetry",
+                    spec.zero_field,
+                    "Applicability condition not declared. Checked only under the assumption of zero external field and no explicit time-reversal-breaking terms.",
+                    "Checked only under the assumption of zero external field and no explicit time-reversal-breaking terms. Tolerance 1e-5 eV/atom.",
+                    -moments,
+                ),
+                (
+                    "Global spin-rotation invariance",
+                    spec.zero_field and spec.no_soc,
+                    "Applicability condition not declared. Checked only under the assumption of no SOC, zero external field, and no spin-anisotropy terms.",
+                    "Checked only under the assumption of no SOC, zero external field, and no spin-anisotropy terms. Tolerance 1e-5 eV/atom.",
+                    moments @ np.array([[0,1,0],[0,0,1],[1,0,0]]),
+                ),
             ):
                 if not enabled:
-                    checks.append(dict(name=title, status="not_applicable", reason="未声明适用条件。" + reason))
+                    checks.append(dict(name=title, status="not_applicable", reason=disabled_reason))
                     continue
                 transformed = clean_seed(seed)
                 set_initial_magmoms_safe(transformed, transform)
                 e = _energies(predictor.predict([transformed]), 1)[0]
                 delta = float(abs(e - energies[origin]) / len(seed))
                 checks.append(dict(name=title, status="pass" if delta <= 1e-5 else "fail",
-                                   reason=reason + " 容差 1e-5 eV/atom。", residual=delta, unit="eV/atom"))
+                                   reason=enabled_reason, residual=delta, unit="eV/atom"))
         response = (energies - energies[origin]) * 1000 / len(seed)
         return Evaluation(
             {"energy_span": float(np.ptp(response)), "check_failures": sum(c["status"] == "fail" for c in checks)},
@@ -351,5 +356,5 @@ class DiagnosticProtocol(ValidationProtocol):
              "derivative": None if derivatives is None else derivatives.tolist(), "checks": checks,
              "scan_numeric_derivative": scan_numeric_derivative(xs, energies),
              "spec": asdict(spec), "reference": None, "origin_index": origin,
-             "note": "仅为模型响应和内部一致性检查；未验证外部准确性。负曲率可能是初始状态不稳定，不自动判错。"},
+             "note": "Model response and internal consistency checks only; external accuracy is not verified. Negative curvature may indicate an unstable initial state and is not automatically treated as an error."},
         )

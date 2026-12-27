@@ -208,6 +208,7 @@ def test_router_is_installed_once_per_application(qapp):
 def test_configure_app_answers_the_tooltips_of_the_whole_application(qapp, monkeypatch):
     """The desktop entry point installs the router, whatever created the widget."""
     # Do not re-theme the application shared by the rest of the test session.
+    monkeypatch.setattr(main_module, "setThemeColor", lambda color, save: None)
     monkeypatch.setattr(main_module, "set_light_theme", lambda app: None)
     monkeypatch.setattr(main_module, "install_translator", lambda app, language=None: "en")
     monkeypatch.setattr(main_module, "_set_macos_dock_icon", lambda app, icon: None)

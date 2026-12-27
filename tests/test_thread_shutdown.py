@@ -198,6 +198,7 @@ def test_application_and_fluent_widgets_use_installed_font_families(monkeypatch)
 
     app = QApplication.instance()
     old_font, old_families = app.font(), fontFamilies()
+    monkeypatch.setattr(main_module, 'setThemeColor', lambda color, save: None)
     monkeypatch.setattr(main_module, 'set_light_theme', lambda app: None)
     monkeypatch.setattr(main_module, 'install_translator', lambda app: None)
     monkeypatch.setattr(main_module, '_set_macos_dock_icon', lambda *args: None)

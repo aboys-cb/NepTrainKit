@@ -1,0 +1,12 @@
+{
+  "retained_candidates": [
+    {
+      "path": "src/NepTrainKit/core/io/dft_batch_export.py",
+      "source": "Unsupported batch export format ⟦value⟧; expected 'vasp', 'cif', or 'poscar_dirs'.",
+      "context": null,
+      "rendered": "不支持批量导出格式 ⟦value⟧，请选择 vasp、cif 或 poscar_dirs。",
+      "review": "technical",
+      "reason": "vasp、cif 和 poscar_dirs 是导出格式的实际取值。"
+    }
+  ]
+}

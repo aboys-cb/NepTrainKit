@@ -265,6 +265,36 @@
       ],
       "review": "technical",
       "reason": "已核对完整中文结果；余下为技术字段、格式标记、枚举值或 HTML 标签。"
+    },
+    {
+      "path": "src/NepTrainKit/translations/neptrainkit_zh_CN.ts",
+      "source": "--output-dir requires a workflow ending in a WorkflowFork with enabled branches",
+      "context": "RuntimeMessage",
+      "rendered": [
+        "使用 --output-dir 时，工作流必须以含启用分支的 WorkflowFork 结束。"
+      ],
+      "review": "technical",
+      "reason": "WorkflowFork 是工作流节点类型，branches 和 --output-dir 为命令行参数或取值。"
+    },
+    {
+      "path": "src/NepTrainKit/translations/neptrainkit_zh_CN.ts",
+      "source": "Unsupported batch export format {value0}; expected 'vasp', 'cif', or 'poscar_dirs'.",
+      "context": "RuntimeMessage",
+      "rendered": [
+        "不支持批量导出格式 {value0}，请选择 vasp、cif 或 poscar_dirs。"
+      ],
+      "review": "technical",
+      "reason": "vasp、cif 和 poscar_dirs 是导出格式的实际取值。"
+    },
+    {
+      "path": "src/NepTrainKit/translations/neptrainkit_zh_CN.ts",
+      "source": "scope 'branches' requires a workflow ending in a WorkflowFork with enabled branches",
+      "context": "RuntimeMessage",
+      "rendered": [
+        "选择 branches 输出范围时，工作流必须以含启用分支的 WorkflowFork 结束。"
+      ],
+      "review": "technical",
+      "reason": "WorkflowFork 是工作流节点类型，branches 和 --output-dir 为命令行参数或取值。"
     }
   ]
 }

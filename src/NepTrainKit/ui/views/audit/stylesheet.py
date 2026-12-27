@@ -687,7 +687,7 @@ def set_fitted_button_text(
     button.setText(text)
     metrics = button.fontMetrics()
     icon_space = 22 if not button.icon().isNull() else 0
-    needed = max(minimum_width, metrics.horizontalAdvance(text) + icon_space + 26)
+    needed = max(minimum_width, button.sizeHint().width(), metrics.horizontalAdvance(text) + icon_space + 26)
     button.setMinimumWidth(needed)
 
 

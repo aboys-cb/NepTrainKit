@@ -2237,6 +2237,10 @@ class StructureFilterBar(QFrame):
         hidden = 0
         visible_count = 0
         for index, (chip, width) in enumerate(zip(self._chips, raw_widths)):
+            # Reserve space for a second readable condition before eliding the rest.
+            if index == 0 and len(raw_widths) > 1 and total_width > available and budget >= 2 * 104 + spacing:
+                width = min(width, budget - spacing - 104)
+                chip.set_max_chip_width(width)
             needed = width if visible_count == 0 else width + spacing
             if used + needed <= budget:
                 chip.setVisible(True)

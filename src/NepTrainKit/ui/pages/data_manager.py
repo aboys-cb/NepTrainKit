@@ -464,16 +464,17 @@ class ValidationPage(_ModelDropPage):
             current = list(menu.actions())
             action_set = set(actions)
             present = [act for act in current if act in action_set]
+            if active and present == list(actions):
+                continue
+            for action in present:
+                # RoundMenu clears the item but leaves its changed slot connected.
+                on_changed = getattr(menu, "_onActionChanged", None)
+                if on_changed is not None:
+                    action.changed.disconnect(on_changed)
+                menu.removeAction(action)
             if active:
-                if present == list(actions):
-                    continue
-                for action in present:
-                    menu.removeAction(action)
                 for action in actions:
                     menu.addAction(action)
-            elif present:
-                for action in present:
-                    menu.removeAction(action)
         self.toolbarActionsChanged.emit()
 
     def showEvent(self, event):

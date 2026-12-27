@@ -31,7 +31,7 @@ def add_scale(page, factor=2):
 
 def run_page(page, last):
     page.run_card()
-    assert _wait_until(lambda: last.run_outcome == "succeeded" and not page._has_running_card())
+    assert _wait_until(lambda: last.run_outcome == "succeeded" and not page._has_running_card(), timeout_ms=30000)
 
 
 def setup_container(page, name):

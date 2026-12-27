@@ -413,7 +413,8 @@ CoverageTraceResult farthest_point_sampling_trace_impl(
         auto update_from_center = [&](py::ssize_t center_index) -> TraceStepSummary {
             const Scalar* center_ptr =
                 point_data + static_cast<std::size_t>(center_index) * static_cast<std::size_t>(dimensions);
-            std::fill(step_partials.begin(), step_partials.end(), TraceWorkerSummary{});
+            TraceWorkerSummary empty_summary;
+            std::fill(step_partials.begin(), step_partials.end(), empty_summary);
             neptrainkit::native::parallel_for_chunks(
                 n_points,
                 step_workers,

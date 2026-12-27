@@ -84,7 +84,7 @@ def test_four_state_plot_uses_indices_and_keeps_full_hover_labels(scored, tmp_pa
     w.open_item(item["id"])
     QApplication.processEvents()
     plot, = w.detail.eos_plots
-    assert plot.axis_titles[0] == "Combination index"
+    assert plot.axis_titles[0] == "State index (hover for full label)"
     assert len(plot.category_labels) == 28
     curve, = plot.listDataItems()
     assert list(curve.xData) == list(range(1, 29))

@@ -562,10 +562,33 @@ def test_current_xyz_callback_keeps_original_dataset_and_frame(small_data, tmp_p
     assert read(path).get_potential_energy() == 1.
 
 
+@pytest.fixture(scope="module")
+def external_outputs(tmp_path_factory):
+    # A clean checkout has no .out files. Never inherit a developer's prediction cache.
+    work = tmp_path_factory.mktemp("external-nep")
+    source = Path(__file__).parent / "data/nep"
+    shutil.copyfile(source / "nep.txt", work / "nep.txt")
+    lines = (source / "train.xyz").read_text().splitlines()
+    for index, line in enumerate(lines):
+        if line.startswith("energy="):
+            lines[index] = f'{line} virial="{index} 0 0 0 0 0 0 0 0"'
+    (work / "train.xyz").write_text("\n".join(lines) + "\n")
+    Config.set("nep", "backend", "cpu")
+    generated = NepTrainResultData.from_path(work / "train.xyz")
+    try:
+        generated.load()
+        assert generated.load_flag
+    finally:
+        if generated.nep_calc is not None:
+            generated.nep_calc.close()
+    generated.prediction_meta_path.unlink()
+    return work
+
+
 @pytest.fixture
-def loaded_data(tmp_path):
+def loaded_data(tmp_path, external_outputs):
     work = tmp_path / "dataset"
-    shutil.copytree(Path(__file__).parent / "data/nep", work)
+    shutil.copytree(external_outputs, work)
     Config.set("nep", "backend", "cpu")
     data = NepTrainResultData.from_path(work / "train.xyz")
     data.load()

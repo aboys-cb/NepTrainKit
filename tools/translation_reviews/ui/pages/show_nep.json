@@ -31,9 +31,9 @@
       "path": "src/NepTrainKit/ui/pages/show_nep.py",
       "source": "Failed to load dataset: ⟦value⟧. If official NEP .out files already exist, keep a complete set of energy, force, virial, and stress or mforce outputs in the dataset directory.",
       "context": null,
-      "rendered": "加载数据集失败：操作失败，详细信息已写入日志。如果已有官方 NEP .out 文件，请在数据集目录中保留完整的能量、力、维里，以及应力或磁力输出。",
+      "rendered": "加载数据集失败：操作失败：⟦value⟧。如果已有官方 NEP .out 文件，请在数据集目录中保留完整的能量、力、维里，以及应力或磁力输出。",
       "review": "technical",
-      "reason": "已核对完整中文结果；余下为技术字段、格式标记、枚举值或 HTML 标签。"
+      "reason": "保留 .out 扩展名和模型名，底层错误原因由运行时插入。"
     }
   ]
 }

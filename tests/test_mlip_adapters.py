@@ -471,7 +471,7 @@ def test_offline_predictions_score_fixed_geometry_and_compare_with_nep_in_scorec
     nep_runs = service.run_suite(nep_model["id"], suite["id"])
     assert all(run["status"] == "succeeded" for run in nep_runs)
     nep_call_count = len(nep_calls)
-    assert nep_call_count >= 2
+    assert nep_call_count == 1  # One live predictor is shared across the suite.
 
     # Evaluating DeepMD BEFORE importing offline predictions fails clearly without touching NEP factory
     missing_run = service.evaluate(dp_model["id"], efv_set["id"])

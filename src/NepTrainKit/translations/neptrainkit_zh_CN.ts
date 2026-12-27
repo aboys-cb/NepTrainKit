@@ -23229,6 +23229,90 @@ Dataset SHA-256: {data}</source>
   <context>
     <name>RuntimeMessage</name>
     <message>
+      <source>--output-dir requires a workflow ending in a WorkflowFork with enabled branches</source>
+      <translation>使用 --output-dir 时，工作流必须以含启用分支的 WorkflowFork 结束。</translation>
+    </message>
+    <message>
+      <source>Cannot change the model type of a snapshotted model version; create a new model instead.</source>
+      <translation>已保存快照的模型版本无法更改模型类型。请新建模型。</translation>
+    </message>
+    <message>
+      <source>SignalHook slot must be callable, got {value0}</source>
+      <translation>SignalHook 的槽必须可调用，实际收到 {value0}。</translation>
+    </message>
+    <message>
+      <source>NEP model path is required for DFT-D3 calculation.</source>
+      <translation>计算 DFT-D3 需要提供 NEP 模型路径。</translation>
+    </message>
+    <message>
+      <source>Unsupported magnetic moment array shape: {value0}</source>
+      <translation>不支持的磁矩数组形状为 {value0}。</translation>
+    </message>
+    <message>
+      <source>Cannot format MAGMOM for magnetic state: {value0}</source>
+      <translation>无法为磁态 {value0} 生成 MAGMOM。</translation>
+    </message>
+    <message>
+      <source>Cannot export an empty structure to POSCAR.</source>
+      <translation>无法将空结构导出为 POSCAR。</translation>
+    </message>
+    <message>
+      <source>Cannot export a structure with a singular or zero cell to POSCAR.</source>
+      <translation>晶胞为零或奇异时无法导出 POSCAR。</translation>
+    </message>
+    <message>
+      <source>Cannot export an empty structure to CIF.</source>
+      <translation>无法将空结构导出为 CIF。</translation>
+    </message>
+    <message>
+      <source>Unsupported batch export format {value0}; expected 'vasp', 'cif', or 'poscar_dirs'.</source>
+      <translation>不支持批量导出格式 {value0}，请选择 vasp、cif 或 poscar_dirs。</translation>
+    </message>
+    <message>
+      <source>ASE trajectory {value0} must contain six or nine finite tensor values.</source>
+      <translation>ASE 轨迹中的 {value0} 必须包含 6 个或 9 个有限张量分量。</translation>
+    </message>
+    <message>
+      <source>Unsupported metric without scipy: {value0}</source>
+      <translation>未安装 SciPy 时不支持距离度量 {value0}。</translation>
+    </message>
+    <message>
+      <source>X and Y must have the same number of columns</source>
+      <translation>X 和 Y 的列数必须相同。</translation>
+    </message>
+    <message>
+      <source>Active plot context must provide 'x' and 'y' coordinate arrays.</source>
+      <translation>当前图表必须提供 x 和 y 坐标数组。</translation>
+    </message>
+    <message>
+      <source>Active plot coordinates ('x', 'y') require an active plot context.</source>
+      <translation>请先激活图表，再使用图表坐标 x 和 y。</translation>
+    </message>
+    <message>
+      <source>Plot coordinate '{value0}' does not support attribute '{value1}'.</source>
+      <translation>图表坐标“{value0}”不支持属性“{value1}”。</translation>
+    </message>
+    <message>
+      <source>Expected 6 or 9 virial components, got {value0}.</source>
+      <translation>维里应包含 6 或 9 个分量，实际为 {value0} 个。</translation>
+    </message>
+    <message>
+      <source>unknown output scope '{value0}'; expected one of: {value1}</source>
+      <translation>未知的输出范围“{value0}”，可选值为 {value1}。</translation>
+    </message>
+    <message>
+      <source>scope 'branches' requires a workflow ending in a WorkflowFork with enabled branches</source>
+      <translation>选择 branches 输出范围时，工作流必须以含启用分支的 WorkflowFork 结束。</translation>
+    </message>
+    <message>
+      <source>Failed to load workflow cards for seed handoff.</source>
+      <translation>导入种子结构时无法加载工作流卡片。</translation>
+    </message>
+    <message>
+      <source>Training dataset not found: {value0}</source>
+      <translation>找不到训练数据集 {value0}。</translation>
+    </message>
+    <message>
       <source>Model draft does not match the opened model hash.</source>
       <translation>模型草稿与当前打开模型的哈希值不一致。</translation>
     </message>

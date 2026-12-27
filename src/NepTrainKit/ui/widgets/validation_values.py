@@ -93,7 +93,8 @@ def show_curve_values(panel, plot, group_names=None, response_details=None):
     table = values_table(dialog)
     multi = len(group_ids) > 1
     categories = getattr(plot, "category_labels", {})
-    headers = (([panel.tr("Group")] if multi else []) + [plot.axis_titles[0]]
+    x_header = panel.tr("Combination index") if categories else plot.axis_titles[0]
+    headers = (([panel.tr("Group")] if multi else []) + [x_header]
                + ([panel.tr("State / combination")] if categories else []) + [label for label, _ in models.values()])
     table.setColumnCount(len(headers))
     table.setHorizontalHeaderLabels(headers)

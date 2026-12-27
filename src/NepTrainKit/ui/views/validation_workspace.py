@@ -776,14 +776,20 @@ class ValidationWorkspace(QWidget):
         self.detail.inspectorExpandedChanged.connect(self._sync_inspector_toggle)
         self.detail.runItemRequested.connect(self._run_focused_item)
         self.add_benchmark_menu = RoundMenu(parent=self)
-        self.add_benchmark_menu.addAction(self.import_action)
-        self.add_benchmark_menu.addAction(self.accuracy_action)
-        self.add_benchmark_menu.addAction(self.diagnostic_action)
-        self.add_benchmark_menu.addSeparator()
-        self.add_benchmark_menu.addAction(self.import_files_action)
-        self.add_benchmark_menu.addAction(self.import_folder_action)
-        self.add_benchmark_menu.addSeparator()
-        self.add_benchmark_menu.addAction(self.import_package_action)
+        # RoundMenu stores a single list item on each action. The toolbar owns the originals.
+        for source in (
+            self.import_action, self.accuracy_action, self.diagnostic_action, None,
+            self.import_files_action, self.import_folder_action, None, self.import_package_action,
+        ):
+            if source is None:
+                self.add_benchmark_menu.addSeparator()
+                continue
+            item = Action(source.icon(), source.text(), self.add_benchmark_menu)
+            item.setToolTip(source.toolTip())
+            item.setEnabled(source.isEnabled())
+            source.enabledChanged.connect(item.setEnabled)
+            item.triggered.connect(source.trigger)
+            self.add_benchmark_menu.addAction(item)
         self.groups = ValidationGroupComparison(self)
         self.groups.currentRequested.connect(self._set_current_group)
         self.groups.changed.connect(self._update_detail)

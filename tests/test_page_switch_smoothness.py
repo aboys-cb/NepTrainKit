@@ -40,7 +40,7 @@ def _wait_until(predicate, timeout: float = 5.0) -> bool:
 def test_main_window_disables_stacked_widget_animation(monkeypatch):
     app = QApplication.instance() or QApplication([])
     # Under macOS offscreen QPA, AppKit NSWindow is unavailable for frameless setup.
-    monkeypatch.setattr(main_module.NepTrainKitMainWindow, "updateFrameless", lambda self: None, raising=False)
+    monkeypatch.setattr(main_module.NepTrainKitMainWindow, "updateFrameless", lambda self: self.winId(), raising=False)
     monkeypatch.setattr(
         main_module.NepTrainKitMainWindow,
         "setSystemTitleBarButtonVisible",

@@ -2202,7 +2202,7 @@ class StructureFilterBar(QFrame):
         total_width = sum(raw_widths) + spacing * max(0, len(raw_widths) - 1)
         overflow_reserve = 38 + spacing
 
-        min_shared_chip_width = 112
+        min_shared_chip_width = 96
         if (
             total_width > available
             and len(self._chips) >= 2
@@ -2238,21 +2238,21 @@ class StructureFilterBar(QFrame):
         visible_count = 0
         for index, (chip, width) in enumerate(zip(self._chips, raw_widths)):
             # Reserve space for a second readable condition before eliding the rest.
-            if index == 0 and len(raw_widths) > 1 and total_width > available and budget >= 2 * 104 + spacing:
-                width = min(width, budget - spacing - 104)
+            if index == 0 and len(raw_widths) > 1 and total_width > available and budget >= 2 * min_shared_chip_width + spacing:
+                width = min(width, budget - spacing - min_shared_chip_width)
                 chip.set_max_chip_width(width)
             needed = width if visible_count == 0 else width + spacing
             if used + needed <= budget:
                 chip.setVisible(True)
                 used += needed
                 visible_count += 1
-            elif visible_count > 0 and (budget - used - spacing) >= 104:
+            elif visible_count > 0 and (budget - used - spacing) >= min_shared_chip_width:
                 clamped = budget - used - spacing
                 chip.set_max_chip_width(clamped)
                 chip.setVisible(True)
                 used += spacing + clamped
                 visible_count += 1
-            elif index == 0 and self.chip_view.width() >= 120 and available >= 80:
+            elif index == 0 and available >= 72:
                 max_first = max(72, available - (overflow_reserve if len(self._chips) > 1 else 0))
                 chip.set_max_chip_width(max_first)
                 chip.setVisible(True)
@@ -2354,6 +2354,11 @@ class StructureFilterBar(QFrame):
             preview_tip = self.tr("Add a filter condition to preview matches")
         self.preview_button.setToolTip(preview_tip)
 
+    def _update_match_label(self) -> None:
+        if self._result_current and self._match_count:
+            label = self.tr("● {matched:,} matches").format(matched=self._match_count)
+            self.match_button.setText(f"● {self._match_count:,}" if self.width() < 540 else label)
+
     def _refresh(self) -> None:
         empty = self._spec.is_empty()
         self.preview_button.setEnabled(not empty)
@@ -2369,9 +2374,7 @@ class StructureFilterBar(QFrame):
         elif self._result_current:
             self.match_button.setVisible(True)
             if self._match_count > 0:
-                self.match_button.setText(
-                    self.tr("● {matched:,} matches").format(matched=self._match_count)
-                )
+                self._update_match_label()
                 self._refresh_match_style("current")
             else:
                 self.match_button.setText(self.tr("0 matches"))
@@ -2592,6 +2595,7 @@ class StructureFilterBar(QFrame):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._update_match_label()
         revision = self._chip_revision
         QTimer.singleShot(0, lambda: self._update_chip_overflow(revision))
 

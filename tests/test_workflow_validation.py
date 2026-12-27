@@ -848,7 +848,7 @@ class TestLegacyMigrationParity:
 
         if card_class == "FPSFilterDataCard":
             # UI preserves local Config backend/chunk_max_atoms while headless uses portable defaults.
-            assert headless_params.nep_path == ui_params.nep_path
+            assert Path(headless_params.nep_path) == Path(ui_params.nep_path)
             assert headless_params.n_samples == ui_params.n_samples
             assert headless_params.min_distance == ui_params.min_distance
             assert headless_params.strategy == ui_params.strategy

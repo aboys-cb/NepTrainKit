@@ -90,7 +90,7 @@ def test_get_user_config_path_honors_env_overrides(tmp_path: Path, monkeypatch) 
         "platform.system = lambda: 'Linux'\n"
         "results['xdg'] = str(get_user_config_path(create=False))\n"
         "os.environ.pop('XDG_CONFIG_HOME')\n"
-        "os.environ['HOME'] = os.environ['TEST_HOME']\n"
+        "os.environ['HOME'] = os.environ['USERPROFILE'] = os.environ['TEST_HOME']\n"
         "results['home_fallback'] = str(get_user_config_path(create=False))\n"
         "platform.system = lambda: 'Windows'\n"
         "os.environ['LOCALAPPDATA'] = os.environ['TEST_LOCALAPPDATA']\n"

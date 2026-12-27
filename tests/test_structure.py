@@ -350,6 +350,13 @@ He 1 1 1 T
             np.array([False, True]),
         )
 
+    def test_xyz_reader_accepts_blank_crlf_lines_between_and_after_frames(self):
+        frame = b'1\r\nLattice="2 0 0 0 2 0 0 0 2" Properties=species:S:1:pos:R:3\r\nH 0 0 0\r\n'
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "windows.xyz"
+            path.write_bytes((frame + b"\r\n") * 2)
+            self.assertEqual(len(Structure.read_multiple_fast(str(path))), 2)
+
     def test_xyz_readers_reject_truncated_and_malformed_atom_rows(self):
         damaged_frames = (
             """2

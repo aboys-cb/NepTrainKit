@@ -62,7 +62,7 @@ def test_make_data_drops_json_as_workflow_and_reads_prefixed_structures(tmp_path
     event.mimeData.return_value = mime
     page.load_base_structure.side_effect = lambda files: MakeDataWidget.load_base_structure(page, files)
     MakeDataWidget.dropEvent(page, event)
-    page.parse_card_config.assert_called_once_with(str(workflow))
+    page.parse_card_config.assert_called_once_with(QUrl.fromLocalFile(str(workflow)).toLocalFile())
     assert [atoms.get_chemical_formula() for atoms in page.dataset] == ["Fe", "Co", "Ni"]
 
 

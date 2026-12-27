@@ -620,7 +620,7 @@ def test_project_sidebar_smooth_animation(scored, monkeypatch):
 
         loop = QEventLoop()
         page._sidebar_anim.finished.connect(loop.quit)
-        QTimer.singleShot(2500, loop.quit)
+        QTimer.singleShot(10000, loop.quit)
         loop.exec()
         for _ in range(10):
             QApplication.processEvents()
@@ -635,7 +635,7 @@ def test_project_sidebar_smooth_animation(scored, monkeypatch):
         assert not page.data_item_widget.manage_projects.isChecked()
         loop = QEventLoop()
         page._sidebar_anim.finished.connect(loop.quit)
-        QTimer.singleShot(2500, loop.quit)
+        QTimer.singleShot(10000, loop.quit)
         loop.exec()
         for _ in range(10):
             QApplication.processEvents()

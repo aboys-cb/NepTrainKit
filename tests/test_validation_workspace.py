@@ -1319,7 +1319,12 @@ def test_empty_suite_displays_onboarding_ctas_and_inline_add_benchmark_menu(make
         w.import_folder_action,
         w.import_package_action,
     ):
-        assert expected in menu_actions
+        item, = [action for action in menu_actions if action.text() == expected.text()]
+        assert item is not expected
+        enabled = expected.isEnabled()
+        expected.setEnabled(not enabled)
+        assert item.isEnabled() != enabled
+        expected.setEnabled(enabled)
     assert w.empty_suite_panel.isVisible()
     assert w.item_table.isHidden()
 
@@ -1327,6 +1332,8 @@ def test_empty_suite_displays_onboarding_ctas_and_inline_add_benchmark_menu(make
     monkeypatch.setattr(w, "import_benchmark", lambda *, accuracy=False: triggered.append("accuracy" if accuracy else "import"))
     monkeypatch.setattr(w, "show_diagnostic_editor", lambda: triggered.append("diagnostic"))
     monkeypatch.setattr(w, "import_validation_package", lambda: triggered.append("package"))
+    menu_actions[0].trigger()
+    assert triggered.pop() == "import"
     w.cta_import_reference.click()
     w.cta_compare_efv.click()
     w.cta_new_diagnostic.click()

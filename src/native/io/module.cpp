@@ -402,7 +402,10 @@ static std::vector<FrameIndex> index_frames(const char* buf, size_t nbytes) {
         // line 1: num atoms
         const char* l1 = p;
         const char* e1 = find_eol(l1, end);
-        if (l1 == e1) { if (e1 < end) { p = e1 + 1; continue; } else break; }
+        if (skip_ws(l1, e1) == e1) {
+            p = e1 < end ? e1 + 1 : end;
+            continue;
+        }
         int num = 0; const char* after = nullptr;
         if (!parse_int(l1, e1, num, &after) || skip_ws(after, e1) != e1 || num < 0) {
             throw std::runtime_error(

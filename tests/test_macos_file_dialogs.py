@@ -269,7 +269,7 @@ def test_main_window_paint_event_guards_macos_titlebar_updates(monkeypatch):
     monkeypatch.setattr(
         main_module.NepTrainKitMainWindow,
         "updateFrameless",
-        lambda self: None,
+        lambda self: self.winId(),
         raising=False,
     )
     monkeypatch.setattr(

@@ -1685,7 +1685,7 @@ def test_main_window_unified_status_bar_syncs_across_pages_and_i18n(loaded_data,
     from NepTrainKit.core.message import MessageManager as CoreMessageManager
 
     app = QApplication.instance() or QApplication([])
-    monkeypatch.setattr(main_module.NepTrainKitMainWindow, "updateFrameless", lambda self: None, raising=False)
+    monkeypatch.setattr(main_module.NepTrainKitMainWindow, "updateFrameless", lambda self: self.winId(), raising=False)
     monkeypatch.setattr(
         main_module.NepTrainKitMainWindow,
         "setSystemTitleBarButtonVisible",

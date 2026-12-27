@@ -646,3 +646,45 @@ def test_phase_space_control_bar_stays_compact_on_desktop_width(app):
         assert bar.sizeHint().height() <= 68
     finally:
         bar.close()
+
+
+@pytest.mark.parametrize("outputs_only,swapped", [
+    (True, "energy"), (True, "force"), (True, "virial"), (True, "stress"), (True, "mforce"),
+    (False, "virial"), (False, "mforce"),
+])
+def test_existing_outputs_skip_only_misaligned_files_before_ranking(tmp_path, outputs_only, swapped):
+    from NepTrainKit.core.io.nep import NepTrainResultData
+
+    frames = [_make_structure(3, -8, 1, "A", 2), _make_structure(4, -5, 2, "B", 2)]
+    for i, frame in enumerate(frames):
+        frame.virial = np.full(6, i + 1.)
+        frame.atomic_properties["force_mag"] = np.full((2, 3), i + 1.)
+    references = {
+        "energy": np.array([[s.per_atom_energy] for s in frames]),
+        "force": np.array([s.forces for s in frames]),
+        "virial": np.array([s.nep_virial for s in frames]),
+        "mforce": np.array([s.atomic_properties["force_mag"] for s in frames]),
+    }
+    references["stress"] = references["virial"] * np.array([len(s) / s.volume for s in frames])[:, None] * 160.21766208
+    for name, ref in references.items():
+        rows = np.concatenate((ref + 0.1, ref), axis=-1)
+        if name == swapped:
+            rows = rows[::-1]
+        np.savetxt(tmp_path / f"{name}_train.out", rows.reshape(-1, rows.shape[-1]))
+    result = NepTrainResultData.from_path(
+        tmp_path / "train.xyz", structures=frames, outputs_only=outputs_only,
+        nep_txt_path=tmp_path / "nep.txt", cache_outputs=True,
+    )
+    path = tmp_path / f"{swapped}_train.out"
+    before = path.read_bytes()
+    result.load()
+    assert result.load_flag and result.nep_calc is None
+    assert path.read_bytes() == before
+    assert result.stress.num == (0 if swapped == "stress" else 2)
+    tel = PhaseSpaceTelemetry(result)
+    for name, key in (("energy", "energy_err_abs"), ("force", "force_err_max"),
+                      ("virial", "virial_err_rmse"), ("mforce", "mforce_err_max")):
+        assert (key in tel.arrays) == (name != swapped)
+        dataset = getattr(result, "spin_force" if name == "mforce" else name)
+        if name == swapped:
+            assert dataset is None or dataset.num == 0

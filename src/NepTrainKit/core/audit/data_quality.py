@@ -8,16 +8,16 @@ from time import perf_counter
 from typing import Any
 
 import numpy as np
+from ase.cell import Cell
 from ase.data import covalent_radii
+from ase.neighborlist import primitive_neighbor_list
 from scipy.spatial import cKDTree
 
-from NepTrainKit.core.structure import Structure, atomic_numbers
+from NepTrainKit.core.structure import Structure, _deepmd_virial_9, atomic_numbers
 
 from .neighbor_scan import (
     _NATIVE_NEIGHBOR_SUPPORTED,
     cutoff_neighbor_pairs_batch,
-    find_short_distance_geometry_structure_indices,
-    find_short_distance_structure_rows,
     periodic_cell_statuses,
 )
 from .result import (
@@ -125,7 +125,8 @@ def _label_arrays(
             if virial.shape not in {(6,), (9,), (3, 3)}:
                 shape_ok = False
             else:
-                labels["virial"] = virial.reshape(-1)
+                # Compare all nine components in one ordering, including antisymmetric terms.
+                labels["virial"] = _deepmd_virial_9(virial)
                 if "virial" not in skipped:
                     finite = finite and bool(np.all(np.isfinite(virial)))
         except Exception:
@@ -150,13 +151,14 @@ def _label_arrays(
 def _validate_magnetic_fields(
     structure: Structure,
     atom_count: int,
-) -> tuple[bool, bool]:
-    """Validate optional ``spin``, ``mforce``, and ``force_mag`` arrays."""
+) -> tuple[bool, bool, bool]:
+    """Return shape validity, finiteness and whether any valid spin is active."""
     props = getattr(structure, "atomic_properties", None)
     if props is None:
         props = getattr(structure, "arrays", None)
     if not isinstance(props, Mapping):
-        return True, True
+        return True, True, False
+    spin_active = False
     shape_ok = True
     finite = True
     for key in ("spin", "mforce", "force_mag"):
@@ -173,7 +175,9 @@ def _validate_magnetic_fields(
         values = np.asarray(raw, dtype=np.float64)
         if not bool(np.all(np.isfinite(values))):
             finite = False
-    return shape_ok, finite
+        elif key == "spin":
+            spin_active = bool(np.any(np.linalg.norm(values, axis=1) > 1.0e-4))
+    return shape_ok, finite, spin_active
 
 
 def _reference_label_status(
@@ -293,17 +297,9 @@ def _analyze_conflicting_group(
     field_deltas: dict[str, float] = {}
 
     for label in ("energy", "forces", "virial", "mforce"):
-        available = [index for index in ordered if label in labels_by_index.get(index, {})]
-        if len(available) < 2:
-            continue
-        reference = labels_by_index[available[0]][label]
-        if not np.all(np.isfinite(reference)):
-            continue
         comparable = [
-            index
-            for index in available
-            if labels_by_index[index][label].shape == reference.shape
-            and bool(np.all(np.isfinite(labels_by_index[index][label])))
+            index for index in ordered
+            if label in labels_by_index[index] and np.all(np.isfinite(labels_by_index[index][label]))
         ]
         if len(comparable) < 2:
             continue
@@ -354,109 +350,6 @@ def _conflicting_label_indices(
 ) -> set[int]:
     conflicts, _ = _analyze_conflicting_group(group, labels_by_index)
     return conflicts
-
-
-def _compute_short_distance_frame_details(
-    short_indices: set[int],
-    source_indices: Sequence[int],
-    elements_list: Sequence[tuple[str, ...]],
-    positions_list: Sequence[np.ndarray],
-    cells_list: Sequence[np.ndarray],
-    pbc_list: Sequence[np.ndarray],
-    cell_statuses: Sequence[int],
-    tags_by_index: Mapping[int, str],
-    formulas_by_index: Mapping[int, str],
-) -> tuple[dict[str, object], ...]:
-    if not short_indices:
-        return ()
-    row_by_sid = {int(sid): row for row, sid in enumerate(source_indices)}
-    target_rows = [row_by_sid[sid] for sid in sorted(short_indices) if sid in row_by_sid]
-    if not target_rows:
-        return ()
-    cutoff = float(SHORT_DISTANCE_ANGSTROM) + 0.05
-    rmin_by_sid: dict[int, tuple[float, str]] = {}
-
-    native_rows = [
-        row for row in target_rows if (int(cell_statuses[row]) & int(_NATIVE_NEIGHBOR_SUPPORTED)) != 0
-    ]
-    fallback_rows = [
-        row for row in target_rows if (int(cell_statuses[row]) & int(_NATIVE_NEIGHBOR_SUPPORTED)) == 0
-    ]
-    if native_rows:
-        try:
-            offsets, centers, neighbors, dists = cutoff_neighbor_pairs_batch(
-                [positions_list[r] for r in native_rows],
-                [cells_list[r] for r in native_rows],
-                [pbc_list[r] for r in native_rows],
-                cutoff,
-            )
-            for local_i, row in enumerate(native_rows):
-                s0 = int(offsets[local_i])
-                s1 = int(offsets[local_i + 1])
-                if s1 <= s0:
-                    continue
-                d_slice = dists[s0:s1]
-                valid = d_slice > 1.0e-12
-                if not np.any(valid):
-                    continue
-                rel = int(np.argmin(np.where(valid, d_slice, np.inf)))
-                c_i = int(centers[s0 + rel])
-                n_i = int(neighbors[s0 + rel])
-                els = elements_list[row]
-                ea, eb = sorted((els[c_i], els[n_i]))
-                rmin_by_sid[int(source_indices[row])] = (float(d_slice[rel]), f"{ea}-{eb}")
-        except Exception:
-            fallback_rows.extend(native_rows)
-
-    for row in fallback_rows:
-        pos = positions_list[row]
-        if pos.shape[0] < 2:
-            continue
-        pbc = pbc_list[row]
-        cell = cells_list[row]
-        els = elements_list[row]
-        best_d: float | None = None
-        best_pair = "—"
-        if not np.any(pbc):
-            tree = cKDTree(pos)
-            pairs = list(tree.query_pairs(cutoff))
-            for i, j in pairs:
-                d_val = float(np.linalg.norm(pos[j] - pos[i]))
-                if best_d is None or d_val < best_d:
-                    best_d = d_val
-                    ea, eb = sorted((els[i], els[j]))
-                    best_pair = f"{ea}-{eb}"
-        else:
-            off_diag = cell - np.diag(np.diag(cell))
-            if np.all(pbc) and np.all(np.diag(cell) > 0.0) and np.allclose(off_diag, 0.0, atol=1e-12):
-                lengths = np.diag(cell)
-                wrapped = np.mod(pos, lengths)
-                tree = cKDTree(wrapped, boxsize=lengths)
-                for i, j in tree.query_pairs(cutoff):
-                    delta = wrapped[j] - wrapped[i]
-                    delta -= np.round(delta / lengths) * lengths
-                    d_val = float(np.linalg.norm(delta))
-                    if best_d is None or d_val < best_d:
-                        best_d = d_val
-                        ea, eb = sorted((els[i], els[j]))
-                        best_pair = f"{ea}-{eb}"
-        if best_d is not None:
-            rmin_by_sid[int(source_indices[row])] = (best_d, best_pair)
-
-    rows: list[dict[str, object]] = []
-    for sid in sorted(short_indices):
-        rmin_info = rmin_by_sid.get(int(sid))
-        rows.append(
-            {
-                "index": int(sid),
-                "config_type": tags_by_index.get(int(sid), ""),
-                "formula": formulas_by_index.get(int(sid), "—"),
-                "r_min": round(rmin_info[0], 4) if rmin_info is not None else None,
-                "pair": rmin_info[1] if rmin_info is not None else "—",
-            }
-        )
-    rows.sort(key=lambda item: (item["r_min"] is None, item["r_min"] if item["r_min"] is not None else 99.0, int(item["index"])))
-    return tuple(rows[:100])
 
 
 def _reduced_formula_key(elements: tuple[str, ...]) -> tuple[tuple[str, int], ...]:
@@ -541,18 +434,21 @@ def _compute_pair_r_min_summary(
     cell_statuses: Sequence[int],
     *,
     cutoff: float = PAIR_RMIN_CUTOFF_ANGSTROM,
-) -> tuple[dict[str, object], dict[str, Any] | None]:
-    """Compute model-free shortest interatomic distance ``r_min`` per element pair."""
+) -> tuple[dict[str, object], dict[str, Any] | None, dict[int, tuple[float, str]]]:
+    """Collect pair minima, histogram and distinct-atom collisions in one pass."""
+    contacts: dict[int, tuple[float, str]] = {}
     if not source_indices:
-        return {"elements": (), "pairs": {}, "cutoff": float(cutoff)}, None
+        return {"elements": (), "pairs": {}, "cutoff": float(cutoff)}, None, contacts
 
     all_elements = sorted({el for els in elements_list for el in els})
+    el_idx = {el: i for i, el in enumerate(all_elements)}
+    n_el = len(all_elements)
     pair_rmin: dict[tuple[str, str], float] = {}
     pair_min_frame: dict[tuple[str, str], int] = {}
     pair_counts: dict[tuple[str, str], int] = defaultdict(int)
 
     n_bins = 24
-    hist_lo = 0.4
+    hist_lo = 0.0
     hist_hi = float(cutoff)
     hist_edges = np.linspace(hist_lo, hist_hi, n_bins + 1, dtype=np.float64)
     hist_counts = np.zeros(n_bins, dtype=np.int64)
@@ -567,13 +463,18 @@ def _compute_pair_r_min_summary(
     ) -> None:
         if dists.size == 0:
             return
-        # Keep undirected distinct distances (center <= neighbor when image dist > 0)
-        keep = (dists > 1.0e-8) & (dists <= cutoff) & (centers <= neighbors)
+        # The neighbor list excludes the central self. Distinct atoms may coincide.
+        keep = (dists <= cutoff) & (centers <= neighbors)
         if not np.any(keep):
             return
         c_arr = centers[keep]
         n_arr = neighbors[keep]
         d_arr = dists[keep]
+        short = (c_arr != n_arr) & (d_arr <= SHORT_DISTANCE_ANGSTROM)
+        if np.any(short):
+            k = np.argmin(np.where(short, d_arr, np.inf))
+            pair = "-".join(sorted((els[c_arr[k]], els[n_arr[k]])))
+            contacts[frame_sid] = (float(d_arr[k]), pair)
         # Histogram accumulation
         b_idx = np.clip(np.searchsorted(hist_edges, d_arr, side="right") - 1, 0, n_bins - 1)
         bc = np.bincount(b_idx, minlength=n_bins)
@@ -581,8 +482,6 @@ def _compute_pair_r_min_summary(
         for b in np.flatnonzero(bc).tolist():
             hist_frames[b].add(frame_sid)
         # Per-element-pair r_min & count
-        el_idx = {el: i for i, el in enumerate(all_elements)}
-        n_el = len(all_elements)
         atom_type = np.fromiter((el_idx[e] for e in els), dtype=np.int32, count=len(els))
         t1 = atom_type[c_arr]
         t2 = atom_type[n_arr]
@@ -601,72 +500,51 @@ def _compute_pair_r_min_summary(
                 pair_rmin[pkey] = d_min
                 pair_min_frame[pkey] = frame_sid
 
-    # Batch native-supported periodic cells for millisecond throughput
+    # Batch without sampling: even a single skipped frame can change the minimum.
     native_rows = [
         row for row, status in enumerate(cell_statuses)
         if (int(status) & int(_NATIVE_NEIGHBOR_SUPPORTED)) != 0 and positions_list[row].shape[0] >= 1
     ]
     fallback_rows = [
         row for row, status in enumerate(cell_statuses)
-        if (int(status) & int(_NATIVE_NEIGHBOR_SUPPORTED)) == 0 and positions_list[row].shape[0] >= 2
+        if (int(status) & int(_NATIVE_NEIGHBOR_SUPPORTED)) == 0 and positions_list[row].shape[0] >= 1
     ]
 
-    # Cap dense scan cleanly on huge datasets (> 4000 frames) by striding evenly while keeping exact small/medium sets
-    stride = max(1, len(native_rows) // 4000) if len(native_rows) > 4000 else 1
-    sampled_native = native_rows[::stride]
-
+    # Both neighbor backends use a strict cutoff. The displayed range includes its upper edge.
+    search_radius = np.nextafter(float(cutoff), np.inf)
     batch_size = 512
-    for start in range(0, len(sampled_native), batch_size):
-        chunk = sampled_native[start : start + batch_size]
+    for start in range(0, len(native_rows), batch_size):
+        chunk = native_rows[start : start + batch_size]
         try:
             offsets, centers, neighbors, dists = cutoff_neighbor_pairs_batch(
                 [positions_list[r] for r in chunk],
                 [cells_list[r] for r in chunk],
                 [pbc_list[r] for r in chunk],
-                float(cutoff),
+                search_radius,
             )
-            for local_i, row in enumerate(chunk):
-                s0 = int(offsets[local_i])
-                s1 = int(offsets[local_i + 1])
-                if s1 > s0:
-                    _record_pairs(
-                        int(source_indices[row]),
-                        elements_list[row],
-                        centers[s0:s1],
-                        neighbors[s0:s1],
-                        dists[s0:s1],
-                    )
-        except Exception:
+        except (RuntimeError, ValueError):
             fallback_rows.extend(chunk)
-
-    for row in fallback_rows[:2000]:
-        pos = positions_list[row]
-        if pos.shape[0] < 2:
             continue
+        for local_i, row in enumerate(chunk):
+            sl = slice(offsets[local_i], offsets[local_i + 1])
+            _record_pairs(int(source_indices[row]), elements_list[row], centers[sl], neighbors[sl], dists[sl])
+
+    unavailable = []
+    for row in fallback_rows:
+        pos = positions_list[row]
         pbc = pbc_list[row]
-        cell = cells_list[row]
-        if not np.any(pbc):
-            tree = cKDTree(pos)
-            pairs = np.asarray(list(tree.query_pairs(float(cutoff))), dtype=np.int64)
-            if pairs.size:
-                c_i = pairs[:, 0]
-                n_i = pairs[:, 1]
-                d_v = np.linalg.norm(pos[n_i] - pos[c_i], axis=1)
-                _record_pairs(int(source_indices[row]), elements_list[row], c_i, n_i, d_v)
+        if np.any(pbc):
+            # Complete only the non-periodic directions of slabs and wires.
+            try:
+                cell = Cell(cells_list[row]).uncomplete(pbc).complete()
+                centers, neighbors, dists = primitive_neighbor_list("ijd", pbc, cell, pos, search_radius)
+            except (ValueError, RuntimeError, np.linalg.LinAlgError):
+                unavailable.append(int(source_indices[row]))
+                continue
         else:
-            off_diag = cell - np.diag(np.diag(cell))
-            if np.all(pbc) and np.all(np.diag(cell) > 0.0) and np.allclose(off_diag, 0.0, atol=1e-12):
-                lengths = np.diag(cell)
-                wrapped = np.mod(pos, lengths)
-                tree = cKDTree(wrapped, boxsize=lengths)
-                pairs = np.asarray(list(tree.query_pairs(float(cutoff))), dtype=np.int64)
-                if pairs.size:
-                    c_i = pairs[:, 0]
-                    n_i = pairs[:, 1]
-                    delta = wrapped[n_i] - wrapped[c_i]
-                    delta -= np.round(delta / lengths) * lengths
-                    d_v = np.linalg.norm(delta, axis=1)
-                    _record_pairs(int(source_indices[row]), elements_list[row], c_i, n_i, d_v)
+            centers, neighbors = cKDTree(pos).query_pairs(cutoff, output_type="ndarray").T
+            dists = np.linalg.norm(pos[neighbors] - pos[centers], axis=1)
+        _record_pairs(int(source_indices[row]), elements_list[row], centers, neighbors, dists)
 
     pairs_payload: dict[str, dict[str, object]] = {}
     for (ea, eb), r_val in sorted(pair_rmin.items()):
@@ -712,9 +590,11 @@ def _compute_pair_r_min_summary(
             "elements": tuple(all_elements),
             "pairs": pairs_payload,
             "cutoff": float(cutoff),
-            "sampled_stride": int(stride),
+            "sampled_stride": 1,
+            "unavailable_indices": tuple(unavailable),
         },
         hist_plot,
+        contacts,
     )
 
 
@@ -851,6 +731,7 @@ def audit_data_quality(
     net_force_records: list[tuple[int, float]] = []
     spin_active_frames: set[int] = set()
     mforce_present_frames: set[int] = set()
+    missing_mforce_on_spin: set[int] = set()
     source_indices = [source_index for source_index, _ in indexed_structures]
     stage_started = perf_counter()
     label_coverage, batch_nonfinite = _reference_label_status(result_data, source_indices)
@@ -930,7 +811,7 @@ def audit_data_quality(
             atom_count,
             skip_finite=finite_from_batch,
         )
-        mag_shape_ok, mag_finite = _validate_magnetic_fields(structure, atom_count)
+        mag_shape_ok, mag_finite, spin_active = _validate_magnetic_fields(structure, atom_count)
         labels_by_index[source_index] = labels
         if not label_shape_ok or not mag_shape_ok:
             issues["invalid_label_shape"].add(source_index)
@@ -969,29 +850,13 @@ def audit_data_quality(
                 if net_f > NET_FORCE_IMBALANCE_THRESHOLD:
                     issues["net_force_imbalance"].add(source_index)
 
-        # Track spin & magnetic force coverage across frames (excluding malformed/nonfinite mforce frames)
-        props = getattr(structure, "atomic_properties", None)
-        if isinstance(props, Mapping):
-            has_mf_key = ("force_mag" in props) or ("mforce" in props)
-            raw_spin = props.get("spin")
-            if raw_spin is not None:
-                try:
-                    sp = np.asarray(raw_spin, dtype=np.float64)
-                    if sp.shape == (atom_count, 3) and np.all(np.isfinite(sp)):
-                        if np.any(np.linalg.norm(sp, axis=1) > 1.0e-4):
-                            spin_active_frames.add(source_index)
-                except Exception:
-                    pass
-            if has_mf_key:
-                raw_mf = props.get("force_mag") if "force_mag" in props else props.get("mforce")
-                try:
-                    mf = np.asarray(raw_mf, dtype=np.float64)
-                    if mf.shape == (atom_count, 3) and np.all(np.isfinite(mf)):
-                        mforce_present_frames.add(source_index)
-                except Exception:
-                    pass
-                # Do not double-report malformed/nonfinite mforce frames as "missing"
-                spin_active_frames.discard(source_index)
+        if spin_active:
+            spin_active_frames.add(source_index)
+            props = structure.atomic_properties
+            if "mforce" in labels and mag_shape_ok and mag_finite:
+                mforce_present_frames.add(source_index)
+            elif "mforce" not in props and "force_mag" not in props:
+                missing_mforce_on_spin.add(source_index)
 
         # Collect finite per-atom energies by exact stoichiometry for baseline-split detection
         if elements_ok and atom_count > 0 and "energy" in labels and labels_finite and not batch_has_nonfinite:
@@ -1020,33 +885,7 @@ def audit_data_quality(
     timings_ms["structure_contracts"] = (perf_counter() - stage_started) * 1000.0
 
     stage_started = perf_counter()
-    try:
-        structure_data = getattr(result_data, "structure", None)
-        geometry_snapshot = getattr(structure_data, "geometry_snapshot", None)
-        if callable(geometry_snapshot) and len(geometry_source_indices) == len(indexed_structures):
-            geometry = geometry_snapshot(geometry_source_indices)
-            issues["short_distance"].update(
-                find_short_distance_geometry_structure_indices(
-                    geometry,
-                    SHORT_DISTANCE_ANGSTROM,
-                )
-            )
-        else:
-            short_distance_rows = find_short_distance_structure_rows(
-                geometry_positions,
-                geometry_cells,
-                geometry_pbc,
-                SHORT_DISTANCE_ANGSTROM,
-            )
-            issues["short_distance"].update(
-                geometry_source_indices[row] for row in short_distance_rows
-            )
-    except Exception:
-        issues["short_distance_unavailable"].update(geometry_source_indices)
-    timings_ms["minimum_distance_scan"] = (perf_counter() - stage_started) * 1000.0
-
-    stage_started = perf_counter()
-    pair_r_min_summary, pair_r_min_plot = _compute_pair_r_min_summary(
+    pair_r_min_summary, pair_r_min_plot, contacts = _compute_pair_r_min_summary(
         geometry_source_indices,
         geometry_elements,
         geometry_positions,
@@ -1055,6 +894,20 @@ def audit_data_quality(
         geometry_cell_statuses,
     )
     timings_ms["pair_r_min"] = (perf_counter() - stage_started) * 1000.0
+    stage_started = perf_counter()
+    issues["short_distance"].update(contacts)
+    issues["short_distance_unavailable"].update(pair_r_min_summary.get("unavailable_indices", ()))
+    short_distance_rows = tuple(
+        {
+            "index": sid,
+            "config_type": tags_by_index[sid],
+            "formula": formulas_by_index[sid],
+            "r_min": round(distance, 4),
+            "pair": pair,
+        }
+        for sid, (distance, pair) in sorted(contacts.items(), key=lambda item: (item[1][0], item[0]))[:100]
+    )
+    timings_ms["minimum_distance_scan"] = (perf_counter() - stage_started) * 1000.0
 
     stage_started = perf_counter()
     baseline_split_indices, baseline_split_details, baseline_split_plot = (
@@ -1079,7 +932,13 @@ def audit_data_quality(
         if group_conflicts and conflict_detail is not None:
             conflict_indices.update(group_conflicts)
             label_conflict_groups.append(conflict_detail)
-        else:
+        elif all(
+            index not in issues["invalid_label_shape"]
+            and index not in issues["nonfinite_labels"]
+            and labels_by_index[index].keys() == labels_by_index[group[0]].keys()
+            and all(np.all(np.isfinite(value)) for value in labels_by_index[index].values())
+            for index in group
+        ):
             clean_duplicate_groups.append(group)
 
     label_conflict_groups.sort(
@@ -1121,17 +980,6 @@ def audit_data_quality(
         ),
     }
 
-    short_distance_rows = _compute_short_distance_frame_details(
-        issues.get("short_distance", set()),
-        geometry_source_indices,
-        geometry_elements,
-        geometry_positions,
-        geometry_cells,
-        geometry_pbc,
-        geometry_cell_statuses,
-        tags_by_index,
-        formulas_by_index,
-    )
     timings_ms["duplicate_conflicts"] = (perf_counter() - stage_started) * 1000.0
 
     stage_started = perf_counter()
@@ -1334,7 +1182,6 @@ def audit_data_quality(
         if nf_plot is not None:
             quality_plots.append(nf_plot)
 
-    missing_mforce_on_spin = spin_active_frames - mforce_present_frames
     if mforce_present_frames and missing_mforce_on_spin:
         slices.append(
             _finding_slice(
@@ -1377,9 +1224,8 @@ def audit_data_quality(
     )
 
     missing_mforce_groups_map: dict[str, list[int]] = defaultdict(list)
-    if mforce_present_frames and missing_mforce_on_spin:
-        for sid in sorted(missing_mforce_on_spin):
-            missing_mforce_groups_map[tags_by_index.get(int(sid), "")].append(int(sid))
+    for sid in sorted(missing_mforce_on_spin):
+        missing_mforce_groups_map[tags_by_index.get(int(sid), "")].append(int(sid))
     missing_mforce_groups = tuple(
         {
             "config_type": tag,
@@ -1454,7 +1300,7 @@ def audit_data_quality(
             "net_force_imbalance_count": len(net_force_bad),
             "spin_active_count": len(spin_active_frames),
             "mforce_complete_count": len(mforce_present_frames),
-            "missing_mforce_on_spin_count": len(missing_mforce_on_spin) if mforce_present_frames else 0,
+            "missing_mforce_on_spin_count": len(missing_mforce_on_spin),
             "affected_structure_count": len(
                 {index for item in slices for index in item.structure_indices}
             ),

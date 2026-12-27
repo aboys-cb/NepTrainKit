@@ -659,13 +659,8 @@ def _duplicate_summary_info(owner: Any) -> tuple[int, tuple[int, ...], tuple[int
             groups = dq.get("duplicate_groups", ())
         if isinstance(groups, (tuple, list)) and groups:
             all_idxs = tuple(sorted({int(i) for g in groups for i in g}))
-            raw_red = dq.get("redundant_duplicate_indices")
-            if isinstance(raw_red, (tuple, list)) and raw_red:
-                red_idxs = tuple(sorted(int(i) for i in raw_red))
-            else:
-                red_idxs = tuple(
-                    sorted(int(i) for g in groups for i in sorted(g)[1:])
-                )
+            # Only the audit engine can establish label equivalence.
+            red_idxs = tuple(sorted(int(i) for i in (dq.get("redundant_duplicate_indices") or ())))
             return len(groups), all_idxs, red_idxs
         if dq.get("clean_duplicate_groups") is not None:
             return 0, (), ()
@@ -675,7 +670,7 @@ def _duplicate_summary_info(owner: Any) -> tuple[int, tuple[int, ...], tuple[int
     )
     if dup_slice is not None and dup_slice.structure_indices:
         idxs = tuple(sorted(int(i) for i in dup_slice.structure_indices))
-        return 1, idxs, idxs[1:]
+        return 1, idxs, ()
     return 0, (), ()
 
 

@@ -1353,3 +1353,15 @@ def test_structure_filter_evaluates_atomic_element_and_all_fe_condition():
     ),))
     assert data.search_structures(spec).indices == (1, 3, 5)
     assert not data.select_index
+
+
+def test_distribution_field_cache_distinguishes_selections_with_same_endpoints():
+    frames = [_make_structure_with_numeric_props(["Fe"], "A", base=i) for i in range(4)]
+    frames[1].atomic_properties["spin"] = np.ones((1, 3))
+    frames[2].atomic_properties["mforce"] = np.ones((1, 3))
+    data = _DummyResultData(frames)
+    data.apply_selection([0, 1, 3], "replace")
+    assert "atomic:spin" in {s.key for s in data.discover_atomic_numeric_fields("selected")}
+    data.apply_selection([0, 2, 3], "replace")
+    fields = {s.key for s in data.discover_atomic_numeric_fields("selected")}
+    assert "atomic:mforce" in fields and "atomic:spin" not in fields

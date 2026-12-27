@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """Core NEP result data loaders and helpers."""
 import traceback
+from hashlib import sha256
 import json
 from loguru import logger
 from pathlib import Path
@@ -238,6 +239,7 @@ class NepTrainResultData(ResultData):
         self._validated_force_array: npt.NDArray[Any] | None = None
         self._legacy_prediction_outputs: set[str] = set()
         self._verified_prediction_hash: str | None = None
+        self._aligned_output_digests: dict[Path, tuple[tuple[int, ...], bytes]] = {}
         self._external_predictions = False
 
     @property
@@ -614,6 +616,36 @@ class NepTrainResultData(ResultData):
         )
         return np.array([])
 
+    def _aligned_external_output(self, path: Path | None, values: np.ndarray) -> np.ndarray:
+        """Reject a reordered file before its rows are attached to structure IDs."""
+        if path is None or not values.size:
+            return values
+        # On model reload, edited labels are reapplied after loading the original outputs.
+        digest = (values.shape, sha256(np.ascontiguousarray(values)).digest())
+        if self._prefetched_structures is not None and self._aligned_output_digests.get(path) == digest:
+            return values
+        structures = self.structure.now_data
+        if path == self.energy_out_path:
+            expected = np.array([s.per_atom_energy if s.has_energy else np.nan for s in structures])[:, None]
+        elif path == self.force_out_path:
+            expected = np.vstack([s.forces if s.has_forces else np.full((len(s), 3), np.nan) for s in structures])
+        elif path == self.spin_force_out_path:
+            expected = self._reference_spin_forces()
+        else:
+            expected = np.vstack([s.nep_virial if s.has_virial else np.full(6, np.nan) for s in structures])
+            if path == self.stress_out_path:
+                volumes = np.array([s.volume for s in structures])
+                scale = np.divide(self.atoms_num_list, volumes, out=np.full(len(volumes), np.nan), where=volumes != 0)
+                expected = expected * scale[:, None] * 160.21766208
+        error = self._cached_single_output_alignment_error(values, expected, path)
+        if error:
+            MessageManager.send_warning_message(
+                self.tr("Skipped invalid NEP output {file}.").format(file=path.name) + " " + error
+            )
+            return np.array([])
+        self._aligned_output_digests[path] = digest
+        return values
+
     def _load_dataset(self) -> None:
         """Populate plot datasets from cached outputs or by recalculating with NEP."""
         self._external_predictions = False
@@ -654,7 +686,8 @@ class NepTrainResultData(ResultData):
             stress_array = read_nep_out_file(self.stress_out_path, dtype=storage_dtype, ndmin=2)
             if self.spin_force_out_path:
                 spin_force_array = read_nep_out_file(self.spin_force_out_path, dtype=storage_dtype, ndmin=2)
-                spin_force_array = self._restore_cached_spin_force_reference(spin_force_array)
+                if not self._external_predictions or self.spin_force_out_path.name in self._legacy_prediction_outputs:
+                    spin_force_array = self._restore_cached_spin_force_reference(spin_force_array)
             if getattr(self, "is_charge_model", False):
                 if self.charge_out_path:
                     charge_array = read_nep_out_file(self.charge_out_path, dtype=storage_dtype, ndmin=2)
@@ -674,6 +707,13 @@ class NepTrainResultData(ResultData):
                 (self.spin_force_out_path, spin_force_array, "mforce", None, True),
                 (self.bec_out_path, bec_array, "bec", "has_bec", True),
             ))
+        if self.outputs_only:
+            energy_array = self._aligned_external_output(self.energy_out_path, energy_array)
+            force_array = self._aligned_external_output(self.force_out_path, force_array)
+        if self.outputs_only or self._external_predictions:
+            virial_array = self._aligned_external_output(self.virial_out_path, virial_array)
+            stress_array = self._aligned_external_output(self.stress_out_path, stress_array)
+            spin_force_array = self._aligned_external_output(self.spin_force_out_path, spin_force_array)
         self._energy_dataset = NepPlotData(energy_array, title="energy")
         default_forces = parse_forces_mode(Config.get("widget", "forces_data", ForcesMode.Raw))
         self._force_vector_dataset = (

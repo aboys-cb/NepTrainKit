@@ -662,6 +662,8 @@ def reload_with_nep_file(viewer: Any, xyz_path, nep_file, *, recalculate: bool =
                 data_path,
                 **reload_kwargs,
             )
+        if modified_fields and prefetched_structures is not None and isinstance(result_data, NepTrainResultData):
+            result_data._aligned_output_digests = viewer.nep_result_data._aligned_output_digests.copy()
         result_data.set_cache_outputs_override(cache_outputs_override)
         result_data._loaded_model_hash = _model_file_digest(result_data.nep_txt_path)
 

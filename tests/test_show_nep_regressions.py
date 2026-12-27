@@ -739,11 +739,14 @@ def test_metadata_content_refresh_discards_model_and_analysis_caches(loaded_data
     viewer.structure_filter_controller.invalidate_result.assert_called_once()
 
 
-def test_model_reload_keeps_edited_references_even_with_existing_official_outputs(loaded_data):
+@pytest.mark.parametrize("reordered", [False, True])
+def test_model_reload_keeps_edited_references_even_with_existing_official_outputs(loaded_data, reordered):
     data = loaded_data
     data.select([0])
     data.update_structure_metadata([], {"virial": "[100, 0, 0, 0, 200, 0, 0, 0, 300]"})
     expected = data.virial.all_data[0, data.virial.x_cols].copy()
+    if reordered:
+        np.savetxt(data.virial_out_path, np.loadtxt(data.virial_out_path)[::-1])
     viewer = SimpleNamespace(nep_result_data=data, _start_result_load=Mock(),
         struct_index_spinbox=SimpleNamespace(value=lambda: 0), set_dataset=Mock(),
         _restore_reject=Mock(), _restore_selection=Mock(), tr=lambda text: text)
@@ -754,6 +757,12 @@ def test_model_reload_keeps_edited_references_even_with_existing_official_output
         reloaded.load()
         assert reloaded.load_flag
         assert reloaded.nep_calc is None
+        if reordered:
+            assert reloaded.virial.num == 0
+            for callback in callbacks:
+                callback()
+            assert reloaded.virial.num == 0
+            return
         assert not np.allclose(reloaded.virial.all_data[0, reloaded.virial.x_cols], expected)
         for callback in callbacks:
             callback()

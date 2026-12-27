@@ -1345,8 +1345,13 @@ class TestTrainingSetAuditWidget(unittest.TestCase):
         widget.ignore_topic_button.click()
         self.assertEqual(widget.slice_table.item(0, 4).text(), "Ignored")
 
-        widget.set_result(result("second.xyz"))
+        second = result("second.xyz")
+        second.overview_metrics["data_quality"]["redundant_duplicate_indices"] = ()
+        widget.set_result(second)
         self.assertEqual(widget.slice_table.item(0, 4).text(), "To review")
+        self.assertFalse(widget.select_redundant_duplicates_button.isEnabled())
+        widget.select_redundant_duplicates_button.click()
+        self.assertEqual(emitted, [[1, 3], [0, 1, 2, 3]])
 
     def test_topic_categories_use_approved_foreground_colors(self):
         from NepTrainKit.ui.views.audit.stylesheet import PILL_FG_ROLE, TOPIC_CATEGORY_COLORS

@@ -267,8 +267,8 @@ class DistributionAnalysisMixin:
         if structure_indices.size == 0:
             return []
 
-        version = int(getattr(getattr(self, "structure", None), "data", None).version) if hasattr(getattr(getattr(self, "structure", None), "data", None), "version") else -1
-        cache_key = (version, int(structure_indices.size), int(structure_indices[0]), int(structure_indices[-1]))
+        version = getattr(getattr(self.structure, "data", None), "version", -1)
+        cache_key = (version, structure_indices.tobytes())
         cached = getattr(self, "_atomic_field_spec_cache", None)
         if cached is not None and cached[0] == cache_key:
             return list(cached[1])

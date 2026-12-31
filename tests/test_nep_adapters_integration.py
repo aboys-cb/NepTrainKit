@@ -261,6 +261,13 @@ def test_response_output_keeps_missing_references_separate(
         result._load_dataset()
         return result
 
+    original = output.read_bytes()
+    protected = load(lambda _: np.repeat([[2.0], [4.0]], width, axis=1))
+    assert output.read_bytes() == original
+    for name in plots:
+        np.testing.assert_equal(getattr(protected, name).y, np.ones(6))
+
+    output.unlink()
     result = load(lambda _: np.repeat([[2.0], [4.0]], width, axis=1))
     data = np.loadtxt(output, ndmin=2)
     np.testing.assert_equal(data[:, :width], np.ones((2, width)))
@@ -549,3 +556,73 @@ def test_view_data_only_loads_partial_outputs_without_a_calculator(tmp_path, mon
     assert energy.read_text() == "-2 -2\n"
     assert bad_forces.read_text() == "1 2 3\n"
     assert not (tmp_path / "descriptor.out").exists()
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_gpumd_text_rounding_does_not_hide_reordered_or_high_precision_rows(dtype):
+    from NepTrainKit.core.prediction_cache import reference_columns_match
+
+    expected = np.array([-1.073536, 2.187654, 11.204256, 0.0123456789])
+    printed = np.array(["%g" % x for x in expected.astype(np.float32)], dtype=dtype)
+    assert reference_columns_match(printed, expected)
+    assert not reference_columns_match(printed[::-1], expected)
+    assert not reference_columns_match([-1.073539], [-1.073536])
+    assert not reference_columns_match([np.nan], [1.0])
+
+
+@pytest.mark.parametrize("loader", [NepDipoleResultData, NepPolarizabilityResultData])
+def test_gpumd_response_six_digits_reused_without_rewriting(tmp_path, loader):
+    frames = _response_structures()
+    frames[0].additional_fields.update(dipole="1.073536 2 3", pol="1.073536 0 0 0 2 0 0 0 3")
+    result = loader.from_path(tmp_path / "train.xyz", structures=frames)
+    result.load_structures()
+    ref = result._response_references()
+    np.savetxt(result._response_path, np.c_[ref + 1, ref].astype(np.float32), fmt="%g")
+    original = result._response_path.read_bytes()
+    assert result._load_response()[0, 0] == pytest.approx(2.07354)
+    assert result._response_path.read_bytes() == original
+
+
+@pytest.mark.parametrize("reversed_force", [True, False])
+def test_gpumd_outputs_without_weights_keep_aligned_properties(tmp_path, reversed_force):
+    from NepTrainKit.core.io.registry import load_result_data
+
+    path = tmp_path / "train.xyz"
+    path.write_text("".join(
+        f'1\nLattice="4 0 0 0 4 0 0 0 4" energy={i} Properties=species:S:1:pos:R:3:force:R:3\n'
+        f'Fe 0 0 0 {f} 0 0\n'
+        for i, f in enumerate([1.073536, -2.187654])
+    ))
+    force = np.array([[1, 0, 0, 1.073536, 0, 0], [2, 0, 0, -2.187654, 0, 0]])
+    np.savetxt(tmp_path / "energy_train.out", [[1, 0], [2, 1]])
+    np.savetxt(tmp_path / "force_train.out", force[::-1] if reversed_force else force, fmt="%g")
+    for name in ("virial", "stress"):
+        np.savetxt(tmp_path / f"{name}_train.out", np.c_[np.ones((2, 6)), np.full((2, 6), -1e6)])
+    result = load_result_data(path)
+    result.load()
+    assert result.load_flag and result.nep_calc is None
+    assert result.energy.num == 2
+    assert result.force.num == (0 if reversed_force else 2)
+    for dataset in (result.virial, result.stress):
+        assert dataset.prediction_only and np.isnan(dataset.get_rmse())
+        assert dataset.get_max_error_index(2) == []
+
+
+@pytest.mark.parametrize("outputs_only", [True, False])
+@pytest.mark.parametrize("swapped", [False, True])
+def test_bec_references_checked_independently(tmp_path, outputs_only, swapped):
+    frames = [_labeled_structure(i, [[i, i, i]]) for i in (1, 2)]
+    for i, s in enumerate(frames):
+        s.bec = np.full((1, 9), i + 1.073536)
+    for kind, width in (("energy", 1), ("force", 3), ("virial", 6), ("stress", 6), ("charge", 1)):
+        np.savetxt(tmp_path / f"{kind}_train.out", np.repeat([[1], [2]], width * 2, axis=1))
+    bec = np.vstack([s.bec for s in frames])
+    rows = np.c_[bec + 1, bec]
+    np.savetxt(tmp_path / "bec_train.out", rows[::-1] if swapped else rows, fmt="%g")
+    model = tmp_path / "nep.txt"
+    model.write_text("nep4 1 Fe\n")
+    result = NepTrainResultData.from_path(tmp_path / "train.xyz", structures=frames, nep_txt_path=model,
+                                          outputs_only=outputs_only, cache_outputs=True)
+    result.load()
+    assert result.load_flag and result.energy.num == 2
+    assert (result.bec is None) == swapped

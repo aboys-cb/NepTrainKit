@@ -10174,6 +10174,10 @@ Required: Lattice + species/pos + total energy (eV) or forces (eV/Å). Optional:
   <context>
     <name>DeepmdResultData</name>
     <message>
+      <source>Skipped invalid DeepMD output {file}.</source>
+      <translation>已跳过不匹配的 DeepMD 输出 {file}。</translation>
+    </message>
+    <message>
       <location filename="../core/io/deepmd.py" line="254" />
       <source>Existing DeepMD outputs do not match the loaded structure order ({reason}). NepTrainKit will recalculate them in memory.</source>
       <translation>已有 DeepMD 输出与当前结构顺序不匹配（{reason}）。NepTrainKit 将重新计算，结果保留在内存中。</translation>

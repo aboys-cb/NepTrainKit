@@ -479,3 +479,29 @@ def test_deepmd_save_energy_active_atoms_and_export_empty_removed_and_dp_descrip
     saved = res._save_energy_data(np.array([10.0], dtype=np.float64))
     assert saved.shape == (1, 2)
     np.testing.assert_allclose(saved, [[4.0, 5.0]])
+
+
+def test_deepmd_checks_dense_and_sparse_magnetic_forces_and_full_virial(tmp_path):
+    frames = [_structure(2, [[i, 0, 0], [0, 0, 0]]) for i in (1., 2.)]
+    for i, s in enumerate(frames):
+        s.virial = np.arange(9.) + i
+    tensor = np.array([s.virial.reshape(3, 3).T.ravel() / 2 for s in frames])
+    forces = np.array([s.atomic_properties["force_mag"] for s in frames])
+    np.savetxt(tmp_path / "detail.e_peratom.out", np.zeros((2, 2)))
+    for sparse in (True, False):
+        for swapped in ("virial", "mforce", None):
+            v = tensor[::-1] if swapped == "virial" else tensor
+            f = forces[::-1] if swapped == "mforce" else forces
+            f = f[:, 0] if sparse else f.reshape(-1, 3)
+            np.savetxt(tmp_path / "detail.v_peratom.out", np.c_[v, v + 1])
+            np.savetxt(tmp_path / "detail.fm.out", np.c_[f, f + 1])
+            result = DeepmdResultData.from_path(tmp_path, structures=frames)
+            result.load_structures()
+            result._prepare_cached_output_alignment()
+            result._load_dataset()
+            assert result.uses_imported_predictions and result.energy.num == 2
+            assert (result.mforce is None) == (swapped == "mforce")
+            assert result.virial.num == (0 if swapped == "virial" else 2)
+            if result.virial.num:
+                result.sync_structures("virial")
+                np.testing.assert_allclose(result.virial.all_data[:, :9], tensor)

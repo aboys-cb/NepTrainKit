@@ -358,3 +358,43 @@ def test_virial_per_atom_supports_gpumd_and_voigt_six_component_conventions():
     np.testing.assert_allclose(_virial_per_atom(atoms_stress), expected_9)
     labels_stress = accuracy_labels([atoms_stress])
     np.testing.assert_allclose(labels_stress.values['virial'][0], gpumd_6 / 2.0)
+
+
+def test_output_preview_distinguishes_missing_and_genuine_zero_references(tmp_path):
+    from NepTrainKit.core.prediction_cache import find_output_groups, inspect_output_groups
+
+    (tmp_path / "train.xyz").write_text(
+        '1\nLattice="4 0 0 0 4 0 0 0 4" Properties=species:S:1:pos:R:3:mforce:R:3\nFe 0 0 0 0 0 0\n'
+        '1\nLattice="4 0 0 0 4 0 0 0 4" Properties=species:S:1:pos:R:3\nFe 0 0 0\n'
+    )
+    (tmp_path / "mforce_train.out").write_text('1 1 1 0 0 0\n9 9 9 0 0 0\n')
+    np.savetxt(tmp_path / "virial_train.out", np.c_[np.ones((2, 9)), np.repeat([[0], [-1e6]], 9, axis=1)])
+    summary = inspect_output_groups(find_output_groups(tmp_path), 'model')['train']
+    assert summary['metrics'] == {'virial_rmse': 1000., 'mforce_rmse': 1000.}
+    assert summary['counts']['virial']['components'] == 9
+    assert summary['counts']['mforce']['components'] == 3
+
+
+def test_verified_full_virial_validates_all_nine_components_before_scoring(accuracy_case, tmp_path):
+    from NepTrainKit.core.prediction_cache import find_output_groups, inspect_output_groups, sha256_file
+
+    case = accuracy_case
+    directory = tmp_path / "preview"
+    manifest = make_cache(case, directory)
+    (directory / "independent.xyz").write_bytes(case.data.read_bytes())
+    path = directory / "virial_independent.out"
+    record = manifest["predictions"]["independent.xyz"]
+    item = next(row for row in record["outputs"] if row["name"] == path.name)
+    ref = np.full((3, 9), -1e6)
+    ref[0] = case.frames[0].info["virial"].ravel() / 2
+    for changed in (False, True):
+        if changed:
+            ref[0, 7] += 1
+        np.savetxt(path, np.c_[case.prediction.structure_virials, ref])
+        item.update(sha256=sha256_file(path), size=path.stat().st_size)
+        (directory / "prediction.meta.json").write_text(json.dumps(manifest))
+        summary = inspect_output_groups(find_output_groups(directory), case.model["content_hash"])["independent"]
+        assert summary["status"] == ("mismatch" if changed else "verified")
+        if not changed:
+            assert summary["metrics"]["virial_rmse"] == pytest.approx(3)
+            assert summary["counts"]["virial"]["components"] == 6

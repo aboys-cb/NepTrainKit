@@ -20,7 +20,7 @@ from NepTrainKit.core.adapter_api import (
 from NepTrainKit.core import MessageManager
 from NepTrainKit.core.calculator import NepCalculator
 from NepTrainKit.core.structure import Structure
-from NepTrainKit.core.prediction_cache import prediction_record_error, sha256_file
+from NepTrainKit.core.prediction_cache import magnetic_force_reference, prediction_record_error, sha256_file
 from NepTrainKit.core.precision import get_storage_float_dtype
 from NepTrainKit.paths import as_path
 from NepTrainKit.paths import get_bundled_nep89_path
@@ -34,6 +34,8 @@ from .base import (
     collect_force_sync,
     collect_stress_sync,
     collect_virial_sync,
+    stress_references,
+    virial_references,
 )
 from NepTrainKit.core.utils import (
     aggregate_per_atom_to_structure,
@@ -340,6 +342,11 @@ class NepTrainResultData(ResultData):
                 selected = Path(nep_txt_path)
             elif structures is None or dataset_path.is_file():
                 selected = associated_nep_model(dataset_path)
+        # Official predictions can be distributed without the weights.
+        if (selected == standard and not standard.is_file()
+                and dataset_path.with_name(f"energy_{dataset_path.stem}.out").is_file()):
+            outputs_only = True
+            selected = None
         check_default = selected is None and not outputs_only and default_nep_path is not None
         if check_default:
             selected = Path(default_nep_path)
@@ -538,7 +545,10 @@ class NepTrainResultData(ResultData):
             for structure, start, stop in zip(structures, bounds, bounds[1:]):
                 segment = reference[start:stop]
                 if getattr(structure, has_label):
-                    labels = np.asarray(getattr(structure, property_name)).reshape(segment.shape)
+                    if property_name == "nep_virial" and segment.shape[1] == 9:
+                        labels = virial_references([structure], 9)
+                    else:
+                        labels = np.asarray(getattr(structure, property_name)).reshape(segment.shape)
                     segment[np.isnan(labels)] = np.nan
                 else:
                     segment[:] = np.nan
@@ -609,7 +619,7 @@ class NepTrainResultData(ResultData):
             values = read_nep_out_file(path, dtype=get_storage_float_dtype(), ndmin=2)
         except (OSError, ValueError):
             values = np.array([])
-        if values.shape == shape:
+        if values.shape == shape or (path == self.virial_out_path and values.shape == (shape[0], 18)):
             return values
         MessageManager.send_warning_message(
             self.tr("Skipped invalid NEP output {file}.").format(file=path.name)
@@ -622,8 +632,7 @@ class NepTrainResultData(ResultData):
             return values
         # On model reload, edited labels are reapplied after loading the original outputs.
         digest = (values.shape, sha256(np.ascontiguousarray(values)).digest())
-        if self._prefetched_structures is not None and self._aligned_output_digests.get(path) == digest:
-            return values
+        previously_aligned = self._prefetched_structures is not None and self._aligned_output_digests.get(path) == digest
         structures = self.structure.now_data
         if path == self.energy_out_path:
             expected = np.array([s.per_atom_energy if s.has_energy else np.nan for s in structures])[:, None]
@@ -631,18 +640,24 @@ class NepTrainResultData(ResultData):
             expected = np.vstack([s.forces if s.has_forces else np.full((len(s), 3), np.nan) for s in structures])
         elif path == self.spin_force_out_path:
             expected = self._reference_spin_forces()
+        elif path == self.bec_out_path:
+            expected = self._reference_bec()
+        elif path == self.stress_out_path:
+            expected = stress_references(structures, spin=self.is_spin_model)
         else:
-            expected = np.vstack([s.nep_virial if s.has_virial else np.full(6, np.nan) for s in structures])
-            if path == self.stress_out_path:
-                volumes = np.array([s.volume for s in structures])
-                scale = np.divide(self.atoms_num_list, volumes, out=np.full(len(volumes), np.nan), where=volumes != 0)
-                expected = expected * scale[:, None] * 160.21766208
-        error = self._cached_single_output_alignment_error(values, expected, path)
+            expected = virial_references(structures, 9 if values.shape[1] == 18 else 6)
+        error = None if previously_aligned else self._cached_single_output_alignment_error(values, expected, path)
         if error:
             MessageManager.send_warning_message(
                 self.tr("Skipped invalid NEP output {file}.").format(file=path.name) + " " + error
             )
             return np.array([])
+        reference = values[:, expected.shape[1]:]
+        if path in (self.virial_out_path, self.stress_out_path):
+            reference[np.all(reference == -1e6, axis=1)] = np.nan
+        elif path == self.spin_force_out_path:
+            # GPUMD fills absent magnetic labels with zeros, including in prediction mode.
+            reference[np.isnan(expected).all(axis=1) & (reference == 0).all(axis=1)] = np.nan
         self._aligned_output_digests[path] = digest
         return values
 
@@ -651,49 +666,43 @@ class NepTrainResultData(ResultData):
         self._external_predictions = False
         nep_in = {} if self.outputs_only else read_nep_in(self.data_xyz_path.with_name("nep.in"))
         bec_array = np.array([])
-        charge_array = np.array([])
         spin_force_array = np.array([])
-        if self.outputs_only:
-            frames = len(self.atoms_num_list)
-            atoms = int(np.sum(self.atoms_num_list))
-            energy_array = self._read_existing_output(self.energy_out_path, (frames, 2))
-            force_array = self._read_existing_output(self.force_out_path, (atoms, 6))
-            virial_array = self._read_existing_output(self.virial_out_path, (frames, 12))
-            stress_array = self._read_existing_output(self.stress_out_path, (frames, 12))
-            spin_force_array = self._read_existing_output(self.spin_force_out_path, (atoms, 6))
-            bec_array = self._read_existing_output(self.bec_out_path, (atoms, 18))
-        elif self._should_recalculate(nep_in):
+        if not self.outputs_only and self._should_recalculate(nep_in):
             results = self._recalculate_and_save()
             if getattr(self, "is_charge_model", False):
-                energy_array, force_array, virial_array, stress_array, charge_array, bec_array = results
+                energy_array, force_array, virial_array, stress_array, _, bec_array = results
             elif getattr(self, "is_spin_model", False):
                 energy_array, force_array, virial_array, stress_array, spin_force_array = results
             else:
                 energy_array, force_array, virial_array, stress_array = results
         else:
-            self._external_predictions = self._verified_prediction_hash is None
-            self._loaded_model_hash = self._verified_prediction_hash
-            storage_dtype = get_storage_float_dtype()
-            energy_array = self._validated_energy_array
-            if energy_array is None:
-                energy_array = read_nep_out_file(self.energy_out_path, dtype=storage_dtype, ndmin=2)
-            force_array = self._validated_force_array
-            if force_array is None:
-                force_array = read_nep_out_file(self.force_out_path, dtype=storage_dtype, ndmin=2)
-            self._validated_energy_array = None
-            self._validated_force_array = None
-            virial_array = read_nep_out_file(self.virial_out_path, dtype=storage_dtype, ndmin=2)
-            stress_array = read_nep_out_file(self.stress_out_path, dtype=storage_dtype, ndmin=2)
-            if self.spin_force_out_path:
-                spin_force_array = read_nep_out_file(self.spin_force_out_path, dtype=storage_dtype, ndmin=2)
-                if not self._external_predictions or self.spin_force_out_path.name in self._legacy_prediction_outputs:
-                    spin_force_array = self._restore_cached_spin_force_reference(spin_force_array)
-            if getattr(self, "is_charge_model", False):
-                if self.charge_out_path:
-                    charge_array = read_nep_out_file(self.charge_out_path, dtype=storage_dtype, ndmin=2)
-                if self.bec_out_path:
-                    bec_array = read_nep_out_file(self.bec_out_path, dtype=storage_dtype, ndmin=2)
-            if energy_array.shape[0] != self.atoms_num_list.shape[0]:
+            frames = len(self.atoms_num_list)
+            atoms = int(np.sum(self.atoms_num_list))
+            if self.outputs_only:
+                energy_array = self._read_existing_output(self.energy_out_path, (frames, 2))
+                force_array = self._read_existing_output(self.force_out_path, (atoms, 6))
+            else:
+                self._external_predictions = self._verified_prediction_hash is None
+                self._loaded_model_hash = self._verified_prediction_hash
+                storage_dtype = get_storage_float_dtype()
+                energy_array = self._validated_energy_array
+                if energy_array is None:
+                    energy_array = read_nep_out_file(self.energy_out_path, dtype=storage_dtype, ndmin=2)
+                force_array = self._validated_force_array
+                if force_array is None:
+                    force_array = read_nep_out_file(self.force_out_path, dtype=storage_dtype, ndmin=2)
+                self._validated_energy_array = None
+                self._validated_force_array = None
+            virial_array = self._read_existing_output(self.virial_out_path, (frames, 12))
+            stress_array = self._read_existing_output(self.stress_out_path, (frames, 12))
+            spin_force_array = self._read_existing_output(self.spin_force_out_path, (atoms, 6))
+            if not self.outputs_only and spin_force_array.size and (
+                not self._external_predictions or self.spin_force_out_path.name in self._legacy_prediction_outputs
+            ):
+                spin_force_array = self._restore_cached_spin_force_reference(spin_force_array)
+            if self.is_charge_model:
+                bec_array = self._read_existing_output(self.bec_out_path, (atoms, 18))
+            if not self.outputs_only and energy_array.shape[0] != frames:
                 raise ValueError(
                     f"{self.energy_out_path.name} contains {energy_array.shape[0]} structures, "
                     f"but {self.data_xyz_path.name} contains {self.atoms_num_list.shape[0]}. "
@@ -714,6 +723,7 @@ class NepTrainResultData(ResultData):
             virial_array = self._aligned_external_output(self.virial_out_path, virial_array)
             stress_array = self._aligned_external_output(self.stress_out_path, stress_array)
             spin_force_array = self._aligned_external_output(self.spin_force_out_path, spin_force_array)
+            bec_array = self._aligned_external_output(self.bec_out_path, bec_array)
         self._energy_dataset = NepPlotData(energy_array, title="energy")
         default_forces = parse_forces_mode(Config.get("widget", "forces_data", ForcesMode.Raw))
         self._force_vector_dataset = (
@@ -889,10 +899,7 @@ class NepTrainResultData(ResultData):
         active_atoms_num = self.atoms_num_list[self.structure.now_indices]
         coefficient = (active_atoms_num / np.array([s.volume for s in self.structure.now_data]))[:, np.newaxis]
 
-        ref_virials = np.vstack([
-            s.nep_virial if s.has_virial else np.full(6, np.nan, dtype=np.float64)
-            for s in self.structure.now_data
-        ], dtype=np.float64)
+        ref_virials = virial_references(self.structure.now_data, 6)
         virials_array = concat_nep_dft_array(np.asarray(virials, dtype=np.float64), ref_virials)
         virials_array = np.asarray(virials_array, dtype=get_storage_float_dtype())
 
@@ -920,33 +927,22 @@ class NepTrainResultData(ResultData):
         if becs.size == 0:
             return np.array([])
         nep_bec = np.asarray(becs, dtype=np.float64)
-        ref_bec = np.vstack([
-            np.asarray(s.bec, dtype=np.float64).reshape(-1, 9) if getattr(s, "has_bec", False)
-            else np.full((len(s), 9), np.nan, dtype=np.float64)
-            for s in self.structure.now_data
-        ])
-
-        bec_array = concat_nep_dft_array(nep_bec, ref_bec)
+        bec_array = concat_nep_dft_array(nep_bec, self._reference_bec())
         bec_array = np.asarray(bec_array, dtype=get_storage_float_dtype())
         if getattr(self, "bec_out_path", None) and bec_array.size != 0 and self.cache_outputs_enabled():
             np.savetxt(self.bec_out_path, bec_array, fmt='%.17g')
         return bec_array
 
+    def _reference_bec(self):
+        return np.vstack([
+            np.asarray(s.bec, dtype=np.float64).reshape(-1, 9) if getattr(s, "has_bec", False)
+            else np.full((len(s), 9), np.nan, dtype=np.float64)
+            for s in self.structure.now_data
+        ])
+
     def _reference_spin_forces(self) -> npt.NDArray[np.float64]:
-        """Read DFT magnetic forces from either supported EXTXYZ label."""
-        return np.vstack(
-            [
-                np.asarray(
-                    structure.atomic_properties[
-                        "force_mag" if "force_mag" in structure.atomic_properties else "mforce"
-                    ],
-                    dtype=np.float64,
-                )
-                if "force_mag" in structure.atomic_properties or "mforce" in structure.atomic_properties
-                else np.full((len(structure), 3), np.nan, dtype=np.float64)
-                for structure in self.structure.now_data
-            ]
-        )
+        """Read DFT magnetic forces from the supported EXTXYZ labels."""
+        return np.vstack([magnetic_force_reference(s) for s in self.structure.now_data])
 
     def _restore_cached_spin_force_reference(self, values: npt.NDArray[Any]) -> npt.NDArray[Any]:
         """Use EXTXYZ labels when cached mforce DFT columns contain fallback predictions."""
@@ -1120,6 +1116,14 @@ class _NepResponseResultData(ResultData):
             result.set_structures(structures)
         return result
 
+    def cache_outputs_enabled(self) -> bool:
+        # Rejected response files and their paired descriptors belong to the user.
+        return (
+            super().cache_outputs_enabled()
+            and not self._response_path.is_symlink()
+            and not (self._force_recalculate_outputs and self._response_path.exists())
+        )
+
     def _response_references(self) -> np.ndarray:
         active_atoms_num = self.atoms_num_list[self.structure.now_indices]
         references = np.full((len(active_atoms_num), self._width), np.nan)
@@ -1184,10 +1188,10 @@ class _NepResponseResultData(ResultData):
         active_atoms_num = self.atoms_num_list[self.structure.now_indices]
         predictions = predictions / active_atoms_num[:, None]
         response = np.column_stack([predictions, references]).astype(get_storage_float_dtype())
-        if self.cache_outputs_enabled():
+        if self.cache_outputs_enabled() and not self._response_path.exists():
             with atomic_text_output(self._response_path) as file:
                 np.savetxt(file, response, fmt="%.17g")
-        self.write_prediction()
+            self.write_prediction()
         self._force_recalculate_outputs = False
         return response
 

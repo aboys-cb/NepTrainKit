@@ -25,8 +25,10 @@ from NepTrainKit.utils import timeit
 from NepTrainKit.config import Config
 from NepTrainKit.core import MessageManager
 from NepTrainKit.core.precision import get_storage_float_dtype
+from NepTrainKit.core.prediction_cache import reference_columns_match
 from NepTrainKit.core.structure import (
     Structure,
+    _deepmd_virial_9,
     save_npy_structure,
     write_structures_extxyz_atomic,
 )
@@ -189,6 +191,24 @@ def collect_force_sync(result_data: "ResultData", dataset: NepPlotData, structur
     return row_idx, values
 
 
+def virial_references(structures, width, *, deepmd=False):
+    """Match the per-atom tensor layout of the loaded comparison file."""
+    rows = np.full((len(structures), width), np.nan)
+    for row, structure in zip(rows, structures):
+        if not structure.has_virial:
+            continue
+        if width == 6:
+            row[:] = structure.nep_virial
+        elif deepmd:
+            row[:] = _deepmd_virial_9(structure.virial) / len(structure)
+        else:
+            tensor = np.asarray(structure.virial).reshape(-1)
+            if tensor.size == 6:
+                tensor = tensor[[0, 3, 5, 3, 1, 4, 5, 4, 2]]
+            row[:] = tensor / len(structure)
+    return rows
+
+
 def collect_virial_sync(result_data: "ResultData", dataset: NepPlotData, structure_indices):
     """Collect virial tensors for structures that provide virial information."""
     target_width = _sync_target_width(dataset)
@@ -199,8 +219,22 @@ def collect_virial_sync(result_data: "ResultData", dataset: NepPlotData, structu
         return _empty_sync_result(target_width)
     storage_dtype = get_storage_float_dtype()
     structures = [result_data.structure.all_data[i] for i in indices]
-    values = np.vstack([s.nep_virial if s.has_virial else np.full(target_width, np.nan) for s in structures]).astype(storage_dtype, copy=False)
+    values = virial_references(structures, target_width, deepmd=isinstance(dataset, DPPlotData)).astype(storage_dtype, copy=False)
     return indices, values
+
+
+def stress_references(structures, *, spin=False):
+    """GPUMD writes the symmetric part of the NEP-Spin tensor to stress.out."""
+    if spin:
+        tensor = virial_references(structures, 9)
+        values = tensor[:, [0, 4, 8, 1, 5, 6]]
+        values[:, 3:] = (values[:, 3:] + tensor[:, [3, 7, 2]]) / 2
+    else:
+        values = virial_references(structures, 6)
+    volumes = np.array([s.volume for s in structures])
+    scale = np.divide([len(s) for s in structures], volumes,
+                      out=np.full(len(volumes), np.nan), where=volumes != 0)
+    return values * scale[:, None] * 160.21766208
 
 
 def collect_stress_sync(result_data: "ResultData", dataset: NepPlotData, structure_indices):
@@ -213,11 +247,7 @@ def collect_stress_sync(result_data: "ResultData", dataset: NepPlotData, structu
         return _empty_sync_result(target_width)
     storage_dtype = get_storage_float_dtype()
     structures = [result_data.structure.all_data[i] for i in indices]
-    virial_values = np.vstack([s.nep_virial if s.has_virial else np.full(target_width, np.nan) for s in structures]).astype(storage_dtype, copy=False)
-    atoms = result_data.atoms_num_list[indices].astype(storage_dtype)
-    volumes = np.array([s.volume for s in structures], dtype=storage_dtype)
-    coeff = np.divide(atoms, volumes, out=np.zeros_like(atoms, dtype=storage_dtype), where=volumes != 0)[:, np.newaxis]
-    stress_values = virial_values * coeff * 160.21766208
+    stress_values = stress_references(structures, spin=getattr(result_data, "is_spin_model", False))
     return indices, stress_values.astype(storage_dtype, copy=False)
 
 
@@ -1790,33 +1820,14 @@ class ResultData(DistributionAnalysisMixin):
         """Return the adapter that defines DFT/ML column semantics."""
         return NepPlotData
 
-    @staticmethod
-    def _reference_columns_match(
-        actual: npt.NDArray[Any],
-        expected: npt.NDArray[Any],
-    ) -> bool:
-        """Compare cached DFT values while allowing normal text precision loss."""
-        actual_values = np.asarray(actual, dtype=np.float64).reshape(-1)
-        expected_values = np.asarray(expected, dtype=np.float64).reshape(-1)
-        finite = np.isfinite(expected_values)
-        if not np.any(finite):
-            return True
-        return bool(
-            np.allclose(
-                actual_values[finite],
-                expected_values[finite],
-                rtol=2.0e-7,
-                atol=5.0e-7,
-                equal_nan=False,
-            )
-        )
+    _reference_columns_match = staticmethod(reference_columns_match)
 
     def _cached_single_output_alignment_error(self, output_array, expected, output_path):
-        """Validate the shape and reference half of a cached NEP response."""
+        """Validate comparison rows in the loader's native column order."""
         rows, width = expected.shape
         if output_array.shape != (rows, 2 * width):
             return f"{output_path.name} has shape {output_array.shape}, expected ({rows}, {2 * width})"
-        dft_values = output_array[:, width:]
+        dft_values = output_array[:, :width] if self._result_plot_data_class() is DPPlotData else output_array[:, width:]
         if not self._reference_columns_match(dft_values, expected):
             return self.tr(
                 "the DFT x columns in {file} do not match parsed structures"

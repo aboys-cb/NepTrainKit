@@ -17,10 +17,12 @@ from .base import (
     collect_energy_sync,
     collect_force_sync,
     collect_virial_sync,
+    virial_references,
 )
 from .exporter import export_model_npy as _export_model_npy
 from NepTrainKit.core.structure import Structure, load_npy_structure,save_npy_structure
 from NepTrainKit.core.precision import get_storage_float_dtype
+from NepTrainKit.core.prediction_cache import magnetic_force_reference
 from NepTrainKit.paths import PathLike, as_path, get_bundled_nep89_path
 from NepTrainKit.core.utils import aggregate_per_atom_to_structure, read_nep_out_file, concat_nep_dft_array
 from NepTrainKit.core.types import ForcesMode, parse_forces_mode
@@ -455,7 +457,7 @@ class DeepmdResultData(ResultData):
                 force_array = read_nep_out_file(self.force_out_path, dtype=storage_dtype, ndmin=2)
             self._validated_energy_array = None
             self._validated_force_array = None
-            virial_array = read_nep_out_file(self.virial_out_path, dtype=storage_dtype, ndmin=2)
+            virial_array, _ = self._read_auxiliary_output(self.virial_out_path)
             if energy_array.shape[0] != self.atoms_num_list.shape[0]:
                 self._force_recalculate_outputs = recalculate = True
                 if not self._explicit_nep_model:
@@ -523,8 +525,7 @@ class DeepmdResultData(ResultData):
             self._force_dataset = DPPlotData(force_array, group_list=1, title="force")
         self._mforce_vector_dataset = self._mforce_dataset = self._spin_dataset = None
         if self.spin_out_path is not None and not recalculate:
-            spin_array = read_nep_out_file(self.spin_out_path, dtype=get_storage_float_dtype(), ndmin=2)
-            group_list = self._mforce_group_list(spin_array.shape[0])
+            spin_array, group_list = self._read_auxiliary_output(self.spin_out_path)
             if spin_array.size != 0 and group_list is not None:
                 self._mforce_vector_dataset = DPPlotData(spin_array, group_list=group_list, title="mforce")
                 if default_forces == ForcesMode.Norm:
@@ -539,23 +540,39 @@ class DeepmdResultData(ResultData):
                     self._mforce_dataset = self._mforce_vector_dataset
                 self._spin_dataset = self._mforce_dataset
         self._virial_dataset = DPPlotData(virial_array, title="virial")
-    def _mforce_group_list(self, row_count: int) -> npt.NDArray[np.int64] | None:
-        """Resolve magnetic-force rows to structures."""
-        mforce_counts = np.array(
-            [getattr(s, "mforce_atom_count", s.spin_num) for s in self.structure.now_data],
-            dtype=np.int64,
-        )
-        if mforce_counts.size != 0 and int(np.sum(mforce_counts)) == int(row_count):
-            return mforce_counts
-        atom_counts = np.asarray(
-            self.atoms_num_list[self.structure.now_indices],
-            dtype=np.int64,
-        )
-        if atom_counts.size != 0 and int(np.sum(atom_counts)) == int(row_count):
-            return atom_counts
-        if atom_counts.size != 0 and int(atom_counts.size) == int(row_count):
-            return np.ones(atom_counts.size, dtype=np.int64)
-        return None
+
+    def _read_auxiliary_output(self, path):
+        """Check optional DFT-first files independently of energy and force."""
+        if not path.is_file():
+            return np.array([]), None
+        structures = self.structure.now_data
+        groups = None
+        try:
+            values = read_nep_out_file(path, dtype=get_storage_float_dtype(), ndmin=2)
+            if path == self.virial_out_path:
+                width = 9 if values.shape[1] == 18 else 6
+                expected = virial_references(structures, width, deepmd=True)
+            else:
+                groups = self.atoms_num_list[self.structure.now_indices]
+                blocks = [magnetic_force_reference(s) for s in structures]
+                if len(values) != groups.sum():
+                    # Sparse .fm.out omits atoms with zero magnetic force.
+                    blocks = [b[np.any(b != 0, axis=1) & np.isfinite(b).all(axis=1)] for b in blocks]
+                    groups = np.array([len(b) for b in blocks], dtype=np.int64)
+                    if not groups.any() and len(values) == len(structures):
+                        groups = np.ones(len(structures), dtype=np.int64)
+                        blocks = [np.full((len(structures), 3), np.nan)]
+                expected = np.vstack(blocks)
+            error = self._cached_single_output_alignment_error(values, expected, path)
+        except (OSError, ValueError) as exc:
+            error = str(exc)
+        if error:
+            MessageManager.send_warning_message(
+                self.tr("Skipped invalid DeepMD output {file}.").format(file=path.name) + " " + error
+            )
+            return np.array([]), None
+        return values, groups
+
     def _should_recalculate(self  ) -> bool:
         """Return ``True`` when cached output files are missing.
 

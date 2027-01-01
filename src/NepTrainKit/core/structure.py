@@ -577,11 +577,11 @@ class Structure:
             ):
                 self.additional_fields[energy_key] = float(np.float64(self.additional_fields[energy_key]))
         self.filter_list = ["species_id"]
-        if "force" in self.atomic_properties.keys():
-            self.force_label="force"
-        else:
-            self.force_label = "forces"
 
+    @property
+    def force_label(self) -> str:
+        """Resolve the active force alias after atomic property edits."""
+        return "force" if "force" in self.atomic_properties else "forces"
 
     @property
     def tag(self)->str:
@@ -1539,6 +1539,21 @@ class Structure:
                 + ", ".join(invalid_species)
             )
 
+        cls._validate_reference_labels(additional_fields)
+
+        pbc_value = additional_fields.get("pbc", "T T T")
+        pbc, canonical_pbc = _normalise_extxyz_pbc(pbc_value)
+        additional_fields["pbc"] = canonical_pbc
+        periodic_vectors = cell[pbc]
+        if periodic_vectors.size:
+            if np.any(np.linalg.norm(periodic_vectors, axis=1) <= 1.0e-12):
+                raise ValueError("EXTXYZ periodic cell contains a zero-length periodic vector.")
+            if np.linalg.matrix_rank(periodic_vectors, tol=1.0e-12) != int(np.sum(pbc)):
+                raise ValueError("EXTXYZ periodic cell vectors are linearly dependent.")
+
+    @staticmethod
+    def _validate_reference_labels(additional_fields: dict[str, Any]) -> None:
+        """Check frame labels both on EXTXYZ import and before applying edits."""
         for key in ("energy", "energy_original"):
             if key not in additional_fields:
                 continue
@@ -1553,16 +1568,6 @@ class Structure:
             value = np.asarray(additional_fields[key], dtype=np.float64).reshape(-1)
             if value.size not in {6, 9} or not np.all(np.isfinite(value)):
                 raise ValueError(f"EXTXYZ {key} must contain six or nine finite values.")
-
-        pbc_value = additional_fields.get("pbc", "T T T")
-        pbc, canonical_pbc = _normalise_extxyz_pbc(pbc_value)
-        additional_fields["pbc"] = canonical_pbc
-        periodic_vectors = cell[pbc]
-        if periodic_vectors.size:
-            if np.any(np.linalg.norm(periodic_vectors, axis=1) <= 1.0e-12):
-                raise ValueError("EXTXYZ periodic cell contains a zero-length periodic vector.")
-            if np.linalg.matrix_rank(periodic_vectors, tol=1.0e-12) != int(np.sum(pbc)):
-                raise ValueError("EXTXYZ periodic cell vectors are linearly dependent.")
 
     @staticmethod
     def _validate_native_extxyz_species(
@@ -2885,45 +2890,50 @@ def _unused_sibling_directory(target: Path, suffix: str) -> Path:
     return path
 
 
-def _publish_directory(staging: Path, target: Path) -> None:
-    """Publish ``staging`` while retaining and restoring an existing target."""
-    if target.is_symlink() or (target.exists() and not target.is_dir()):
-        raise FileExistsError(f"DeepMD export target is not a replaceable directory: {target}")
+def _publish_exports(exports: list[tuple[Path, Path]]) -> None:
+    """Publish staged files or directories as a group, rolling back on failure."""
+    for staging, target in exports:
+        if not staging.exists():
+            raise FileNotFoundError(f"Missing staged export: {staging}")
+        if target.is_symlink() or (target.exists() and target.is_dir() != staging.is_dir()):
+            raise FileExistsError(f"Cannot replace export target: {target}")
 
-    backup: Path | None = None
+    backups = {}
+    published = []
     try:
-        if target.exists():
-            backup = _unused_sibling_directory(target, "backup")
-            os.replace(target, backup)
-            _fsync_directory(target.parent)
-        os.replace(staging, target)
-        _fsync_directory(target.parent)
-    except Exception as publish_error:
-        try:
-            if target.exists() and not staging.exists():
-                os.replace(target, staging)
-            if backup is not None and backup.exists():
-                os.replace(backup, target)
-                backup = None
+        for staging, target in exports:
+            if target.exists():
+                backup = _unused_sibling_directory(target, "backup")
+                os.replace(target, backup)
+                backups[target] = backup
                 _fsync_directory(target.parent)
-        except Exception as rollback_error:
-            retained = str(backup) if backup is not None else "unavailable"
-            raise RuntimeError(
-                "DeepMD export failed and the previous dataset could not be "
-                f"restored automatically. The previous dataset is retained at: {retained}"
-            ) from rollback_error
-        raise publish_error
-
-    if backup is not None:
-        try:
-            shutil.rmtree(backup)
+            os.replace(staging, target)
+            published.append((staging, target))
             _fsync_directory(target.parent)
+    except Exception as publish_error:
+        failures = []
+        for staging, target in reversed(exports):
+            try:
+                if (staging, target) in published:
+                    os.replace(target, staging)
+                if target in backups:
+                    os.replace(backups[target], target)
+                _fsync_directory(target.parent)
+            except OSError as error:
+                failures.append(f"{target} (backup: {backups.get(target)}): {error}")
+        if failures:
+            raise RuntimeError("Export rollback failed for " + ", ".join(failures)) from publish_error
+        raise
+
+    for backup in backups.values():
+        try:
+            if backup.is_dir():
+                shutil.rmtree(backup)
+            else:
+                backup.unlink()
+            _fsync_directory(backup.parent)
         except OSError:
-            logger.warning(
-                "DeepMD export succeeded, but the previous dataset backup could "
-                "not be removed: {}",
-                backup,
-            )
+            logger.warning("Could not remove previous export backup: {}", backup)
 
 
 DeepmdNpyFormat = Literal["standard", "mixed"]
@@ -3016,13 +3026,13 @@ def _deepmd_structure_contract(
 
     label_schema = (
         "energy" in structure.additional_fields,
-        "virial" in structure.additional_fields,
+        structure.has_virial,
     )
     if label_schema[0] and not np.isfinite(float(structure.energy)):
         raise ValueError("DeepMD structure has non-finite energy.")
     if label_schema[1]:
         virial = np.asarray(
-            structure.additional_fields["virial"], dtype=np.float64
+            structure.virial, dtype=np.float64
         ).reshape(-1)
         if virial.size not in {6, 9} or not np.all(np.isfinite(virial)):
             raise ValueError("DeepMD structure has an invalid virial.")
@@ -3121,7 +3131,7 @@ def _save_mixed_npy_structure(
                     arrays["energy"].append(np.asarray([structure.energy]))
                 if label_schema[1]:
                     arrays["virial"].append(
-                        _deepmd_virial_9(structure.additional_fields["virial"])
+                        _deepmd_virial_9(structure.virial)
                     )
 
             frame_count = len(frames)
@@ -3135,7 +3145,7 @@ def _save_mixed_npy_structure(
                     np.save(set_dir / f"{name}.npy", array)
 
         _fsync_tree(staging_root)
-        _publish_directory(staging_root, target_root)
+        _publish_exports([(staging_root, target_root)])
     finally:
         if staging_root.exists():
             shutil.rmtree(staging_root)
@@ -3279,12 +3289,12 @@ def save_npy_structure(
         property_schema = tuple(sorted(property_schema_items))
         label_schema = (
             "energy" in structure.additional_fields,
-            "virial" in structure.additional_fields,
+            structure.has_virial,
         )
         if label_schema[0] and not np.isfinite(float(structure.energy)):
             raise ValueError(f"DeepMD Config_type {config_key!r} has non-finite energy.")
         if label_schema[1]:
-            virial = np.asarray(structure.additional_fields["virial"], dtype=np.float64).reshape(-1)
+            virial = np.asarray(structure.virial, dtype=np.float64).reshape(-1)
             if virial.size not in {6, 9} or not np.all(np.isfinite(virial)):
                 raise ValueError(
                     f"DeepMD Config_type {config_key!r} has an invalid virial."
@@ -3315,8 +3325,8 @@ def save_npy_structure(
                 dataset_dict[config_key][output_name].append(
                     structure.atomic_properties[name][sort_index].flatten()
                 )
-        if "virial" in structure.additional_fields:
-            virial = _deepmd_virial_9(structure.additional_fields["virial"])
+        if structure.has_virial:
+            virial = _deepmd_virial_9(structure.virial)
             dataset_dict[config_key]["virial"].append(virial)
         if "energy" in structure.additional_fields:
             dataset_dict[config_key]["energy"].append(structure.energy)
@@ -3351,7 +3361,7 @@ def save_npy_structure(
                 np.save(save_path / f'{key}.npy', array)
 
         _fsync_tree(staging_root)
-        _publish_directory(staging_root, target_root)
+        _publish_exports([(staging_root, target_root)])
     finally:
         if staging_root.exists():
             shutil.rmtree(staging_root)

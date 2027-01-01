@@ -21,7 +21,7 @@ from qfluentwidgets import MessageBox
 
 from NepTrainKit import palette
 from NepTrainKit.ui.threads import BackgroundTask, run_in_thread
-from NepTrainKit.ui.messages import format_sampling_coverage
+from NepTrainKit.ui.messages import format_sampling_coverage, translate_runtime_message
 from NepTrainKit.ui.dialogs import call_path_dialog
 from NepTrainKit.core import MessageManager
 from NepTrainKit.config import Config
@@ -1365,7 +1365,11 @@ class NepResultPlotWidget(QWidget):
         if not box.exec():
             return
 
-        data.update_structure_metadata(box.remove_tag, box.new_tag_info, box.rename_tag_map)
+        try:
+            data.update_structure_metadata(box.remove_tag, box.new_tag_info, box.rename_tag_map)
+        except (TypeError, ValueError, OverflowError) as error:
+            MessageManager.send_warning_message(str(error))
+            return
         self._sync_phase_space_dataset(force_telemetry=False, preserve_view=True)
         self.refresh_stage_chrome()
 
@@ -1619,14 +1623,18 @@ class NepResultPlotWidget(QWidget):
         if result is None:
             return
         source_indices, potentials, forces, virials = result
-        data.apply_dft_d3_results(mode, source_indices, potentials, forces, virials)
+        try:
+            data.apply_dft_d3_results(mode, source_indices, potentials, forces, virials)
+        except (TypeError, ValueError, OverflowError) as error:
+            self._on_dft_d3_failed(str(error))
+            return
         self.canvas.plot_nep_result(preserve_selection=True)
         self.refresh_stage_chrome()
 
     def _on_dft_d3_failed(self, message: str) -> None:
         """Surface DFT-D3 worker failures cleanly on the GUI thread."""
         MessageManager.send_warning_message(
-            self.tr("DFT-D3 calculation failed: {message}").format(message=message)
+            self.tr("DFT-D3 calculation failed: {message}").format(message=translate_runtime_message(message))
         )
 
     def _on_dft_d3_finished(self) -> None:

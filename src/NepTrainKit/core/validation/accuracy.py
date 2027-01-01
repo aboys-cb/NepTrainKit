@@ -17,6 +17,7 @@ class AccuracyLabels:
     values: dict
     masks: dict
     counts: dict
+    full_virial: np.ndarray
 
 
 def accuracy_labels(frames) -> AccuracyLabels:
@@ -27,6 +28,7 @@ def accuracy_labels(frames) -> AccuracyLabels:
     sizes = {"energy": (len(frames),), "force": (int(counts.sum()), 3),
              "virial": (len(frames), 6), "mforce": (int(counts.sum()), 3)}
     values = {key: np.full(shape, np.nan) for key, shape in sizes.items()}
+    full_virial = np.full((len(frames), 9), np.nan)
     masks = {key: np.zeros(shape[0], dtype=bool) for key, shape in sizes.items()}
     labelled_frames = {key: 0 for key in QUANTITIES}
     offset = 0
@@ -38,6 +40,7 @@ def accuracy_labels(frames) -> AccuracyLabels:
         if virial is not None:
             if not np.isfinite(virial).all():
                 raise ValueError("Reference virials must be finite.")
+            full_virial[index] = virial
             virial = virial[VIRIAL_COMPONENTS]
         magnetic = [np.asarray(atoms.arrays[key], dtype=float)
                     for key in ("force_mag", "mforce") if key in atoms.arrays]
@@ -67,7 +70,7 @@ def accuracy_labels(frames) -> AccuracyLabels:
             "components": rows * (1 if key == "energy" else sizes[key][1]),
             "missing_structures": len(frames) - labelled_frames[key],
         }
-    return AccuracyLabels(counts, values, masks, label_counts)
+    return AccuracyLabels(counts, values, masks, label_counts, full_virial)
 
 
 def prediction_values(prediction, labels: AccuracyLabels) -> dict:

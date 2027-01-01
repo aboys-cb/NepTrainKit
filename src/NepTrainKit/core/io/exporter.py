@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Sequence
 from functools import partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import numpy as np
@@ -19,6 +20,7 @@ import numpy as np
 from NepTrainKit.core import MessageManager
 from NepTrainKit.core.precision import get_export_significant_digits
 from NepTrainKit.core.structure import (
+    _publish_exports,
     get_type_map,
     save_npy_structure,
     write_structures_extxyz_atomic,
@@ -171,18 +173,14 @@ def export_model_extxyz(
     """Write active and removed structures atomically into ``save_path``."""
     atomic_float_digits = get_export_significant_digits()
     target_dir = Path(save_path)
-    good_path = target_dir.joinpath("export_good_model.xyz")
-    extxyz_writer(
-        good_path,
-        active,
-        atomic_float_digits=atomic_float_digits,
-    )
-    removed_path = target_dir.joinpath("export_remove_model.xyz")
-    extxyz_writer(
-        removed_path,
-        removed,
-        atomic_float_digits=atomic_float_digits,
-    )
+    target_dir.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=target_dir, prefix=".export-") as staging:
+        exports = []
+        for name, structures in (("export_good_model.xyz", active), ("export_remove_model.xyz", removed)):
+            path = Path(staging) / name
+            extxyz_writer(path, structures, atomic_float_digits=atomic_float_digits)
+            exports.append((path, target_dir / name))
+        _publish_exports(exports)
     MessageManager.send_info_message(f"File exported to: {save_path}")
 
 
@@ -329,19 +327,25 @@ def export_model_npy(
         (good_target, active_structures),
         (removed_target, removed_structures),
     )
-    for export_target, structures in exports:
-        if not structures:
-            if (export_target.exists() or export_target.is_symlink()) and on_skipped_existing is not None:
-                on_skipped_existing(export_target)
-            continue
-        npy_writer(
-            str(export_target),
-            structures,
-            type_map=type_map,
-            format=npy_format,
-            group_by_config_type=group_by_config_type,
-            mixed_atom_numb_pad=mixed_atom_numb_pad,
-        )
+    target.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=target, prefix=".export-") as staging:
+        staged = []
+        for export_target, structures in exports:
+            if not structures:
+                if (export_target.exists() or export_target.is_symlink()) and on_skipped_existing is not None:
+                    on_skipped_existing(export_target)
+                continue
+            path = Path(staging) / export_target.name
+            npy_writer(
+                str(path),
+                structures,
+                type_map=type_map,
+                format=npy_format,
+                group_by_config_type=group_by_config_type,
+                mixed_atom_numb_pad=mixed_atom_numb_pad,
+            )
+            staged.append((path, export_target))
+        _publish_exports(staged)
     MessageManager.send_info_message(f"File exported to: {target}")
 
 

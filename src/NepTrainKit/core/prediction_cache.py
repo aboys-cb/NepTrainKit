@@ -8,6 +8,35 @@ from pathlib import Path
 import numpy as np
 
 
+MAGNETIC_FORCE_KEYS = ("force_mag", "mforce", "mforces", "forces_mag", "magnetic_force", "magnetic_forces")
+
+
+def magnetic_force_reference(structure):
+    for key in MAGNETIC_FORCE_KEYS:
+        if key in structure.atomic_properties:
+            return np.asarray(structure.atomic_properties[key], dtype=np.float64)
+    return np.full((len(structure), 3), np.nan)
+
+
+def reference_columns_match(actual, expected, *, rtol=2e-7, atol=5e-7):
+    """Accept full precision or GPUMD's float32 reference printed with %g."""
+    actual = np.asarray(actual, dtype=np.float64).ravel()
+    expected = np.asarray(expected, dtype=np.float64).ravel()
+    if actual.shape != expected.shape:
+        return False
+    mismatch = np.isfinite(expected) & ~np.isclose(actual, expected, rtol=rtol, atol=atol)
+    if not mismatch.any():
+        return True
+    a, b = actual[mismatch], expected[mismatch]
+    if not np.isfinite(a).all() or (b == 0).any():
+        return False
+    # Only relax the comparison for values on the six-significant-digit grid.
+    step = 10.0 ** (np.floor(np.log10(np.abs(b))) - 5)
+    rounded = np.rint(a / step) * step
+    return bool(np.allclose(a, rounded, rtol=6e-8, atol=0) and
+                np.all(np.abs(rounded - b) <= 0.5 * step + 4e-7 * np.abs(b)))
+
+
 def sha256_file(path):
     digest = hashlib.sha256()
     with Path(path).open("rb") as handle:
@@ -91,6 +120,14 @@ def load_accuracy_cache(directory, *, model_hash, dataset_hash, labels):
         columns = 1 if key == "energy" else labels.values[key].shape[1]
         expected = (len(labels.values[key]), 2 * columns)
         array = np.loadtxt(io.BytesIO(data), ndmin=2)
+        if key == "virial" and array.shape == (expected[0], 18):
+            from .validation.accuracy import VIRIAL_COMPONENTS
+            mask = labels.masks[key]
+            if not np.isfinite(array[:, :9]).all() or not reference_columns_match(
+                array[mask, 9:], labels.full_virial[mask], rtol=1e-6, atol=1e-8
+            ):
+                raise ValueError(f"{filename} has invalid predictions or mismatched reference tensors.")
+            array = array[:, VIRIAL_COMPONENTS + [9 + i for i in VIRIAL_COMPONENTS]]
         if array.shape != expected:
             raise ValueError(f"{filename} has shape {array.shape}; expected {expected}.")
         prediction = array[:, :columns]
@@ -100,7 +137,7 @@ def load_accuracy_cache(directory, *, model_hash, dataset_hash, labels):
         mask = labels.masks[key]
         if not np.isfinite(prediction).all():
             raise ValueError(f"{filename} contains non-finite predictions.")
-        if not np.allclose(reference[mask], labels.values[key][mask], rtol=1e-6, atol=1e-8):
+        if not reference_columns_match(reference[mask], labels.values[key][mask], rtol=1e-6, atol=1e-8):
             raise ValueError(f"{filename} reference columns do not match the selected dataset.")
         predicted[key], hashes[filename] = prediction, digest
     return predicted, {"kind": "verified_cache", "outputs": hashes,
@@ -120,21 +157,38 @@ def find_output_groups(directory):
     return groups
 
 
-def _output_rmse(path, columns, stopped):
+def _output_rmse(path, key, stopped):
     """Bound memory while hashing and reducing a potentially large output file."""
     filename = Path(path).name
     digest = hashlib.sha256()
     total, components, rows = 0.0, 0, 0
 
-    expected_columns = columns * 2
+    columns = {"energy": 1, "force": 3, "mforce": 3, "virial": None}[key]
+    magnetic_labels = None
+    if key == "mforce":
+        from .structure import Structure
+        stem = Path(path).stem.split("_", 1)[1]
+        for suffix in (".xyz", ".extxyz"):
+            dataset = Path(path).with_name(stem + suffix)
+            if dataset.is_file():
+                magnetic_labels = (
+                    labelled
+                    for frame in Structure.iter_read_multiple(str(dataset))
+                    for labelled in np.isfinite(magnetic_force_reference(frame)).all(axis=1)
+                )
+                break
 
     def consume(lines):
-        nonlocal total, components, rows
+        nonlocal total, components, rows, columns
         array = np.loadtxt(lines, ndmin=2)
         if not array.size:
             return
+        if columns is None:
+            if array.shape[1] not in (12, 18):
+                raise ValueError(f"{filename} must have 12 or 18 columns.")
+            columns = array.shape[1] // 2
         if array.shape[1] != columns * 2:
-            raise ValueError(f"{filename} must have {expected_columns} columns.")
+            raise ValueError(f"{filename} must have {columns * 2} columns.")
         prediction, reference = array[:, :columns], array[:, columns:]
         if not np.isfinite(prediction).all() or np.isinf(reference).any():
             raise ValueError(f"{filename} contains non-finite predictions or reference infinities.")
@@ -142,6 +196,11 @@ def _output_rmse(path, columns, stopped):
         if np.any(finite.any(axis=1) != finite.all(axis=1)):
             raise ValueError(f"{filename} contains incomplete reference vectors.")
         selected = finite.all(axis=1)
+        if key == "virial":
+            selected &= ~np.all(reference == -1e6, axis=1)
+        if magnetic_labels is not None:
+            labelled = np.fromiter(magnetic_labels, dtype=bool, count=len(array))
+            selected &= labelled | np.any(reference != 0, axis=1)
         delta = prediction[selected] - reference[selected]
         total += float(np.sum(delta * delta))
         components += int(delta.size)
@@ -164,6 +223,8 @@ def _output_rmse(path, columns, stopped):
             return None
         if lines:
             consume(lines)
+    if magnetic_labels is not None and next(magnetic_labels, None) is not None:
+        raise ValueError(f"{filename} has fewer magnetic-force rows than the dataset.")
     return {"rmse": float(np.sqrt(total / components) * 1000) if components else None,
             "components": components, "rows": rows, "sha256": digest.hexdigest()}
 
@@ -178,7 +239,7 @@ def inspect_output_groups(groups, model_hash, stopped=lambda: False):
             if stopped():
                 return {}
             try:
-                result = _output_rmse(path, 1 if key == 'energy' else 6 if key == 'virial' else 3, stopped)
+                result = _output_rmse(path, key, stopped)
                 if result is None:
                     return {}
                 summary['metrics'][key + '_rmse'] = result.pop('rmse')

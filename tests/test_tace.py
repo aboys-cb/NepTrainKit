@@ -172,6 +172,11 @@ class TestTaceResultData(unittest.TestCase):
             dataset.revoke()
             self.assertEqual(dataset._force_vector_dataset.num, orig_force_atoms)
             self.assertEqual(dataset._mforce_vector_dataset.num, orig_mforce_atoms)
+
+            dataset.select(0)
+            dataset.update_structure_metadata(["force_mag"], {})
+            for plot in (dataset.mforce, dataset._mforce_vector_dataset):
+                self.assertTrue(np.isnan(plot.all_data[plot.convert_index(0), plot.x_cols]).all())
         finally:
             Config.set("widget", "forces_data", prev_mode if prev_mode is not None else ForcesMode.Raw)
 

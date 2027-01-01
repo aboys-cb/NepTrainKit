@@ -38,6 +38,7 @@ from .base import (
     StructureSyncRule,
     collect_energy_sync,
     collect_force_sync,
+    collect_mforce_sync,
     collect_virial_sync,
 )
 
@@ -54,6 +55,8 @@ class TaceResultData(ResultData):
         'energy': StructureSyncRule('energy', 'x_cols', collect_energy_sync),
         'force': StructureSyncRule('force', 'x_cols', collect_force_sync),
         'force_vector': StructureSyncRule('_force_vector_dataset', 'x_cols', collect_force_sync),
+        'mforce': StructureSyncRule('_mforce_dataset', 'x_cols', collect_mforce_sync),
+        'mforce_vector': StructureSyncRule('_mforce_vector_dataset', 'x_cols', collect_mforce_sync),
         'virial': StructureSyncRule('virial', 'x_cols', collect_virial_sync),
     }
 

@@ -321,3 +321,37 @@ def test_spin_prediction_preserves_mforces(local_tmp_path: Path, monkeypatch):
 
     assert isinstance(prediction, SpinPrediction)
     np.testing.assert_allclose(prediction.mforces, np.ones((3, 3)))
+
+
+@pytest.mark.parametrize("outputs_only", [True, False])
+@pytest.mark.parametrize("width", [6, 9])
+def test_gpumd_spin_tensor_and_missing_magnetic_labels(tmp_path, outputs_only, width):
+    frames = [_structure(1) for _ in range(3)]
+    tensor = np.arange(9, dtype=float) + 1.073536
+    if width == 6:
+        tensor = (tensor.reshape(3, 3) + tensor.reshape(3, 3).T).ravel() / 2
+    frames[0].virial = tensor
+    frames[0].atomic_properties["mforce"] = np.array([[1.073536, 0, 0]])
+    frames[1].atomic_properties["mforce"] = np.zeros((1, 3))
+    virial = tensor if width == 9 else tensor[[0, 4, 8, 1, 5, 6]]
+    stress = ((tensor.reshape(3, 3) + tensor.reshape(3, 3).T) / 2).ravel()[[0, 4, 8, 1, 5, 6]] * 160.2177
+    for key, reference in (("virial", virial), ("stress", stress)):
+        rows = np.vstack([reference, np.full((2, len(reference)), -1e6)])
+        np.savetxt(tmp_path / f"{key}_train.out", np.c_[np.zeros_like(rows), rows].astype("f"),
+                   fmt="%.9g" if len(reference) == 9 else "%g")
+    np.savetxt(tmp_path / "energy_train.out", np.zeros((3, 2)))
+    np.savetxt(tmp_path / "force_train.out", np.zeros((3, 6)))
+    np.savetxt(tmp_path / "mforce_train.out", [[1, 0, 0, 1.073536, 0, 0], [1, 1, 1, 0, 0, 0],
+                                              [9, 9, 9, 0, 0, 0]], fmt="%g")
+    model = tmp_path / "nep.txt"
+    model.write_text("nep4_spin 1 Fe\n")
+    result = NepTrainResultData.from_path(tmp_path / "train.xyz", structures=frames, nep_txt_path=model,
+                                          outputs_only=outputs_only, cache_outputs=True)
+    result.load()
+    assert result.load_flag and result.virial.cols == width
+    assert result.virial.get_max_error_index(3) == result.stress.get_max_error_index(3) == [0]
+    assert result.spin_force.get_max_error_index(3) == [1, 0]
+    np.testing.assert_equal(result.spin_force.all_data[1:, 3:], [[0, 0, 0], [np.nan] * 3])
+    frames[0].virial = tensor * 2
+    result.sync_structures("virial", [0])
+    np.testing.assert_allclose(result.virial.all_data[0, width:], virial * 2, rtol=1e-6)

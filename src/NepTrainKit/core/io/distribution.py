@@ -10,6 +10,7 @@ import numpy as np
 import numpy.typing as npt
 
 from NepTrainKit.config import Config
+from NepTrainKit.core.query_expr import component_names
 from NepTrainKit.core.types import (
     DistributionCurveStyle,
     DistributionGroupMode,
@@ -176,17 +177,7 @@ class DistributionAnalysisMixin:
         _ = key
         return "unknown"
 
-    @staticmethod
-    def _component_names(n_comp: int) -> tuple[str, ...]:
-        """Return component names for flattened numeric vectors."""
-        n_comp = int(max(1, n_comp))
-        if n_comp == 1:
-            return ("value",)
-        if n_comp == 3:
-            return ("x", "y", "z")
-        if n_comp == 6:
-            return ("xx", "yy", "zz", "xy", "yz", "zx")
-        return tuple(f"c{i}" for i in range(n_comp))
+    _component_names = staticmethod(component_names)
 
     @staticmethod
     def _classify_field_shape(n_comp: int, rank: int) -> FieldValueShape:
@@ -245,7 +236,7 @@ class DistributionAnalysisMixin:
                 suffix += 1
             used_keys.add(key)
 
-            components = self._component_names(cols)
+            components = self._component_names(cols, title)
             shape = self._classify_field_shape(cols, rank=2)
             domain = FieldDomain.ATOM if per_atom else FieldDomain.STRUCTURE
             spec = FieldSpec(

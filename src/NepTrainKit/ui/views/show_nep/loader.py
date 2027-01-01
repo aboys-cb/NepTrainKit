@@ -601,6 +601,7 @@ def reload_with_nep_file(viewer: Any, xyz_path, nep_file, *, recalculate: bool =
         if hasattr(viewer.nep_result_data, "select_index")
         else []
     )
+    selection_history = list(getattr(viewer.nep_result_data, "_selection_history", ()))
     reject_indices = list(getattr(viewer.nep_result_data, "reject_index", set()))
     modified_fields = tuple(getattr(viewer.nep_result_data, "_modified_reference_fields", ()))
     raw_history = getattr(viewer.nep_result_data.structure.data, "_history", None) or ()
@@ -708,6 +709,10 @@ def reload_with_nep_file(viewer: Any, xyz_path, nep_file, *, recalculate: bool =
             else:
                 result_data.mark_clean()
 
+        def restore_selection_state():
+            viewer._restore_selection(selected_indices)
+            result_data._selection_history = selection_history
+
         def restore_removals():
             for batch in removed_batches:
                 result_data.remove(batch)
@@ -721,7 +726,7 @@ def reload_with_nep_file(viewer: Any, xyz_path, nep_file, *, recalculate: bool =
                 restore_dirty_state,
                 lambda: viewer.set_dataset(frame_index=frame_index),
                 lambda: viewer._restore_reject(reject_indices),
-                lambda: viewer._restore_selection(selected_indices),
+                restore_selection_state,
                 announce_reload,
             ),
         )

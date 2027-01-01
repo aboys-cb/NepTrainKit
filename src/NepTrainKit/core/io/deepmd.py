@@ -16,6 +16,7 @@ from .base import (
     StructureSyncRule,
     collect_energy_sync,
     collect_force_sync,
+    collect_mforce_sync,
     collect_virial_sync,
     virial_references,
 )
@@ -140,6 +141,8 @@ class DeepmdResultData(ResultData):
         'energy': StructureSyncRule('energy', 'x_cols', collect_energy_sync),
         'force': StructureSyncRule('force', 'x_cols', collect_force_sync),
         'force_vector': StructureSyncRule('_force_vector_dataset', 'x_cols', collect_force_sync),
+        'mforce': StructureSyncRule('_mforce_dataset', 'x_cols', collect_mforce_sync),
+        'mforce_vector': StructureSyncRule('_mforce_vector_dataset', 'x_cols', collect_mforce_sync),
         'virial': StructureSyncRule('virial', 'x_cols', collect_virial_sync),
     }
 
@@ -554,12 +557,17 @@ class DeepmdResultData(ResultData):
                 expected = virial_references(structures, width, deepmd=True)
             else:
                 groups = self.atoms_num_list[self.structure.now_indices]
+                self._mforce_atom_indices = None
                 blocks = [magnetic_force_reference(s) for s in structures]
                 if len(values) != groups.sum():
                     # Sparse .fm.out omits atoms with zero magnetic force.
-                    blocks = [b[np.any(b != 0, axis=1) & np.isfinite(b).all(axis=1)] for b in blocks]
+                    self._mforce_atom_indices = [
+                        np.flatnonzero(np.any(b != 0, axis=1) & np.isfinite(b).all(axis=1)) for b in blocks
+                    ]
+                    blocks = [b[rows] for b, rows in zip(blocks, self._mforce_atom_indices)]
                     groups = np.array([len(b) for b in blocks], dtype=np.int64)
                     if not groups.any() and len(values) == len(structures):
+                        self._mforce_atom_indices = [None] * len(structures)
                         groups = np.ones(len(structures), dtype=np.int64)
                         blocks = [np.full((len(structures), 3), np.nan)]
                 expected = np.vstack(blocks)

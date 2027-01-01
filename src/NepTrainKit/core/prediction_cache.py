@@ -8,8 +8,11 @@ from pathlib import Path
 import numpy as np
 
 
+MAGNETIC_FORCE_KEYS = ("force_mag", "mforce", "mforces", "forces_mag", "magnetic_force", "magnetic_forces")
+
+
 def magnetic_force_reference(structure):
-    for key in ("force_mag", "mforce", "mforces", "forces_mag", "magnetic_force", "magnetic_forces"):
+    for key in MAGNETIC_FORCE_KEYS:
         if key in structure.atomic_properties:
             return np.asarray(structure.atomic_properties[key], dtype=np.float64)
     return np.full((len(structure), 3), np.nan)

@@ -301,7 +301,10 @@ def normalise_element_symbol(symbol: str) -> str:
     return text[0].upper() + text[1:].lower()
 
 
-def component_names(n_comp: int) -> tuple[str, ...]:
+_TENSOR_COMPONENTS = ("xx", "xy", "xz", "yx", "yy", "yz", "zx", "zy", "zz")
+
+
+def component_names(n_comp: int, field: str = "") -> tuple[str, ...]:
     """Return component names for flattened numeric vectors."""
     n_comp = int(max(1, n_comp))
     if n_comp == 1:
@@ -310,6 +313,8 @@ def component_names(n_comp: int) -> tuple[str, ...]:
         return ("x", "y", "z")
     if n_comp == 6:
         return ("xx", "yy", "zz", "xy", "yz", "zx")
+    if n_comp == 9 and field.lower() in ("virial", "stress"):
+        return _TENSOR_COMPONENTS
     return tuple(f"c{i}" for i in range(n_comp))
 
 
@@ -592,7 +597,7 @@ def _discover_dataset_field_specs(dataset: Any) -> tuple[list[Any], dict[str, An
             key=key,
             source="dataset",
             shape=classify_field_shape(cols, rank=2),
-            components=component_names(cols),
+            components=component_names(cols, title),
             has_prediction_pair=True,
             unit_guess="unknown",
             domain=FieldDomain.ATOM if per_atom else FieldDomain.STRUCTURE,
@@ -987,6 +992,8 @@ def resolve_expression_component(
         return "norm", None
     if norm_token.isdigit():
         raise ValueError(f"Numeric component suffixes are not supported for field '{label}'.")
+    if tuple(components) == _TENSOR_COMPONENTS and re.fullmatch(r"c[0-8]", norm_token):
+        return "component", int(norm_token[1])
     for idx, comp in enumerate(components):
         if norm_token == str(comp).lower():
             return "component", idx

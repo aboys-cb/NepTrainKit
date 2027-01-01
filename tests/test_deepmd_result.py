@@ -495,7 +495,7 @@ def test_deepmd_checks_dense_and_sparse_magnetic_forces_and_full_virial(tmp_path
             f = f[:, 0] if sparse else f.reshape(-1, 3)
             np.savetxt(tmp_path / "detail.v_peratom.out", np.c_[v, v + 1])
             np.savetxt(tmp_path / "detail.fm.out", np.c_[f, f + 1])
-            result = DeepmdResultData.from_path(tmp_path, structures=frames)
+            result = DeepmdResultData.from_path(tmp_path, structures=[frame.copy() for frame in frames])
             result.load_structures()
             result._prepare_cached_output_alignment()
             result._load_dataset()
@@ -505,3 +505,9 @@ def test_deepmd_checks_dense_and_sparse_magnetic_forces_and_full_virial(tmp_path
             if result.virial.num:
                 result.sync_structures("virial")
                 np.testing.assert_allclose(result.virial.all_data[:, :9], tensor)
+            if swapped is None:
+                result.select(0)
+                result.update_structure_metadata(["force_mag"], {})
+                raw = result._mforce_vector_dataset
+                assert np.isnan(raw.all_data[raw.convert_index(0), raw.x_cols]).all()
+                assert np.isfinite(raw.all_data[raw.convert_index(1), raw.x_cols]).all()

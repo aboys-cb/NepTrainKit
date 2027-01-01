@@ -32,6 +32,8 @@ from .base import (
     StructureSyncRule,
     collect_energy_sync,
     collect_force_sync,
+    collect_mforce_sync,
+    collect_bec_sync,
     collect_stress_sync,
     collect_virial_sync,
     stress_references,
@@ -170,6 +172,8 @@ class NepTrainResultData(ResultData):
         'energy': StructureSyncRule('energy', 'x_cols', collect_energy_sync),
         'force': StructureSyncRule('force', 'x_cols', collect_force_sync),
         'force_vector': StructureSyncRule('_force_vector_dataset', 'x_cols', collect_force_sync),
+        'mforce': StructureSyncRule('_spin_force_dataset', 'x_cols', collect_mforce_sync),
+        'bec': StructureSyncRule('_bec_dataset', 'x_cols', collect_bec_sync),
         'virial': StructureSyncRule('virial', 'x_cols', collect_virial_sync),
         'stress': StructureSyncRule('stress', 'x_cols', collect_stress_sync),
     }
@@ -342,6 +346,7 @@ class NepTrainResultData(ResultData):
                 selected = Path(nep_txt_path)
             elif structures is None or dataset_path.is_file():
                 selected = associated_nep_model(dataset_path)
+        explicit_outputs_only = outputs_only
         # Official predictions can be distributed without the weights.
         if (selected == standard and not standard.is_file()
                 and dataset_path.with_name(f"energy_{dataset_path.stem}.out").is_file()):
@@ -362,6 +367,7 @@ class NepTrainResultData(ResultData):
             paths["energy_out_path"].parent.mkdir(exist_ok=True)
         inst = cls(selected, dataset_path, **paths, charge_model=has_charge, spin_model=has_spin)
         inst.outputs_only = outputs_only
+        inst.automatic_outputs_only = outputs_only and not explicit_outputs_only
         inst._check_default_elements = check_default
         inst.set_cache_outputs_override(cache_outputs)
         if structures is not None:

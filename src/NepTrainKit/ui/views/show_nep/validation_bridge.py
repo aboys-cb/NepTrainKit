@@ -196,6 +196,15 @@ def _provenance_tooltip_lines(data) -> str | None:
     return tooltip
 
 
+def _same_removals(left, right) -> bool:
+    """Equal visible rows can have different undo boundaries."""
+    if not np.array_equal(left.now_indices, right.now_indices):
+        return False
+    a = getattr(getattr(left, "data", None), "_history", ())
+    b = getattr(getattr(right, "data", None), "_history", ())
+    return len(a) == len(b) and all(np.array_equal(x, y) for x, y in zip(a, b))
+
+
 def on_nep_model_changed(viewer: Any, index: int) -> None:
     """Apply an explicit model to the open dataset, or save it for the next open."""
     if viewer._updating_nep_combo or not 0 <= index < len(viewer._available_nep_files):
@@ -283,14 +292,21 @@ def on_nep_model_changed(viewer: Any, index: int) -> None:
         and digest
         and getattr(cached, "_loaded_model_hash", None) == digest
         and cached.data_xyz_path == data.data_xyz_path
-        and np.array_equal(cached.structure.now_indices, data.structure.now_indices)
+        and _same_removals(cached.structure, data.structure)
     )
     if cache_matches:
         frame = viewer.struct_index_spinbox.value()
         cached.reject_index = set(data.reject_index)
+        cached._is_unsaved_in_memory = getattr(data, "_is_unsaved_in_memory", False)
+        if getattr(data, "is_dirty", False) != getattr(cached, "is_dirty", False):
+            if data.is_dirty:
+                cached.mark_dirty()
+            else:
+                cached.mark_clean()
         viewer.nep_result_data = cached
         viewer.set_dataset(frame_index=frame)
         viewer._restore_selection(data.select_index)
+        cached._selection_history = list(getattr(data, "_selection_history", ()))
         viewer._select_loaded_model()
         return
     viewer._nep_result_cache.pop(cache_key, None)
@@ -346,7 +362,10 @@ def nep_options_for_open(viewer: Any, path: Path | None) -> dict[str, Path | boo
         associated_nep_model,
         original=_ORIG_ASSOCIATED_NEP_MODEL,
     )
-    if viewer._next_nep_file is _OUTPUTS_ONLY or getattr(viewer.nep_result_data, "outputs_only", False):
+    data = viewer.nep_result_data
+    if viewer._next_nep_file is _OUTPUTS_ONLY or (
+        getattr(data, "outputs_only", False) and not getattr(data, "automatic_outputs_only", False)
+    ):
         return {"outputs_only": True}
     if viewer._next_nep_file is not None:
         return {"nep_txt_path": viewer._checked_potential(viewer._next_nep_file)}

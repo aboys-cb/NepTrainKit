@@ -476,7 +476,8 @@ def test_export_snapshot_freezes_frames_masks_labels_and_type_map(small_data, tm
     data.structure.data.revoke()
     data.structure.group_array.revoke()
     if npy:
-        with patch("NepTrainKit.core.io.base.save_npy_structure") as save:
+        from NepTrainKit.core.structure import save_npy_structure
+        with patch("NepTrainKit.core.io.base.save_npy_structure", wraps=save_npy_structure) as save:
             writer(tmp_path, npy_format="mixed", group_by_config_type=False, mixed_atom_numb_pad=16)
         expected = {"all": [[1.], [2.]], "removed": [[2.]]}.get(scope, [[1.]])
         assert [[frame.energy for frame in call.args[1]] for call in save.call_args_list] == expected

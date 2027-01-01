@@ -10,7 +10,6 @@ dataset synchronisation.
 
 """
 import ast
-import json
 import sys
 import threading
 import traceback
@@ -25,7 +24,7 @@ from NepTrainKit.utils import timeit
 from NepTrainKit.config import Config
 from NepTrainKit.core import MessageManager
 from NepTrainKit.core.precision import get_storage_float_dtype
-from NepTrainKit.core.prediction_cache import reference_columns_match
+from NepTrainKit.core.prediction_cache import magnetic_force_reference, reference_columns_match
 from NepTrainKit.core.structure import (
     Structure,
     _deepmd_virial_9,
@@ -60,6 +59,7 @@ from .exporter import (
     export_type_map as _export_type_map_impl,
     snapshot_export_callable,
 )
+from .metadata import edit_structure_labels
 from .sampler import SparseSampler, farthest_point_sampling, pca
 from .selection import (
     DPPlotData,
@@ -170,25 +170,41 @@ def collect_energy_sync(result_data: "ResultData", dataset: NepPlotData, structu
     return indices, values
 
 
-def collect_force_sync(result_data: "ResultData", dataset: NepPlotData, structure_indices):
-    """Collect force values aligned with structure or atom rows."""
-    target_width = _sync_target_width(dataset)
-    if target_width == 0:
-        return _empty_sync_result(0)
+def _collect_atom_sync(result_data, dataset, structure_indices, field):
+    width = _sync_target_width(dataset)
     indices = result_data._normalize_structure_indices(structure_indices)
-    if indices.size == 0:
-        return _empty_sync_result(target_width)
-    storage_dtype = get_storage_float_dtype()
-    per_atom = dataset._has_atom_groups
-    structures = [result_data.structure.all_data[i] for i in indices]
-    forces = [s.forces if s.has_forces else np.full((len(s), target_width), np.nan) for s in structures]
-    if per_atom:
-        row_idx = dataset.convert_index(indices)
-        values = np.vstack(forces).astype(storage_dtype, copy=False)
-    else:
-        row_idx = indices
-        values = np.array([np.linalg.norm(force, axis=0) for force in forces], dtype=storage_dtype)
-    return row_idx, values
+    if not width or not indices.size:
+        return _empty_sync_result(width)
+    blocks = []
+    for index in indices:
+        s = result_data.structure.all_data[index]
+        if field == "mforce":
+            block = magnetic_force_reference(s)
+            # Sparse DeepMD .fm.out keeps only the originally labelled atoms.
+            rows = getattr(result_data, "_mforce_atom_indices", None)
+            if rows is not None:
+                block = block[rows[index]] if rows[index] is not None else np.full((1, width), np.nan)
+        elif field == "bec":
+            block = s.bec if s.has_bec else np.full((len(s), width), np.nan)
+        else:
+            block = s.forces if s.has_forces else np.full((len(s), width), np.nan)
+        blocks.append(block)
+    if dataset._has_atom_groups:
+        return dataset.convert_index(indices), np.vstack(blocks)
+    return indices, np.asarray([np.linalg.norm(block, axis=0) if len(block) else np.full(width, np.nan)
+                               for block in blocks])
+
+
+def collect_force_sync(result_data, dataset, structure_indices):
+    return _collect_atom_sync(result_data, dataset, structure_indices, "force")
+
+
+def collect_mforce_sync(result_data, dataset, structure_indices):
+    return _collect_atom_sync(result_data, dataset, structure_indices, "mforce")
+
+
+def collect_bec_sync(result_data, dataset, structure_indices):
+    return _collect_atom_sync(result_data, dataset, structure_indices, "bec")
 
 
 def virial_references(structures, width, *, deepmd=False):
@@ -711,8 +727,9 @@ class ResultData(DistributionAnalysisMixin):
             field_iter = list(self._structure_sync_rules.keys())
         else:
             field_iter = list(fields)
-        if "force" in field_iter and "force_vector" not in field_iter:
-            field_iter.append("force_vector")
+        for field in ("force", "mforce"):
+            if field in field_iter and field + "_vector" not in field_iter:
+                field_iter.append(field + "_vector")
         changed = False
         applied_targets: set[tuple[int, Any]] = set()
         for name in field_iter:
@@ -1536,65 +1553,7 @@ class ResultData(DistributionAnalysisMixin):
             MessageManager.send_info_message("No data selected!")
             return
 
-        remove_tags = tuple(remove_tags)
-
-        for structure in selected_structures:
-            for new_tag, value_text in new_tag_info.items():
-                if value_text is None:
-                    continue
-                value_text = value_text.strip()
-                if value_text == "":
-                    continue
-                try:
-                    value = json.loads(value_text)
-                    if isinstance(value, list):
-                        value = np.array(value)
-                except Exception:
-                    try:
-                        value = float(value_text)
-                    except Exception:
-                        value = value_text
-                if new_tag in {"energy", "energy_original"} and isinstance(value, (float, int, np.number)):
-                    value = float(np.float64(value))
-                structure.additional_fields[new_tag] = value
-
-            if rename_map:
-                for old_key, new_key in rename_map.items():
-                    if not new_key or old_key == new_key:
-                        continue
-
-                    if old_key in structure.additional_fields:
-                        value = structure.additional_fields.pop(old_key)
-                        structure.additional_fields[new_key] = value
-                        continue
-
-                    if old_key in structure.atomic_properties:
-                        value = structure.atomic_properties.pop(old_key)
-                        structure.atomic_properties[new_key] = value
-
-                        old_descriptor = None
-                        for prop in structure.properties:
-                            if prop.get("name") == old_key:
-                                old_descriptor = prop
-                                break
-                        if old_descriptor is not None:
-                            if new_key != old_key:
-                                structure.properties = [
-                                    prop for prop in structure.properties if prop.get("name") != new_key
-                                ]
-                            old_descriptor["name"] = new_key
-
-            for remove_tag in remove_tags:
-                if remove_tag in structure.additional_fields:
-                    structure.additional_fields.pop(remove_tag)
-                elif remove_tag in structure.atomic_properties:
-                    structure.remove_atomic_properties(remove_tag)
-
-        fields = set(remove_tags) | set(new_tag_info) | set((rename_map or {}).keys()) | set((rename_map or {}).values())
-        if "forces" in fields:
-            fields.add("force")
-        if "virial" in fields:
-            fields.add("stress")
+        fields = edit_structure_labels(selected_structures, remove_tags, new_tag_info, rename_map)
         revision = self._content_revision
         self.sync_structures(fields.intersection(self._structure_sync_rules), list(self.select_index))
         if self._content_revision == revision:
@@ -1716,37 +1675,51 @@ class ResultData(DistributionAnalysisMixin):
         total = len(self.structure.all_data)
         active_mask = self.structure.data.mask_array
         factor = 1 if int(mode) == 0 else -1
-        applied_indices: list[int] = []
+        dtype = get_storage_float_dtype()
+        if len(potentials) != captured.size or len(forces) != captured.size or len(virials) != captured.size:
+            raise ValueError("DFT-D3 results do not match the captured structures.")
+        # Validate the whole batch before committing any of the corrected labels.
+        updates = {}
         for pos, raw_idx in enumerate(captured.tolist()):
             if raw_idx < 0 or raw_idx >= total or not bool(active_mask[raw_idx]):
                 continue
             structure = self.structure.all_data[raw_idx]
-            if getattr(structure, "has_energy", True):
-                try:
-                    structure.energy = float(
-                        np.float64(structure.energy) + np.float64(potentials[pos]) * factor
-                    )
-                except Exception:
-                    pass
-            if getattr(structure, "has_forces", True):
-                try:
-                    structure.forces = (
-                        np.asarray(structure.forces, dtype=np.float64)
-                        + np.asarray(forces[pos], dtype=np.float64) * factor
-                    )
-                except Exception:
-                    pass
-            if getattr(structure, "has_virial", False):
-                try:
-                    structure.virial = (
-                        np.asarray(structure.virial, dtype=np.float64)
-                        + np.asarray(virials[pos], dtype=np.float64) * len(structure) * factor
-                    )
-                except Exception:
-                    pass
-            applied_indices.append(raw_idx)
+            labels = {}
+            if structure.has_energy:
+                labels["energy"] = float(structure.energy) + float(potentials[pos]) * factor
+            if structure.has_forces:
+                correction = np.asarray(forces[pos], dtype=np.float64)
+                if correction.shape != (len(structure), 3) or correction.shape != structure.forces.shape:
+                    raise ValueError(f"Invalid DFT-D3 force shape for structure {raw_idx}.")
+                labels["forces"] = (structure.forces + correction * factor).astype(dtype, copy=False)
+            if structure.has_virial:
+                correction = np.asarray(virials[pos], dtype=np.float64).reshape(-1)
+                if correction.size != 9:
+                    raise ValueError(f"Invalid DFT-D3 virial shape for structure {raw_idx}.")
+                correction = correction * len(structure) * factor
+                for key in ("virial", "stress"):
+                    if key not in structure.additional_fields:
+                        continue
+                    original = np.asarray(structure.additional_fields[key], dtype=np.float64).reshape(-1)
+                    if original.size not in (6, 9):
+                        raise ValueError(f"Invalid {key} shape for structure {raw_idx}.")
+                    delta = correction if original.size == 9 else correction[[0, 4, 8, 1, 5, 6]]
+                    if key == "stress":
+                        if not structure.volume:
+                            raise ValueError(f"Cannot correct stress for zero volume structure {raw_idx}.")
+                        delta = -delta / structure.volume
+                    labels[key] = (original + delta).astype(dtype, copy=False)
+            if not all(np.isfinite(value).all() for value in labels.values()):
+                raise ValueError(f"Non-finite DFT-D3 result for structure {raw_idx}.")
+            if labels:
+                updates[raw_idx] = labels
 
-        applied = np.asarray(applied_indices, dtype=np.int64)
+        for raw_idx, labels in updates.items():
+            structure = self.structure.all_data[raw_idx]
+            if "forces" in labels:
+                structure.forces = labels.pop("forces")
+            structure.additional_fields.update(labels)
+        applied = np.asarray(list(updates), dtype=np.int64)
         if applied.size > 0:
             revision = self._content_revision
             self.sync_structures(["energy", "force", "virial", "stress"], applied)

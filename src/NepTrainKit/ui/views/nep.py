@@ -21,7 +21,7 @@ from qfluentwidgets import MessageBox
 
 from NepTrainKit import palette
 from NepTrainKit.ui.threads import BackgroundTask, run_in_thread
-from NepTrainKit.ui.messages import format_sampling_coverage
+from NepTrainKit.ui.messages import format_sampling_coverage, translate_runtime_message
 from NepTrainKit.ui.dialogs import call_path_dialog
 from NepTrainKit.core import MessageManager
 from NepTrainKit.config import Config
@@ -1634,7 +1634,7 @@ class NepResultPlotWidget(QWidget):
     def _on_dft_d3_failed(self, message: str) -> None:
         """Surface DFT-D3 worker failures cleanly on the GUI thread."""
         MessageManager.send_warning_message(
-            self.tr("DFT-D3 calculation failed: {message}").format(message=message)
+            self.tr("DFT-D3 calculation failed: {message}").format(message=translate_runtime_message(message))
         )
 
     def _on_dft_d3_finished(self) -> None:

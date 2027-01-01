@@ -23233,6 +23233,70 @@ Dataset SHA-256: {data}</source>
   <context>
     <name>RuntimeMessage</name>
     <message>
+      <source>DFT-D3 results do not match the captured structures.</source>
+      <translation>DFT-D3 计算结果与所选结构不匹配。</translation>
+    </message>
+    <message>
+      <source>Invalid DFT-D3 force shape for structure {index}.</source>
+      <translation>结构 {index} 的 DFT-D3 力数组形状不正确。</translation>
+    </message>
+    <message>
+      <source>Invalid DFT-D3 virial shape for structure {index}.</source>
+      <translation>结构 {index} 的 DFT-D3 维里张量形状不正确。</translation>
+    </message>
+    <message>
+      <source>Invalid {field} shape for structure {index}.</source>
+      <translation>结构 {index} 的 {field} 数组形状不正确。</translation>
+    </message>
+    <message>
+      <source>Cannot correct stress for zero volume structure {index}.</source>
+      <translation>结构 {index} 的体积为零，无法修正应力。</translation>
+    </message>
+    <message>
+      <source>Non-finite DFT-D3 result for structure {index}.</source>
+      <translation>结构 {index} 的 DFT-D3 计算结果含非有限值。</translation>
+    </message>
+    <message>
+      <source>Cannot edit species or positions as metadata.</source>
+      <translation>无法通过编辑标签修改元素或原子位置。</translation>
+    </message>
+    <message>
+      <source>{field} must be a structure label.</source>
+      <translation>{field} 必须是结构标签。</translation>
+    </message>
+    <message>
+      <source>{field} must be an atomic property.</source>
+      <translation>{field} 必须是原子属性。</translation>
+    </message>
+    <message>
+      <source>{field} requires {width} numeric components per atom.</source>
+      <translation>{field} 要求每个原子提供 {width} 个数值分量。</translation>
+    </message>
+    <message>
+      <source>{filename} has invalid predictions or mismatched reference tensors.</source>
+      <translation>{filename} 中的预测值无效或参考张量不匹配。</translation>
+    </message>
+    <message>
+      <source>{filename} must have 12 or 18 columns.</source>
+      <translation>{filename} 必须包含 12 列或 18 列。</translation>
+    </message>
+    <message>
+      <source>{filename} has fewer magnetic-force rows than the dataset.</source>
+      <translation>{filename} 中的磁力数据行数少于数据集所需行数。</translation>
+    </message>
+    <message>
+      <source>Missing staged export: {path}</source>
+      <translation>未找到待导出的临时文件或目录：{path}</translation>
+    </message>
+    <message>
+      <source>Cannot replace export target: {path}</source>
+      <translation>无法替换导出目标：{path}</translation>
+    </message>
+    <message>
+      <source>Export rollback failed for {details}</source>
+      <translation>导出失败，以下目标未能恢复：{details}</translation>
+    </message>
+    <message>
       <source>--output-dir requires a workflow ending in a WorkflowFork with enabled branches</source>
       <translation>使用 --output-dir 时，工作流必须以含启用分支的 WorkflowFork 结束。</translation>
     </message>
